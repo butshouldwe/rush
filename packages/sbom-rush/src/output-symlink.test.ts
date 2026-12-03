@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./generate.js', () => ({ generateSbom: vi.fn() }));
 import { generateSbom } from './generate.js';
-import { runSbom, writeManifest } from './run.js';
+import { runSbom } from './run.js';
+import { writeManifest } from './manifest.js';
 
 function snapshot(dir: string): unknown {
   return fs

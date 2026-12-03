@@ -59,10 +59,10 @@
     {
       "commandKind": "phased",
       "name": "test",
-      "summary": "Test every project (vitest); builds first, cached by input hash",
-      "description": "Runs _phase:test after this project and its dependencies are built (the testbed packs the built plugins).",
+      "summary": "Test every project (vitest); builds first, non-incremental by design",
+      "description": "Runs _phase:test after this project and its dependencies are built (the testbed packs the built plugins). Kept non-incremental because the sibling-source parity pins must re-run on every invocation (docs/family-conventions.md).",
       "enableParallelism": true,
-      "incremental": true,
+      "incremental": false,
       "phases": ["_phase:build", "_phase:test"]
     },
     {

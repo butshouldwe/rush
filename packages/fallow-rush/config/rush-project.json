@@ -15,7 +15,8 @@
     },
     {
       "operationName": "_phase:test",
-      "outputFolderNames": []
+      "outputFolderNames": [],
+      "disableBuildCacheForOperation": true
     }
   ]
 }

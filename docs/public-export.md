@@ -131,8 +131,10 @@ A release owner must explicitly select the destination and credentials:
 - Public: use `.github/workflows/publish.yml` and npm OIDC Trusted Publishing,
   with `--provenance` and the protected `npm-release` environment. No stored
   npm write token is needed. [NPM-RELEASE.md](NPM-RELEASE.md) covers a maintainer's
-  first interactive publish and the npm/GitHub settings. worktree-rush is
-  held outside the public publish allowlist until its public bundle is fixed.
+  first interactive publish and the npm/GitHub settings. worktree-rush joined
+  the public publish allowlist once its bundle was proven host-path free; its
+  internal autoinstaller and export exclusion remain until the public package
+  is registered.
 - Internal: select `rush publish --registry <approved-internal-registry-url>` and
   approved runtime injection of `NPM_AUTH_TOKEN` plus the non-secret
   `BUTSHOULDWE_NPM_AUTH_PATH` (`//host/path/` matching that registry).

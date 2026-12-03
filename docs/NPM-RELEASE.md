@@ -6,6 +6,13 @@ processes this repository's packages in this order:
 1. `@butshouldwe/config-rush`
 2. `@butshouldwe/fallow-rush`
 3. `@butshouldwe/sbom-rush`
+4. `@butshouldwe/worktree-rush`
+
+Before worktree-rush exists on npm, do not dispatch a live (`dry_run: false`)
+release. The job publishes the earlier packages first, then reaches
+worktree-rush; without a published version and trusted publisher that step can
+fail after the earlier packages are already public. Complete the first-publish
+steps below first.
 
 ## Protect the release environment
 

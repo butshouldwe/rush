@@ -32,10 +32,8 @@ jobs:
           package-manager-cache: false
       - run: node common/scripts/install-run-rush.js install
       - run: node --test scripts/release-npm.test.mjs
-      - run: node common/scripts/install-run-rush.js build --only @butshouldwe/config-rush --only @butshouldwe/fallow-rush --only @butshouldwe/sbom-rush
-      - run: node common/scripts/install-run-rush.js publish-check --only @butshouldwe/config-rush --only @butshouldwe/fallow-rush --only @butshouldwe/sbom-rush
-      # worktree-rush is intentionally not releasable until its public bundle
-      # is fixed and this allowlist changes in a reviewed PR.
+      - run: node common/scripts/install-run-rush.js build --only @butshouldwe/config-rush --only @butshouldwe/fallow-rush --only @butshouldwe/sbom-rush --only @butshouldwe/worktree-rush
+      - run: node common/scripts/install-run-rush.js publish-check --only @butshouldwe/config-rush --only @butshouldwe/fallow-rush --only @butshouldwe/sbom-rush --only @butshouldwe/worktree-rush
       - name: Pack and record exact release bytes
         id: pack
         run: |
@@ -43,7 +41,8 @@ jobs:
           node scripts/release-npm.mjs pack "$RUNNER_TEMP/release" --repository "$GITHUB_REPOSITORY" \
             packages/config-rush \
             packages/fallow-rush \
-            packages/sbom-rush
+            packages/sbom-rush \
+            packages/worktree-rush
           echo "manifest=$(cat "$RUNNER_TEMP/release/manifest.json")" >> "$GITHUB_OUTPUT"
       - name: Inspect without uploading
         env:
