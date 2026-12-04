@@ -8,6 +8,12 @@ on:
         description: 'Pack and inspect without publishing'
         type: boolean
         default: true
+      packages:
+        description: 'Space-separated package directories to release'
+        type: string
+        default: >-
+          packages/config-rush packages/fallow-rush packages/sbom-rush
+          packages/worktree-rush
 
 concurrency:
   group: npm-release
@@ -36,13 +42,22 @@ jobs:
       - run: node common/scripts/install-run-rush.js publish-check --only @butshouldwe/config-rush --only @butshouldwe/fallow-rush --only @butshouldwe/sbom-rush --only @butshouldwe/worktree-rush
       - name: Pack and record exact release bytes
         id: pack
+        env:
+          RELEASE_PACKAGES: ${{ inputs.packages }}
         run: |
           set -euo pipefail
+          for p in $RELEASE_PACKAGES; do
+            case "$p" in
+              packages/*) ;;
+              *) echo "invalid package path: $p" >&2; exit 2 ;;
+            esac
+            if [ ! -f "$p/package.json" ]; then
+              echo "missing package: $p" >&2
+              exit 2
+            fi
+          done
           node scripts/release-npm.mjs pack "$RUNNER_TEMP/release" --repository "$GITHUB_REPOSITORY" \
-            packages/config-rush \
-            packages/fallow-rush \
-            packages/sbom-rush \
-            packages/worktree-rush
+            $RELEASE_PACKAGES
           echo "manifest=$(cat "$RUNNER_TEMP/release/manifest.json")" >> "$GITHUB_OUTPUT"
       - name: Inspect without uploading
         env:

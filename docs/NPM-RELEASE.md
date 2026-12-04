@@ -31,10 +31,13 @@ steps below first.
 
 ## Inspect a dry run
 
-1. Dispatch **Publish** from `main` with `dry_run: true`. Verify the source
-   commit and confirm that the build and package checks pass. The build job
-   has no OIDC permission. A dry run does not publish to npm or prove publish
-   authorization or reviewer enforcement.
+1. Dispatch **Publish** from `main` with `dry_run: true` and `packages`
+   naming only the approved package directories. The input is a
+   space-separated list; the default is all four. For the first
+   worktree-rush release, use `packages/worktree-rush`. The build job has no
+   OIDC permission. A dry run does not publish to npm or prove publish
+   authorization or reviewer enforcement. It verifies an existing version's
+   bytes and skips it, so an already-published package does not fail the run.
 2. Download the `npm-release` artifact from that run. Extract it into an empty
    directory. Read `manifest.json` and `SHA256SUMS`. Compare the package names
    and versions with the approved release.
@@ -117,7 +120,8 @@ order above.
 ## Release through the workflow
 
 1. Get approval for the version changes and every package in the workflow.
-   Dispatch **Publish** from `main` with `dry_run: false`.
+   Dispatch **Publish** from `main` with `dry_run: false` and `packages`
+   naming only the approved package directories.
 2. Have the release approver verify the source commit, checks, and artifact
    from that run before approving the waiting `npm-release` job.
 3. Check the job output. The job installs no project dependencies and runs

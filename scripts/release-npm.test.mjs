@@ -781,6 +781,37 @@ test('dry run publishes nothing and asks for no provenance', async () => {
   }
 });
 
+test('dry run verifies an existing version, skips it, and packs the rest', async () => {
+  const { base, out, manifest } = await packTwo();
+  const srv = await tarballServer(out);
+  try {
+    const npm = stubNpm(base, {
+      state: {
+        '@butshouldwe/alpha@1.2.3': {
+          present: {
+            integrity: manifest[0].integrity,
+            tarball: srv.registry + manifest[0].file,
+          },
+        },
+        '@butshouldwe/beta@1.2.3': 'E404',
+      },
+    });
+    const r = await run(['publish', out, '--dry-run', '--registry', srv.registry], {
+      env: { ...npm.env, RELEASE_MANIFEST: JSON.stringify(manifest) },
+    });
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.match(
+      r.stdout,
+      /@butshouldwe\/alpha@1\.2\.3 already published \(same bytes\); skipped/,
+    );
+    const pubs = publishCalls(npm.calls);
+    assert.deepEqual(pubs.map((a) => basename(a[1])), [manifest[1].file]);
+    assert.ok(pubs[0].includes('--dry-run'));
+  } finally {
+    await srv.close();
+  }
+});
+
 // ------------------------------------------------------ workflow policy
 //
 // The workflow is plain YAML that this repo owns. These checks read it as
@@ -853,13 +884,20 @@ test('workflow: no caches and every action pinned to a commit', () => {
   }
 });
 
-test('workflow: packs exactly the release packages, in dependency order', () => {
-  const m =
-    /node scripts\/release-npm\.mjs pack "\$RUNNER_TEMP\/release" --repository "\$GITHUB_REPOSITORY" \\\n((?:\s+\S+ \\\n)*\s+\S+)\n/.exec(
-      code,
-    );
-  assert.ok(m, 'pack invocation not found');
-  assert.deepEqual(m[1].split(/\s*\\\n\s*|\s+/).filter(Boolean), RELEASE_PACKAGES);
+test('workflow: packs the selected release packages, defaulting to order', () => {
+  const m = /^ {6}packages:\n(?: {8}.*\n)*? {8}default: >-\n((?: {10}.*\n)+)/m.exec(
+    code,
+  );
+  assert.ok(m, 'packages input not found');
+  assert.deepEqual(m[1].trim().split(/\s+/), RELEASE_PACKAGES);
+  const build = jobBlock('build');
+  assert.match(build, /^ {10}RELEASE_PACKAGES: \$\{\{ inputs\.packages \}\}$/m);
+  assert.match(build, /for p in \$RELEASE_PACKAGES/);
+  assert.match(build, /invalid package path/);
+  assert.match(
+    build,
+    /release-npm\.mjs pack "\$RUNNER_TEMP\/release" .* \\\n\s+\$RELEASE_PACKAGES\n/,
+  );
   assert.doesNotMatch(code, /--registry/);
 });
 

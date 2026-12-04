@@ -231,6 +231,16 @@ try {
     for (const e of entries) {
       const spec = `${e.name}@${e.version}`;
       if (dry) {
+        const dist = view(spec);
+        if (dist) {
+          await verify(e, dist, false);
+          console.log(
+            `${spec} already published (same bytes); ` +
+              'skipped, OIDC not exercised',
+          );
+          skipped++;
+          continue;
+        }
         console.log(
           npm([
             'publish',
