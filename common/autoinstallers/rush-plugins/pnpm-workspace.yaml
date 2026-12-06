@@ -1,0 +1,2 @@
+minimumReleaseAgeExclude:
+  - '@butshouldwe/worktree-rush@0.2.0'

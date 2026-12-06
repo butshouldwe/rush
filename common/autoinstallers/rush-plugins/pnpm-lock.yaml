@@ -1,0 +1,24 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@butshouldwe/worktree-rush':
+        specifier: ^0.2.0
+        version: 0.2.0
+
+packages:
+
+  '@butshouldwe/worktree-rush@0.2.0':
+    resolution: {integrity: sha512-0y83g1/BUElqMATaco2Ak2qKuim+FDRYz8o5YCfa2/xlfJd09tOjKmzGZ4emoMYBRf+Mguss0M6ARjmYZY3oYQ==}
+    engines: {node: '>=22'}
+    hasBin: true
+
+snapshots:
+
+  '@butshouldwe/worktree-rush@0.2.0': {}

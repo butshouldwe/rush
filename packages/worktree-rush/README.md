@@ -30,7 +30,7 @@ definitions reference):
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@butshouldwe/worktree-rush": "^0.1.0"
+    "@butshouldwe/worktree-rush": "^0.2.0"
   }
 }
 ```
