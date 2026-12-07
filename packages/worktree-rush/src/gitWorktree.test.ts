@@ -5,6 +5,7 @@ import {
   resolveTreeOid,
   validateBranchName,
   worktreePathFor,
+  worktreesRootFor,
 } from './gitWorktree.js';
 
 describe('resolveCommitOid', () => {
@@ -79,6 +80,14 @@ describe('worktreePathFor', () => {
   it('derives the family convention path: <parent>/.worktrees/<repo>/<branch>', () => {
     expect(worktreePathFor('/workspace/rush', 'feat/x')).toBe('/workspace/.worktrees/rush/feat/x');
     expect(worktreePathFor('/home/dev/proj', 'main-2')).toBe('/home/dev/.worktrees/proj/main-2');
+  });
+
+  it('derives the in-repo path <repo>/.worktrees/<branch>, and each layout its sweep root', () => {
+    expect(worktreePathFor('/workspace/rush', 'feat/x', 'in-repo')).toBe(
+      '/workspace/rush/.worktrees/feat/x',
+    );
+    expect(worktreesRootFor('/workspace/rush', 'in-repo')).toBe('/workspace/rush/.worktrees');
+    expect(worktreesRootFor('/workspace/rush')).toBe('/workspace/.worktrees/rush');
   });
 });
 

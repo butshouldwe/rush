@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util';
 import type { Writable } from 'node:stream';
 import { formatRemoveReport, removeWorktree } from './remove.js';
+import { parseLayout, type Layout } from './pluginOptions.js';
 import { findRepoRoot } from './rushRepo.js';
 import { UsageError } from './stages.js';
 import { toSelectorError } from './toSelector.js';
@@ -13,9 +14,10 @@ Usage (via Rush):   rush worktree-create --branch <name> [options]
 Usage (standalone): worktree-rush create <branch> [options]
                     worktree-rush remove <branch> [options]
 
-create makes the worktree at <parent-of-repo>/.worktrees/<repo>/<branch>,
-materializes dependencies, and bootstraps agent state so the first session
-starts with zero interactive prompts. Re-running against an existing
+create makes the worktree (layout "sibling", the default:
+<parent-of-repo>/.worktrees/<repo>/<branch>; layout "in-repo":
+<repo>/.worktrees/<branch>), materializes dependencies, and, when the repo
+opts in, bootstraps agent state. Re-running against an existing
 same-branch worktree CONVERGES it (repairs/completes the bootstrap) instead
 of refusing — re-run is the recovery story.
 
@@ -39,8 +41,11 @@ Options (create):
                      worktree (sharing is default: installs hardlink from a
                      warm store, builds restore from a warm content-keyed
                      cache; if linking fails the install just runs cold).
-  --no-warm-claude   Skip the agent-state bootstrap (~/.claude.json project
-                     entry seed + .claude/settings.local.json copy).
+  --layout <name>    sibling | in-repo. Overrides "layout" in
+                     common/config/rush-plugins/worktree-rush-plugin.json.
+                     in-repo needs .worktrees/ ignored by the repo.
+  --no-warm-claude   Skip the agent-state bootstrap even when the options
+                     file opts in to it.
   --json             Print the stage-timing report as JSON on stdout.
   -h, --help         Show this help.
 
@@ -52,13 +57,17 @@ Options (remove):
                      Resolve this local commit and prove ancestry or exact tree equivalence before removal.
   --force            Remove a dirty worktree / delete an unmerged branch;
                      mutually exclusive with --merged-into.
+  --layout <name>    Must match the layout the worktree was created with.
   --json             Print the stage-timing report as JSON on stdout.
 
-What "bootstrapped" means (details: WORKTREE-INHERITANCE.md in this package):
-tracked files (.mcp.json, .claude/settings.json, skills) arrive via git;
-untracked .claude/settings.local.json is copied; machine-level path-keyed
-state (trust dialog, allowed tools, MCP approvals) is seeded into
-~/.claude.json for the new path.
+Agent state (details: README and WORKTREE-INHERITANCE.md in this package):
+tracked files (.mcp.json, .claude/settings.json, skills) arrive via git.
+Nothing else is copied unless the repo's options file opts in:
+  "claude": { "copySettingsLocal": true }   copies .claude/settings.local.json
+  "claude": { "seedKeys": [...] }           copies those keys of the source's
+                                            ~/.claude.json project entry
+Seedable keys: hasTrustDialogAccepted, allowedTools, enabledMcpjsonServers,
+disabledMcpjsonServers, hasClaudeMdExternalIncludesApproved.
 
 Exit codes: 0 ok · 1 a stage failed · 2 usage error
 `;
@@ -95,6 +104,7 @@ export function cliMain(
     'no-install'?: boolean;
     'no-share-store'?: boolean;
     'no-warm-claude'?: boolean;
+    layout?: string;
     json?: boolean;
     help?: boolean;
   };
@@ -125,6 +135,7 @@ export function cliMain(
         'no-install': { type: 'boolean' },
         'no-share-store': { type: 'boolean' },
         'no-warm-claude': { type: 'boolean' },
+        layout: { type: 'string' },
         json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -166,6 +177,16 @@ export function cliMain(
     return 2;
   }
 
+  let layout: Layout | undefined;
+  if (values.layout !== undefined) {
+    try {
+      layout = parseLayout(values.layout, '--layout');
+    } catch (err) {
+      stderr.write(`${err instanceof Error ? err.message : String(err)}\n\n${HELP}`);
+      return 2;
+    }
+  }
+
   const branch = values.branch ?? positionalBranch;
   if (!branch) {
     stderr.write(
@@ -184,6 +205,7 @@ export function cliMain(
         from: values.from,
         force: values.force,
         mergedInto: values['merged-into'],
+        layout,
       });
       if (values.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -200,6 +222,7 @@ export function cliMain(
       install: !values['no-install'],
       shareStore: !values['no-share-store'],
       warmClaude: !values['no-warm-claude'],
+      layout,
     });
     if (values.json) {
       stdout.write(`${JSON.stringify(result, null, 2)}\n`);

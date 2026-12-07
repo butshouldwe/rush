@@ -11,7 +11,8 @@ start working with zero interactive prompts" — and one step back.
 that actually gates a productive session — installed dependencies, a warm
 build cache, trust/permission/MCP state keyed by absolute path — starts from
 zero, because a worktree is a new absolute path. This plugin makes the
-worktree inherit all of it, eagerly, at creation time, and reports
+worktree inherit it at creation time (agent approvals only where the repo
+opts in), and reports
 per-stage timings so "fast" stays measured rather than asserted.
 
 The full inheritance contract (what travels, how, and what deliberately
@@ -51,6 +52,45 @@ definitions reference):
 Then `rush update-autoinstaller --name rush-plugins` and one `rush update`
 (plugin manifests load on the next update).
 
+## Configure
+
+Optional. One plain-JSON file (no comments) at
+`common/config/rush-plugins/worktree-rush-plugin.json`:
+
+```json
+{
+  "layout": "in-repo",
+  "claude": {
+    "seedKeys": ["hasTrustDialogAccepted", "enabledMcpjsonServers"],
+    "copySettingsLocal": false
+  }
+}
+```
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `layout` | `sibling`: `<parent-of-repo>/.worktrees/<repo>/<branch>` · `in-repo`: `<repo>/.worktrees/<branch>` | `sibling` |
+| `claude.seedKeys` | any of the five keys in [What gets copied](#what-gets-copied) | `[]`: nothing |
+| `claude.copySettingsLocal` | `true` / `false` | `false` |
+
+A missing file means the defaults. A file that exists but doesn't parse, or
+holds an unknown key or value, stops the command with exit 2 before
+anything changes, so a misspelled opt-in never quietly means "on" or "off".
+`--layout <sibling|in-repo>` overrides the file for one run. `worktree-remove`
+must use the layout the worktree was created with, which the file
+guarantees and a one-off flag does not.
+
+**Choosing a layout.** `sibling` stays the default because it works in any
+repository without setup and keeps the source checkout's `git status`
+untouched. It is also where every worktree made by 0.2.x already lives, so
+changing the default would strand them. Pick `in-repo` when something
+depends on the worktree sitting one level below the checkout, for example
+`node_modules` symlinks with relative targets, or a team convention that
+already puts worktrees there. `in-repo` requires `.worktrees/` in the repo's
+`.gitignore`. Without it every worktree shows in the source's `git status`,
+and `git add -A` records it as an embedded repository, so `worktree-create`
+refuses before it changes anything.
+
 ## Use
 
 ```bash
@@ -74,8 +114,9 @@ not reapplied. Invalid, ambiguous, and non-commit refs fail before a branch or
 worktree directory is created. Without the flag, a new branch still starts at
 the source checkout's current `HEAD`.
 
-The worktree lands at `<parent-of-repo>/.worktrees/<repo>/<branch>` —
-outside the repo, so it never dirties the source checkout. Stages, each
+The worktree lands at the configured layout's path:
+`<parent-of-repo>/.worktrees/<repo>/<branch>` by default, outside the repo,
+or `<repo>/.worktrees/<branch>` with `layout: "in-repo"`. Stages, each
 timed and reported:
 
 1. **git-worktree-add** — resolves the new branch's commit to a full object ID,
@@ -83,11 +124,12 @@ timed and reported:
    branch is checked out instead of `-b`-created; stale worktree
    registrations are pruned first; transient git lock contention from
    parallel creates is retried).
-2. **claude-bootstrap** — copies untracked `.claude/settings.local.json` and
-   seeds the worktree's `~/.claude.json` project entry (trust dialog, allowed
-   tools, MCP approvals) from the source checkout (`--no-warm-claude` skips).
-   Runs *before* dependency work: a failed install never strands a worktree
-   without agent state. A machine with no Claude state skips gracefully.
+2. **claude-bootstrap** — copies only what the options file opts in to (see
+   [What gets copied](#what-gets-copied)). With no opt-in it copies nothing
+   and says so. `--no-warm-claude` skips the stage even when the file opts
+   in. Runs *before* dependency work: a failed install never strands a
+   worktree without agent state. A machine with no Claude state skips
+   gracefully.
 3. **share-store-and-cache** — symlinks the source checkout's pnpm store and
    Rush build cache into the worktree (`--no-share-store` opts out). Rush's
    build cache is content-keyed, so a fresh worktree on a new branch restores
@@ -98,6 +140,36 @@ timed and reported:
 4. **rush-install** — dependency materialization via the repo's own
    `install-run-rush.js` (`--no-install` skips; `--to <project>` narrows the
    install to a project's dependency graph while the checkout stays full).
+
+### What gets copied
+
+Nothing, unless the repo's options file opts in. Before 0.3.0 the
+claude-bootstrap stage copied all of the rows below without asking.
+
+| Opt-in | Copied from the source checkout | Into the worktree |
+| --- | --- | --- |
+| `claude.copySettingsLocal: true` | `.claude/settings.local.json`, the untracked personal permission file (it can hold `permissions.allow` rules and MCP server settings) | the same path, as a copy. It is never overwritten if one exists, and never a symlink. |
+| `"hasTrustDialogAccepted"` in `claude.seedKeys` | the source's `~/.claude.json` project entry: the folder-trust answer | the worktree's project entry in `~/.claude.json` |
+| `"allowedTools"` | the tools approved for the source path | same |
+| `"enabledMcpjsonServers"` | the `.mcp.json` servers approved for the source path | same |
+| `"disabledMcpjsonServers"` | the `.mcp.json` servers rejected for the source path | same |
+| `"hasClaudeMdExternalIncludesApproved"` | approval for CLAUDE.md imports from outside the repo | same |
+
+No other key of the project entry is ever copied: history, caches and
+counters start fresh. `worktree-remove` prunes the worktree's project entry.
+Seeding trust or approvals into a worktree means a session there starts
+without the prompt you answered in the source checkout. Opt in to the keys
+whose prompt you'd answer the same way for every branch.
+
+### Cursor
+
+Cursor gets what git carries: tracked `AGENTS.md`, `.cursor/rules/`,
+`.cursor/mcp.json` and anything else committed arrive with the checkout.
+worktree-rush reads and writes no Cursor state, so whatever Cursor records
+per folder (approvals and the like) starts fresh in each new worktree, and
+the first Cursor session there may prompt. That's a known gap, not a choice.
+The `claude.*` opt-ins have no Cursor equivalent yet. The SessionStart hook
+below is Claude Code only.
 
 ### Converge, don't refuse
 
@@ -153,15 +225,18 @@ workspace inside a bigger git repo resolves to the *outer* repo.
 
 Worktrees created by hand with `git worktree add` skip the bootstrap. The
 package ships a `SessionStart` hook (`dist/hook.mjs`) that detects an
-unbootstrapped `.worktrees/**` session and self-heals (seeding state from
-the sibling source checkout). Before seeding anything it verifies the
-session's directory really is a linked worktree of that source repo (its
-`.git` gitdir pointer must resolve into the source's `.git/worktrees/`) — a
-directory merely *shaped* like a worktree never receives trust.
+unbootstrapped `.worktrees/**` session, under either layout, and self-heals
+by copying from the source checkout. It copies only what the source repo's
+options file opts in to, the same as `worktree-create`, and stays silent
+when nothing is opted in. Before copying anything it verifies the session's
+directory really is a linked worktree of that source repo (its `.git` gitdir
+pointer must resolve into the source's `.git/worktrees/` and be registered
+back) — a directory merely *shaped* like a worktree never receives trust.
 
 Per-repo wiring (tracked `.claude/settings.json`), guarded so a missing file
 is a no-op. A fresh hand-rolled worktree has no `dist/` output of its own,
-so the command falls back to the sibling source checkout's installed copy:
+so the command falls back to the source checkout's installed copy (`$r` for
+the in-repo layout, `$s` for the sibling layout):
 
 ```jsonc
 // .claude/settings.json
@@ -170,7 +245,7 @@ so the command falls back to the sibling source checkout's installed copy:
     "SessionStart": [{
       "hooks": [{
         "type": "command",
-        "command": "d=\"$CLAUDE_PROJECT_DIR\"; case \"$d\" in */.worktrees/*) r=\"${d%%/.worktrees/*}\"; n=\"${d#*/.worktrees/}\"; s=\"$r/${n%%/*}\";; *) s=\"$d\";; esac; for f in \"$d/common/autoinstallers/rush-plugins/node_modules/@butshouldwe/worktree-rush/dist/hook.mjs\" \"$s/common/autoinstallers/rush-plugins/node_modules/@butshouldwe/worktree-rush/dist/hook.mjs\"; do if [ -f \"$f\" ]; then node \"$f\"; break; fi; done; true"
+        "command": "d=\"$CLAUDE_PROJECT_DIR\"; r=\"$d\"; s=\"$d\"; case \"$d\" in */.worktrees/*) r=\"${d%%/.worktrees/*}\"; n=\"${d#*/.worktrees/}\"; s=\"$r/${n%%/*}\";; esac; p=common/autoinstallers/rush-plugins/node_modules/@butshouldwe/worktree-rush/dist/hook.mjs; for f in \"$d/$p\" \"$r/$p\" \"$s/$p\"; do if [ -f \"$f\" ]; then node \"$f\"; break; fi; done; true"
       }]
     }]
   }
@@ -209,8 +284,9 @@ Best-effort, honestly labeled:
 
 Node ≥ 22 · git ≥ 2.30 (the floor CI exercises; older may work). Works in
 any git repository — Rush-specific stages activate when `rush.json` is at
-the git toplevel. Claude-state seeding activates only when `~/.claude.json`
-exists; other agents inherit classes 1–2 and 4 of the contract regardless.
+the git toplevel. Claude-state copying happens only when the options file
+opts in and `~/.claude.json` exists. Every agent, Cursor included, gets
+classes 1 and 4 of the contract regardless.
 
 ## License
 

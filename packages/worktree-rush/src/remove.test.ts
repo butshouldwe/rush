@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { deleteBranchAtomically, removeWorktree, formatRemoveReport } from './remove.js';
 import { runProcess, type ProcessRunner } from './stages.js';
 import { createWorktree } from './worktree.js';
+import { SEEDABLE_KEYS } from './claudeState.js';
+
+/** Opt in to every agent-state copy, as a repo's options file can. */
+const ALL_CLAUDE_STATE = { seedKeys: [...SEEDABLE_KEYS], copySettingsLocal: true };
 
 function gitOid(ref: string = 'HEAD', cwd: string = repo): string {
   return execFileSync('git', ['rev-parse', '--verify', ref], { cwd, encoding: 'utf8' }).trim();
@@ -100,6 +104,7 @@ describe('removeWorktree (real git)', () => {
       branch: 'feat/x',
       install: false,
       claudeJsonPath: claudeJson,
+      claude: ALL_CLAUDE_STATE,
     });
     expect(created.ok).toBe(true);
     expect(
@@ -535,6 +540,7 @@ describe('removeWorktree (real git)', () => {
       branch: 'feat/mismatch',
       install: false,
       claudeJsonPath: claudeJson,
+      claude: ALL_CLAUDE_STATE,
     });
     commitFile(created.worktreePath, 'feature.txt', 'unmerged', 'unmerged feature');
     const stateBefore = fs.readFileSync(claudeJson, 'utf8');
@@ -601,5 +607,28 @@ describe('removeWorktree (real git)', () => {
 
   it('rejects invalid branch names before touching anything', () => {
     expect(() => removeWorktree(repo, { branch: '../evil' })).toThrow(/traversal|not a valid/);
+  });
+});
+
+// Failure class: remove derives a different path than create did, or its
+// empty-parent sweep climbs past the worktrees root into the checkout.
+describe('removeWorktree (in-repo layout)', () => {
+  it('removes an in-repo worktree, sweeps empty parents and keeps <repo>/.worktrees', () => {
+    commitFile(repo, '.gitignore', '.worktrees/\n', 'ignore worktrees');
+    const created = createWorktree(repo, {
+      branch: 'feat/deep/x',
+      install: false,
+      warmClaude: false,
+      layout: 'in-repo',
+    });
+    expect(created.ok).toBe(true);
+    const removed = removeWorktree(repo, { branch: 'feat/deep/x', force: true, layout: 'in-repo' });
+    expect(removed.ok).toBe(true);
+    expect(removed.worktreePath).toBe(created.worktreePath);
+    expect(fs.existsSync(created.worktreePath)).toBe(false);
+    const root = path.join(fs.realpathSync(repo), '.worktrees');
+    expect(fs.existsSync(path.join(root, 'feat'))).toBe(false);
+    expect(fs.existsSync(root)).toBe(true);
+    expect(branchExists('feat/deep/x')).toBe(false);
   });
 });

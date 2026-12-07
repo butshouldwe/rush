@@ -1,0 +1,81 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadPluginOptions, parsePluginOptions, PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
+import { UsageError } from './stages.js';
+
+let tmp: string;
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-options-'));
+});
+afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+function writeOptions(contents: string): void {
+  const file = path.join(tmp, PLUGIN_OPTIONS_FILE);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, contents);
+}
+
+// Failure class: an opt-in that is misspelled, mistyped or unreadable must
+// never silently turn into "copy" or "don't copy". Defaults are the only
+// answer for a missing file; everything else is parsed strictly.
+describe('loadPluginOptions', () => {
+  it('defaults to the sibling layout and copies nothing when no file exists', () => {
+    expect(loadPluginOptions(tmp)).toEqual({
+      layout: 'sibling',
+      claude: { seedKeys: [], copySettingsLocal: false },
+    });
+  });
+
+  it('reads layout and the claude opt-ins, normalizing key order and duplicates', () => {
+    writeOptions(
+      JSON.stringify({
+        $schema: 'ignored',
+        layout: 'in-repo',
+        claude: {
+          seedKeys: ['allowedTools', 'hasTrustDialogAccepted', 'allowedTools'],
+          copySettingsLocal: true,
+        },
+      }),
+    );
+    const options = loadPluginOptions(tmp);
+    expect(options.layout).toBe('in-repo');
+    expect(options.claude).toEqual({
+      seedKeys: ['hasTrustDialogAccepted', 'allowedTools'],
+      copySettingsLocal: true,
+    });
+    expect(options.source).toBe(path.join(tmp, PLUGIN_OPTIONS_FILE));
+  });
+
+  it.each([
+    ['invalid JSON', '{ "layout": "in-repo", }', /not valid JSON/],
+    ['a non-object document', '[]', /expected a JSON object/],
+    ['an unknown top-level key', '{"layuot":"in-repo"}', /unknown key "layuot"/],
+    ['an unknown layout', '{"layout":"nested"}', /layout must be one of sibling, in-repo/],
+    ['an unknown claude key', '{"claude":{"seed":["allowedTools"]}}', /unknown key "seed"/],
+    [
+      'a key outside the seedable set',
+      '{"claude":{"seedKeys":["projectOnboardingSeenCount"]}}',
+      /not a seedable key/,
+    ],
+    [
+      'seedKeys that is not an array',
+      '{"claude":{"seedKeys":"allowedTools"}}',
+      /expected an array/,
+    ],
+    [
+      'a non-boolean copySettingsLocal',
+      '{"claude":{"copySettingsLocal":"yes"}}',
+      /expected true or false/,
+    ],
+  ])('refuses %s with a usage error', (_label, contents, message) => {
+    writeOptions(contents);
+    expect(() => loadPluginOptions(tmp)).toThrow(UsageError);
+    expect(() => loadPluginOptions(tmp)).toThrow(message);
+  });
+
+  it('parsePluginOptions names where the problem is', () => {
+    expect(() => parsePluginOptions({ claude: [] }, 'x.json')).toThrow('x.json → claude');
+  });
+});
