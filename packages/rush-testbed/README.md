@@ -12,10 +12,10 @@ acceptance criteria:
 
 | Plant | Where | Must be caught by |
 |---|---|---|
-| Dead export `deadHelper` | `lib-b` | `rush fallow` (root pass, attributed to lib-b) |
+| Dead export `deadHelper` | `lib-b` | `rush fallow-report` (root pass, attributed to lib-b) |
 | Dev-only workspace project `build-tool` (+ its dep `picocolors`) | devDependency of `web-app` | **excluded** from `rush sbom` output — pnpm's filter traverses it, but it never ships (real-world failure mode found on microsoft/rush-example) |
-| Unused dependency `mri` | `web-app` | `rush fallow` (per-project pass) |
-| Circular dependency | `lib-c` ⇄ `lib-d` (declared both ways) | `rush fallow` (cross-package, attributed to both) |
+| Unused dependency `mri` | `web-app` | `rush fallow-report` (per-project pass) |
+| Circular dependency | `lib-c` ⇄ `lib-d` (declared both ways) | `rush fallow-report` (cross-package, attributed to both) |
 | devDependency `is-odd` | `web-app` | **excluded** from `rush sbom` output |
 | Two deploy scenarios | `deploy-web.json`, `deploy-docs.json` | different component sets in `rush sbom` output |
 
@@ -24,7 +24,7 @@ acceptance criteria:
 ```bash
 pnpm test                      # full integration suite (packs plugins, wires
                                # the autoinstaller, rush update/deploy, runs
-                               # rush sbom + rush fallow + MCP handshake)
+                               # rush sbom + rush fallow-report + MCP handshake)
 UPDATE_GOLDENS=1 pnpm test     # regenerate golden/ (normalized artifacts)
 node harness/benchmark.mjs     # Fallow vs Knip wall-time + parity table
 ```

@@ -7,7 +7,7 @@
  *
  * Three configurations, because the tools' monorepo models differ:
  *   A. fallow, root pass (monorepo-aware reachability — the fallow-rush pass 1)
- *   B. fallow, root + 6 per-project dep-hygiene passes (the full `rush fallow` work)
+ *   B. fallow, root + 6 per-project dep-hygiene passes (the full `rush fallow-report` work)
  *   C. knip, workspace mode on a /tmp copy of the fixture with a synthesized
  *      root package.json+workspaces (knip requires one; Rush repos have none —
  *      itself a finding)
@@ -51,7 +51,7 @@ const fallowRoot = time(() =>
 );
 const fallowRootJson = JSON.parse(fallowRoot.out.stdout);
 
-// --- B: fallow full two-pass (what `rush fallow` does) ----------------------
+// --- B: fallow full two-pass (what `rush fallow-report` does) ----------------------
 const fallowFull = time(() => {
   const root = run(fallowBin, ['--format', 'json', '--quiet', '--no-cache'], fixtureRoot);
   const perProject = {};
@@ -143,7 +143,7 @@ const report = {
   runsPerConfiguration: runs,
   wallTimeBestOfMs: {
     'A fallow root pass (monorepo reachability)': Math.round(fallowRoot.bestMs),
-    'B fallow full two-pass (rush fallow work)': Math.round(fallowFull.bestMs),
+    'B fallow full two-pass (rush fallow-report work)': Math.round(fallowFull.bestMs),
     'C knip workspace mode (synthesized root)': Math.round(knipWorkspace.bestMs),
     'D knip per-project ×6 (no monorepo view)': Math.round(knipPerProject.bestMs),
   },

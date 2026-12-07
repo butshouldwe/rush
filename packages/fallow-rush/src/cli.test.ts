@@ -268,18 +268,38 @@ describe('cli contract (in-process, no build required)', () => {
     });
   });
 
-  it('declares rush fallow serialized while leaving fallow-mcp simultaneous-safe', () => {
+  it('declares rush fallow-report serialized while leaving fallow-mcp simultaneous-safe', () => {
     const commandLine = JSON.parse(
       fs.readFileSync(path.join(pkgDir, 'command-line.json'), 'utf8'),
     ) as { commands: Array<{ name: string; safeForSimultaneousRushProcesses: boolean }> };
     expect(
-      commandLine.commands.find((command) => command.name === 'fallow')
+      commandLine.commands.find((command) => command.name === 'fallow-report')
         ?.safeForSimultaneousRushProcesses,
     ).toBe(false);
     expect(
       commandLine.commands.find((command) => command.name === 'fallow-mcp')
         ?.safeForSimultaneousRushProcesses,
     ).toBe(true);
+  });
+
+  // Failure class: a consumer repo that already defines a `fallow` command
+  // (commonly a phased per-project command) cannot load the plugin, because
+  // Rush refuses duplicate command names. Every parameter must also follow
+  // the rename, or Rush rejects the file for an unknown associated command.
+  it('declares no command named fallow, and binds every parameter to a declared command', () => {
+    const commandLine = JSON.parse(
+      fs.readFileSync(path.join(pkgDir, 'command-line.json'), 'utf8'),
+    ) as {
+      commands: Array<{ name: string }>;
+      parameters: Array<{ longName: string; associatedCommands: string[] }>;
+    };
+    const names = commandLine.commands.map((command) => command.name);
+    expect(names).toEqual(['fallow-report', 'fallow-mcp']);
+    for (const parameter of commandLine.parameters) {
+      for (const command of parameter.associatedCommands) {
+        expect(names, parameter.longName).toContain(command);
+      }
+    }
   });
 
   // One dist smoke per plugin, proving the built bin still works end to end.

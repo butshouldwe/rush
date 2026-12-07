@@ -38,10 +38,10 @@ beforeAll(() => {
   expectOk(rush(['update']), 'rush update');
 }, 600_000);
 
-describe('rush fallow (the real custom command, via the autoinstaller)', () => {
+describe('rush fallow-report (the real custom command, via the autoinstaller)', () => {
   it('runs end-to-end and writes the report tree', () => {
-    const result = rush(['fallow']);
-    expectOk(result, 'rush fallow');
+    const result = rush(['fallow-report']);
+    expectOk(result, 'rush fallow-report');
     expect(fs.existsSync(path.join(reportDir, 'monorepo.json'))).toBe(true);
     expect(fs.existsSync(path.join(reportDir, 'monorepo.md'))).toBe(true);
     for (const project of ['lib-a', 'lib-b', 'lib-c', 'lib-d', 'web-app', 'docs-site']) {
@@ -92,7 +92,7 @@ describe('rush fallow (the real custom command, via the autoinstaller)', () => {
     // reportDir currently holds the full-repo report written by the earlier
     // tests in this file; a scoped run against the same (default) dir must
     // refuse rather than silently drop the other projects' files.
-    const clobbered = rush(['fallow', '--project', 'web-app']);
+    const clobbered = rush(['fallow-report', '--project', 'web-app']);
     expect(clobbered.status).toBe(2);
     expect(clobbered.stderr).toContain('project(s) web-app');
     expect(clobbered.stderr).toContain('the full repo');
@@ -103,29 +103,36 @@ describe('rush fallow (the real custom command, via the autoinstaller)', () => {
   });
 
   it('--project narrows (via explicit --out), --fail-on-findings gates, unknown project errors', () => {
-    const narrowed = rush(['fallow', '--project', 'web-app', '--json', '--out', scopedReportDir]);
-    expectOk(narrowed, 'rush fallow --project web-app --json --out <scoped>');
+    const narrowed = rush([
+      'fallow-report',
+      '--project',
+      'web-app',
+      '--json',
+      '--out',
+      scopedReportDir,
+    ]);
+    expectOk(narrowed, 'rush fallow-report --project web-app --json --out <scoped>');
     const rollup = JSON.parse(narrowed.stdout.slice(narrowed.stdout.indexOf('{'))) as Rollup;
     expect(rollup.projects.map((p) => p.project)).toEqual(['web-app']);
     expect(rollup.monorepo.totalFindings).toBeGreaterThan(0);
 
-    const gated = rush(['fallow', '--fail-on-findings']);
+    const gated = rush(['fallow-report', '--fail-on-findings']);
     expect(gated.status).toBe(3);
 
-    const unknown = rush(['fallow', '--project', 'nope']);
+    const unknown = rush(['fallow-report', '--project', 'nope']);
     expect(unknown.status).not.toBe(0);
   });
 
   it('--changed-since passes through to fallow and scopes findings down (v1 passthrough)', () => {
-    const full = rush(['fallow', '--json']);
-    expectOk(full, 'rush fallow --json');
+    const full = rush(['fallow-report', '--json']);
+    expectOk(full, 'rush fallow-report --json');
     const fullRollup = JSON.parse(full.stdout.slice(full.stdout.indexOf('{'))) as Rollup;
 
     // With a clean working tree, nothing changed since HEAD; file-scoped
     // findings must drop out (project-level findings may bypass the filter,
     // per fallow's own documentation — the assertion is ⊆, not =0).
-    const scoped = rush(['fallow', '--changed-since', 'HEAD', '--json']);
-    expectOk(scoped, 'rush fallow --changed-since HEAD --json');
+    const scoped = rush(['fallow-report', '--changed-since', 'HEAD', '--json']);
+    expectOk(scoped, 'rush fallow-report --changed-since HEAD --json');
     const scopedRollup = JSON.parse(scoped.stdout.slice(scoped.stdout.indexOf('{'))) as Rollup;
 
     expect(scopedRollup.monorepo.totalFindings).toBeLessThanOrEqual(
@@ -138,7 +145,7 @@ describe('rush fallow (the real custom command, via the autoinstaller)', () => {
   });
 
   it('matches the committed golden rollup (volatile fields normalized)', () => {
-    expectOk(rush(['fallow']), 'rush fallow (golden run)');
+    expectOk(rush(['fallow-report']), 'rush fallow-report (golden run)');
     const actual = normalizeRollup(readJson<Rollup>(path.join(reportDir, 'monorepo.json')));
     const goldenFile = path.join(goldenDir, 'fallow-monorepo.json');
     if (process.env.UPDATE_GOLDENS) {

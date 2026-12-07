@@ -9,8 +9,8 @@ import { fallowMcpBin, fallowVersion } from './fallowBin.js';
 
 const HELP = `fallow-rush: Fallow codebase intelligence across a Rush monorepo
 
-Usage (via Rush):   rush fallow [options]        rush fallow-mcp
-Usage (standalone): fallow-rush [options]        fallow-rush mcp
+Usage (via Rush):   rush fallow-report [options]   rush fallow-mcp
+Usage (standalone): fallow-rush [options]          fallow-rush mcp
 
 Options:
   --changed-since <ref>   Only report issues in files changed since this git
@@ -35,8 +35,8 @@ Options:
   --fail-on-findings      Exit 3 when any attributed finding or unsupported
                           Fallow category exists (CI gate; with --project,
                           attributed findings gate selected projects only).
-  --json                  Print the rollup JSON on stdout. Note: \`rush fallow
-                          --json\` is polluted by Rush's own banner - for
+  --json                  Print the rollup JSON on stdout. Note:
+                          \`rush fallow-report --json\` is polluted by Rush's own banner - for
                           machine consumption exec the autoinstaller bin
                           directly or read <report-dir>/monorepo.json.
   -h, --help              Show this help.

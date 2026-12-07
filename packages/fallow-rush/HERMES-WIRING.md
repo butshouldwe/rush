@@ -31,7 +31,7 @@ substituting `<repo>` with the absolute path to your Rush repository:
 - `cwd` matters: Fallow analyzes the project it starts in. Point it at the
   repo root so workspace discovery sees every Rush project.
 - The binary exists after any `rush` command has prepared the `rush-plugins`
-  autoinstaller (e.g. `rush update`, or one `rush fallow` run).
+  autoinstaller (e.g. `rush update`, or one `rush fallow-report` run).
 
 ## Why not `command: "rush", args: ["fallow-mcp"]`?
 

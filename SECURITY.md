@@ -17,7 +17,7 @@ Expect an acknowledgment within 7 days.
 ## Scope
 
 Advisory scope includes generated artifacts, not just source: SBOM output
-(`rush sbom`) and Fallow reports (`rush fallow`) can embed repo-internal
+(`rush sbom`) and Fallow reports (`rush fallow-report`) can embed repo-internal
 values — workspace project names, file paths, dependency graphs — pulled
 from the repo being scanned. Treat mishandling of that embedded data (e.g.
 path traversal in report filenames, injection through project names) as
