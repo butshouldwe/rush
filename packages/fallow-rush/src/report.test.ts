@@ -319,7 +319,7 @@ describe('writeReports: foreign projects/ directory guard', () => {
       fs.writeFileSync(
         target,
         JSON.stringify({
-          fallowVersion: '3.6.0',
+          fallowVersion: '3.54.0',
           monorepo: { totalFindings: 0 },
         }),
       );
@@ -337,7 +337,7 @@ describe('writeReports: foreign projects/ directory guard', () => {
     fs.writeFileSync(
       path.join(forged, 'monorepo.json'),
       JSON.stringify({
-        fallowVersion: '3.6.0',
+        fallowVersion: '3.54.0',
         monorepo: { totalFindings: 0 },
       }),
     );
@@ -355,7 +355,7 @@ describe('writeReports: foreign projects/ directory guard', () => {
       path.join(valid, 'monorepo.json'),
       JSON.stringify({
         generator: '@butshouldwe/fallow-rush',
-        fallowVersion: '3.6.0',
+        fallowVersion: '3.54.0',
         monorepo: { totalFindings: 0 },
       }),
     );

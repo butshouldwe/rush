@@ -1,0 +1,643 @@
+{
+  "kind": "combined",
+  "schema_version": 16,
+  "version": "3.54.0",
+  "elapsed_ms": 95,
+  "gate_outcomes": {
+    "error-severity-findings": {
+      "status": "fail",
+      "enforced": false,
+      "observed": 5.0,
+      "threshold_label": "error"
+    },
+    "health-findings": {
+      "status": "pass",
+      "enforced": false,
+      "observed": 0.0,
+      "threshold_label": "error"
+    }
+  },
+  "check": {
+    "schema_version": 11,
+    "version": "3.54.0",
+    "elapsed_ms": 10,
+    "total_issues": 5,
+    "entry_points": {
+      "total": 1,
+      "sources": {
+        "package.json": 1
+      }
+    },
+    "summary": {
+      "total_issues": 5,
+      "unused_files": 1,
+      "unused_exports": 3,
+      "unused_types": 0,
+      "private_type_leaks": 0,
+      "deprecated_exports_in_use": 0,
+      "unused_dependencies": 1,
+      "unused_enum_members": 0,
+      "unused_class_members": 0,
+      "unused_namespace_members": 0,
+      "unused_store_members": 0,
+      "unprovided_injects": 0,
+      "unrendered_components": 0,
+      "unused_component_props": 0,
+      "absent_component_props": 0,
+      "unused_component_emits": 0,
+      "unused_component_inputs": 0,
+      "unused_component_outputs": 0,
+      "unused_svelte_events": 0,
+      "unused_effect_layers": 0,
+      "unused_tagged_errors": 0,
+      "unproduced_catch_tags": 0,
+      "unused_server_actions": 0,
+      "unused_load_data_keys": 0,
+      "unresolved_imports": 0,
+      "unlisted_dependencies": 0,
+      "unlisted_binaries": 0,
+      "duplicate_exports": 0,
+      "duplicate_export_aliases": 0,
+      "type_only_dependencies": 0,
+      "test_only_dependencies": 0,
+      "dev_dependencies_in_production": 0,
+      "circular_dependencies": 0,
+      "re_export_cycles": 0,
+      "package_cycles": 0,
+      "boundary_violations": 0,
+      "boundary_coverage_violations": 0,
+      "boundary_call_violations": 0,
+      "policy_violations": 0,
+      "stale_suppressions": 0,
+      "unused_catalog_entries": 0,
+      "empty_catalog_groups": 0,
+      "unresolved_catalog_references": 0,
+      "unused_dependency_overrides": 0,
+      "misconfigured_dependency_overrides": 0,
+      "invalid_client_exports": 0,
+      "mixed_client_server_barrels": 0,
+      "misplaced_directives": 0,
+      "route_collisions": 0,
+      "dynamic_segment_name_conflicts": 0
+    },
+    "unused_files": [
+      {
+        "path": "src/orphan.js",
+        "finding_id": "dc1:unused-file:48d53a147149b73b",
+        "actions": [
+          {
+            "type": "delete-file",
+            "auto_fixable": false,
+            "description": "Delete this file",
+            "note": "File deletion may remove runtime functionality not visible to static analysis"
+          },
+          {
+            "type": "suppress-file",
+            "auto_fixable": false,
+            "description": "Suppress with a file-level comment at the top of the file",
+            "comment": "// fallow-ignore-file unused-file"
+          }
+        ],
+        "effective_severity": "error"
+      }
+    ],
+    "unused_exports": [
+      {
+        "path": "src/index.js",
+        "export_name": "processAll",
+        "is_type_only": false,
+        "line": 1,
+        "col": 9,
+        "span_start": 9,
+        "is_re_export": true,
+        "finding_id": "dc1:unused-export:05ef6bbda5a9f270",
+        "actions": [
+          {
+            "type": "remove-export",
+            "auto_fixable": true,
+            "description": "Remove the unused export from the public API",
+            "note": "This finding originates from a re-export; verify it is not part of your public API before removing"
+          },
+          {
+            "type": "suppress-line",
+            "auto_fixable": false,
+            "description": "Suppress with an inline comment above the line",
+            "comment": "// fallow-ignore-next-line unused-export"
+          }
+        ],
+        "effective_severity": "error"
+      },
+      {
+        "path": "src/index.js",
+        "export_name": "processEverything",
+        "is_type_only": false,
+        "line": 2,
+        "col": 9,
+        "span_start": 50,
+        "is_re_export": true,
+        "finding_id": "dc1:unused-export:4f6d22ed5cd8b36e",
+        "actions": [
+          {
+            "type": "remove-export",
+            "auto_fixable": true,
+            "description": "Remove the unused export from the public API",
+            "note": "This finding originates from a re-export; verify it is not part of your public API before removing"
+          },
+          {
+            "type": "suppress-line",
+            "auto_fixable": false,
+            "description": "Suppress with an inline comment above the line",
+            "comment": "// fallow-ignore-next-line unused-export"
+          }
+        ],
+        "effective_severity": "error"
+      },
+      {
+        "path": "src/index.js",
+        "export_name": "deadOne",
+        "is_type_only": false,
+        "line": 4,
+        "col": 16,
+        "span_start": 105,
+        "is_re_export": false,
+        "finding_id": "dc1:unused-export:9b66cf888697c10c",
+        "actions": [
+          {
+            "type": "remove-export",
+            "auto_fixable": true,
+            "description": "Remove the unused export from the public API"
+          },
+          {
+            "type": "suppress-line",
+            "auto_fixable": false,
+            "description": "Suppress with an inline comment above the line",
+            "comment": "// fallow-ignore-next-line unused-export"
+          }
+        ],
+        "effective_severity": "error"
+      }
+    ],
+    "unused_types": [],
+    "private_type_leaks": [],
+    "deprecated_exports_in_use": [],
+    "unused_dependencies": [
+      {
+        "package_name": "ms",
+        "location": "dependencies",
+        "path": "package.json",
+        "line": 6,
+        "finding_id": "dc1:unused-dependency:41683905af6d88c3",
+        "actions": [
+          {
+            "type": "remove-dependency",
+            "auto_fixable": true,
+            "description": "Remove from dependencies in package.json"
+          },
+          {
+            "type": "add-to-config",
+            "auto_fixable": false,
+            "description": "Add \"ms\" to ignoreDependencies in fallow config",
+            "config_key": "ignoreDependencies",
+            "value": "ms",
+            "value_schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json#/properties/ignoreDependencies/items"
+          }
+        ],
+        "effective_severity": "error"
+      }
+    ],
+    "unused_dev_dependencies": [],
+    "unused_optional_dependencies": [],
+    "unused_enum_members": [],
+    "unused_class_members": [],
+    "unresolved_imports": [],
+    "unlisted_dependencies": [],
+    "unlisted_binaries": [],
+    "duplicate_exports": [],
+    "type_only_dependencies": [],
+    "test_only_dependencies": [],
+    "dev_dependencies_in_production": [],
+    "circular_dependencies": [],
+    "re_export_cycles": [],
+    "package_cycles": [],
+    "boundary_violations": [],
+    "boundary_coverage_violations": [],
+    "boundary_call_violations": [],
+    "policy_violations": [],
+    "stale_suppressions": [],
+    "unused_catalog_entries": [],
+    "empty_catalog_groups": [],
+    "unresolved_catalog_references": [],
+    "unused_dependency_overrides": [],
+    "misconfigured_dependency_overrides": [],
+    "invalid_client_exports": [],
+    "mixed_client_server_barrels": [],
+    "misplaced_directives": [],
+    "route_collisions": [],
+    "dynamic_segment_name_conflicts": []
+  },
+  "dupes": {
+    "schema_version": 10,
+    "clone_groups": [
+      {
+        "instances": [
+          {
+            "file": "src/alpha.js",
+            "start_line": 5,
+            "end_line": 48,
+            "start_col": 27,
+            "end_col": 14,
+            "fragment": "items) {\n  let total = 0;\n  for (let i = 0; i < items.length; i++) {\n    total += compute(items[i]) * 1 + (items[i] % 3);\n    total += compute(items[i]) * 2 + (items[i] % 4);\n    total += compute(items[i]) * 3 + (items[i] % 5);\n    total += compute(items[i]) * 4 + (items[i] % 6);\n    total += compute(items[i]) * 5 + (items[i] % 7);\n    total += compute(items[i]) * 6 + (items[i] % 8);\n    total += compute(items[i]) * 7 + (items[i] % 9);\n    total += compute(items[i]) * 8 + (items[i] % 10);\n    total += compute(items[i]) * 9 + (items[i] % 11);\n    total += compute(items[i]) * 10 + (items[i] % 12);\n    total += compute(items[i]) * 11 + (items[i] % 13);\n    total += compute(items[i]) * 12 + (items[i] % 14);\n    total += compute(items[i]) * 13 + (items[i] % 15);\n    total += compute(items[i]) * 14 + (items[i] % 16);\n    total += compute(items[i]) * 15 + (items[i] % 17);\n    total += compute(items[i]) * 16 + (items[i] % 18);\n    total += compute(items[i]) * 17 + (items[i] % 19);\n    total += compute(items[i]) * 18 + (items[i] % 20);\n    total += compute(items[i]) * 19 + (items[i] % 21);\n    total += compute(items[i]) * 20 + (items[i] % 22);\n    total += compute(items[i]) * 21 + (items[i] % 23);\n    total += compute(items[i]) * 22 + (items[i] % 24);\n    total += compute(items[i]) * 23 + (items[i] % 25);\n    total += compute(items[i]) * 24 + (items[i] % 26);\n    total += compute(items[i]) * 25 + (items[i] % 27);\n    total += compute(items[i]) * 26 + (items[i] % 28);\n    total += compute(items[i]) * 27 + (items[i] % 29);\n    total += compute(items[i]) * 28 + (items[i] % 30);\n    total += compute(items[i]) * 29 + (items[i] % 31);\n    total += compute(items[i]) * 30 + (items[i] % 32);\n    total += compute(items[i]) * 31 + (items[i] % 33);\n    total += compute(items[i]) * 32 + (items[i] % 34);\n    total += compute(items[i]) * 33 + (items[i] % 35);\n    total += compute(items[i]) * 34 + (items[i] % 36);\n    total += compute(items[i]) * 35 + (items[i] % 37);\n    total += compute(items[i]) * 36 + (items[i] % 38);\n    total += compute(items[i]) * 37 + (items[i] % 39);\n    total += compute(items[i]) * 38 + (items[i] % 40);\n    total += compute(items[i]) * 39 + (items[i] % 41);\n  }\n  return total"
+          },
+          {
+            "file": "src/beta.js",
+            "start_line": 5,
+            "end_line": 48,
+            "start_col": 34,
+            "end_col": 14,
+            "fragment": "items) {\n  let total = 0;\n  for (let i = 0; i < items.length; i++) {\n    total += compute(items[i]) * 1 + (items[i] % 3);\n    total += compute(items[i]) * 2 + (items[i] % 4);\n    total += compute(items[i]) * 3 + (items[i] % 5);\n    total += compute(items[i]) * 4 + (items[i] % 6);\n    total += compute(items[i]) * 5 + (items[i] % 7);\n    total += compute(items[i]) * 6 + (items[i] % 8);\n    total += compute(items[i]) * 7 + (items[i] % 9);\n    total += compute(items[i]) * 8 + (items[i] % 10);\n    total += compute(items[i]) * 9 + (items[i] % 11);\n    total += compute(items[i]) * 10 + (items[i] % 12);\n    total += compute(items[i]) * 11 + (items[i] % 13);\n    total += compute(items[i]) * 12 + (items[i] % 14);\n    total += compute(items[i]) * 13 + (items[i] % 15);\n    total += compute(items[i]) * 14 + (items[i] % 16);\n    total += compute(items[i]) * 15 + (items[i] % 17);\n    total += compute(items[i]) * 16 + (items[i] % 18);\n    total += compute(items[i]) * 17 + (items[i] % 19);\n    total += compute(items[i]) * 18 + (items[i] % 20);\n    total += compute(items[i]) * 19 + (items[i] % 21);\n    total += compute(items[i]) * 20 + (items[i] % 22);\n    total += compute(items[i]) * 21 + (items[i] % 23);\n    total += compute(items[i]) * 22 + (items[i] % 24);\n    total += compute(items[i]) * 23 + (items[i] % 25);\n    total += compute(items[i]) * 24 + (items[i] % 26);\n    total += compute(items[i]) * 25 + (items[i] % 27);\n    total += compute(items[i]) * 26 + (items[i] % 28);\n    total += compute(items[i]) * 27 + (items[i] % 29);\n    total += compute(items[i]) * 28 + (items[i] % 30);\n    total += compute(items[i]) * 29 + (items[i] % 31);\n    total += compute(items[i]) * 30 + (items[i] % 32);\n    total += compute(items[i]) * 31 + (items[i] % 33);\n    total += compute(items[i]) * 32 + (items[i] % 34);\n    total += compute(items[i]) * 33 + (items[i] % 35);\n    total += compute(items[i]) * 34 + (items[i] % 36);\n    total += compute(items[i]) * 35 + (items[i] % 37);\n    total += compute(items[i]) * 36 + (items[i] % 38);\n    total += compute(items[i]) * 37 + (items[i] % 39);\n    total += compute(items[i]) * 38 + (items[i] % 40);\n    total += compute(items[i]) * 39 + (items[i] % 41);\n  }\n  return total"
+          }
+        ],
+        "token_count": 805,
+        "line_count": 44,
+        "location": "source",
+        "fingerprint": "dup:0e3d1304",
+        "spread": 0,
+        "suggested_name": "total",
+        "actions": [
+          {
+            "type": "extract-shared",
+            "auto_fixable": false,
+            "description": "Extract duplicated code (44 lines, 2 instances) into a shared function"
+          },
+          {
+            "type": "suppress-line",
+            "auto_fixable": false,
+            "description": "Suppress with an inline comment above the duplicated code",
+            "comment": "// fallow-ignore-next-line code-duplication"
+          },
+          {
+            "type": "suppress-range",
+            "auto_fixable": false,
+            "description": "Suppress only this clone: put the start comment above the whole duplicated block or function and the end comment below it. Neighbor clones that reach into the range stop at its border",
+            "comment": "// fallow-ignore-start code-duplication -- <reason>",
+            "end_comment": "// fallow-ignore-end code-duplication"
+          }
+        ]
+      }
+    ],
+    "clone_families": [
+      {
+        "files": [
+          "src/alpha.js",
+          "src/beta.js"
+        ],
+        "groups": [
+          {
+            "instances": [
+              {
+                "file": "src/alpha.js",
+                "start_line": 5,
+                "end_line": 48,
+                "start_col": 27,
+                "end_col": 14,
+                "fragment": "items) {\n  let total = 0;\n  for (let i = 0; i < items.length; i++) {\n    total += compute(items[i]) * 1 + (items[i] % 3);\n    total += compute(items[i]) * 2 + (items[i] % 4);\n    total += compute(items[i]) * 3 + (items[i] % 5);\n    total += compute(items[i]) * 4 + (items[i] % 6);\n    total += compute(items[i]) * 5 + (items[i] % 7);\n    total += compute(items[i]) * 6 + (items[i] % 8);\n    total += compute(items[i]) * 7 + (items[i] % 9);\n    total += compute(items[i]) * 8 + (items[i] % 10);\n    total += compute(items[i]) * 9 + (items[i] % 11);\n    total += compute(items[i]) * 10 + (items[i] % 12);\n    total += compute(items[i]) * 11 + (items[i] % 13);\n    total += compute(items[i]) * 12 + (items[i] % 14);\n    total += compute(items[i]) * 13 + (items[i] % 15);\n    total += compute(items[i]) * 14 + (items[i] % 16);\n    total += compute(items[i]) * 15 + (items[i] % 17);\n    total += compute(items[i]) * 16 + (items[i] % 18);\n    total += compute(items[i]) * 17 + (items[i] % 19);\n    total += compute(items[i]) * 18 + (items[i] % 20);\n    total += compute(items[i]) * 19 + (items[i] % 21);\n    total += compute(items[i]) * 20 + (items[i] % 22);\n    total += compute(items[i]) * 21 + (items[i] % 23);\n    total += compute(items[i]) * 22 + (items[i] % 24);\n    total += compute(items[i]) * 23 + (items[i] % 25);\n    total += compute(items[i]) * 24 + (items[i] % 26);\n    total += compute(items[i]) * 25 + (items[i] % 27);\n    total += compute(items[i]) * 26 + (items[i] % 28);\n    total += compute(items[i]) * 27 + (items[i] % 29);\n    total += compute(items[i]) * 28 + (items[i] % 30);\n    total += compute(items[i]) * 29 + (items[i] % 31);\n    total += compute(items[i]) * 30 + (items[i] % 32);\n    total += compute(items[i]) * 31 + (items[i] % 33);\n    total += compute(items[i]) * 32 + (items[i] % 34);\n    total += compute(items[i]) * 33 + (items[i] % 35);\n    total += compute(items[i]) * 34 + (items[i] % 36);\n    total += compute(items[i]) * 35 + (items[i] % 37);\n    total += compute(items[i]) * 36 + (items[i] % 38);\n    total += compute(items[i]) * 37 + (items[i] % 39);\n    total += compute(items[i]) * 38 + (items[i] % 40);\n    total += compute(items[i]) * 39 + (items[i] % 41);\n  }\n  return total"
+              },
+              {
+                "file": "src/beta.js",
+                "start_line": 5,
+                "end_line": 48,
+                "start_col": 34,
+                "end_col": 14,
+                "fragment": "items) {\n  let total = 0;\n  for (let i = 0; i < items.length; i++) {\n    total += compute(items[i]) * 1 + (items[i] % 3);\n    total += compute(items[i]) * 2 + (items[i] % 4);\n    total += compute(items[i]) * 3 + (items[i] % 5);\n    total += compute(items[i]) * 4 + (items[i] % 6);\n    total += compute(items[i]) * 5 + (items[i] % 7);\n    total += compute(items[i]) * 6 + (items[i] % 8);\n    total += compute(items[i]) * 7 + (items[i] % 9);\n    total += compute(items[i]) * 8 + (items[i] % 10);\n    total += compute(items[i]) * 9 + (items[i] % 11);\n    total += compute(items[i]) * 10 + (items[i] % 12);\n    total += compute(items[i]) * 11 + (items[i] % 13);\n    total += compute(items[i]) * 12 + (items[i] % 14);\n    total += compute(items[i]) * 13 + (items[i] % 15);\n    total += compute(items[i]) * 14 + (items[i] % 16);\n    total += compute(items[i]) * 15 + (items[i] % 17);\n    total += compute(items[i]) * 16 + (items[i] % 18);\n    total += compute(items[i]) * 17 + (items[i] % 19);\n    total += compute(items[i]) * 18 + (items[i] % 20);\n    total += compute(items[i]) * 19 + (items[i] % 21);\n    total += compute(items[i]) * 20 + (items[i] % 22);\n    total += compute(items[i]) * 21 + (items[i] % 23);\n    total += compute(items[i]) * 22 + (items[i] % 24);\n    total += compute(items[i]) * 23 + (items[i] % 25);\n    total += compute(items[i]) * 24 + (items[i] % 26);\n    total += compute(items[i]) * 25 + (items[i] % 27);\n    total += compute(items[i]) * 26 + (items[i] % 28);\n    total += compute(items[i]) * 27 + (items[i] % 29);\n    total += compute(items[i]) * 28 + (items[i] % 30);\n    total += compute(items[i]) * 29 + (items[i] % 31);\n    total += compute(items[i]) * 30 + (items[i] % 32);\n    total += compute(items[i]) * 31 + (items[i] % 33);\n    total += compute(items[i]) * 32 + (items[i] % 34);\n    total += compute(items[i]) * 33 + (items[i] % 35);\n    total += compute(items[i]) * 34 + (items[i] % 36);\n    total += compute(items[i]) * 35 + (items[i] % 37);\n    total += compute(items[i]) * 36 + (items[i] % 38);\n    total += compute(items[i]) * 37 + (items[i] % 39);\n    total += compute(items[i]) * 38 + (items[i] % 40);\n    total += compute(items[i]) * 39 + (items[i] % 41);\n  }\n  return total"
+              }
+            ],
+            "token_count": 805,
+            "line_count": 44,
+            "location": "source",
+            "fingerprint": "dup:0e3d1304",
+            "spread": 0,
+            "suggested_name": "total",
+            "actions": [
+              {
+                "type": "extract-shared",
+                "auto_fixable": false,
+                "description": "Extract duplicated code (44 lines, 2 instances) into a shared function"
+              },
+              {
+                "type": "suppress-line",
+                "auto_fixable": false,
+                "description": "Suppress with an inline comment above the duplicated code",
+                "comment": "// fallow-ignore-next-line code-duplication"
+              },
+              {
+                "type": "suppress-range",
+                "auto_fixable": false,
+                "description": "Suppress only this clone: put the start comment above the whole duplicated block or function and the end comment below it. Neighbor clones that reach into the range stop at its border",
+                "comment": "// fallow-ignore-start code-duplication -- <reason>",
+                "end_comment": "// fallow-ignore-end code-duplication"
+              }
+            ]
+          }
+        ],
+        "total_duplicated_lines": 44,
+        "total_duplicated_tokens": 805,
+        "suggestions": [
+          {
+            "kind": "ExtractFunction",
+            "description": "Extract shared function (44 lines) from alpha.js, beta.js",
+            "estimated_savings": 44
+          }
+        ],
+        "actions": [
+          {
+            "type": "extract-shared",
+            "auto_fixable": false,
+            "description": "Extract 1 duplicated code block (44 lines) into a shared module",
+            "note": "These clone groups share the same files, indicating a structural relationship; refactor together"
+          },
+          {
+            "type": "apply-suggestion",
+            "auto_fixable": false,
+            "description": "Extract shared function (44 lines) from alpha.js, beta.js"
+          },
+          {
+            "type": "suppress-line",
+            "auto_fixable": false,
+            "description": "Suppress with an inline comment above the duplicated code",
+            "comment": "// fallow-ignore-next-line code-duplication"
+          }
+        ]
+      }
+    ],
+    "stats": {
+      "total_files": 2,
+      "files_with_clones": 2,
+      "total_lines": 98,
+      "duplicated_lines": 88,
+      "total_tokens": 1654,
+      "duplicated_tokens": 805,
+      "clone_groups": 1,
+      "clone_families": 1,
+      "clone_instances": 2,
+      "duplication_percentage": 89.79591836734694
+    }
+  },
+  "health": {
+    "schema_version": 13,
+    "findings": [],
+    "summary": {
+      "files_analyzed": 5,
+      "functions_analyzed": 5,
+      "functions_above_threshold": 0,
+      "max_cyclomatic_threshold": 20,
+      "max_cognitive_threshold": 15,
+      "max_crap_threshold": 30.0,
+      "max_unit_size_threshold": 60,
+      "files_scored": 3,
+      "average_maintainability": 90.5,
+      "coverage_model": "static_estimated",
+      "severity_critical_count": 0,
+      "severity_high_count": 0,
+      "severity_moderate_count": 0
+    },
+    "sections": [
+      "complexity",
+      "vital-signs",
+      "file-scores",
+      "hotspots",
+      "change-coupling",
+      "targets"
+    ],
+    "vital_signs": {
+      "dead_file_pct": 20.0,
+      "dead_export_pct": 50.0,
+      "avg_cyclomatic": 1.4,
+      "critical_complexity_pct": 0.0,
+      "p90_cyclomatic": 2,
+      "cyclomatic_population": {
+        "functions": {
+          "count": 5,
+          "sum": 7,
+          "max": 2
+        },
+        "modules": {
+          "count": 0,
+          "sum": 0,
+          "max": null
+        },
+        "templates": {
+          "count": 0,
+          "sum": 0,
+          "max": null
+        }
+      },
+      "hotspot_count": 0,
+      "hotspot_top_pct_count": 0,
+      "maintainability_avg": 90.5,
+      "maintainability_low_pct": 0.0,
+      "unused_dep_count": 1,
+      "unused_deps_per_k_files": 200.0,
+      "circular_dep_count": 0,
+      "circular_deps_per_k_files": 0.0,
+      "counts": {
+        "total_files": 5,
+        "total_exports": 6,
+        "dead_files": 1,
+        "dead_exports": 3,
+        "total_lines": 115,
+        "files_scored": 3,
+        "total_deps": 0
+      },
+      "unit_size_profile": {
+        "low_risk": 60.0,
+        "medium_risk": 0.0,
+        "high_risk": 40.0,
+        "very_high_risk": 0.0
+      },
+      "functions_over_60_loc_per_k": 0.0,
+      "unit_interfacing_profile": {
+        "low_risk": 100.0,
+        "medium_risk": 0.0,
+        "high_risk": 0.0,
+        "very_high_risk": 0.0
+      },
+      "p95_fan_in": 2,
+      "coupling_high_pct": 0.0,
+      "total_loc": 115
+    },
+    "file_scores": [
+      {
+        "path": "src/index.js",
+        "fan_in": 1,
+        "fan_out": 2,
+        "dead_code_ratio": 1.0,
+        "complexity_density": 0.14,
+        "maintainability_index": 75.0,
+        "total_cyclomatic": 1,
+        "total_cognitive": 0,
+        "function_count": 1,
+        "lines": 7,
+        "crap_max": 2.0,
+        "crap_above_threshold": 0
+      },
+      {
+        "path": "src/alpha.js",
+        "fan_in": 2,
+        "fan_out": 0,
+        "dead_code_ratio": 0.0,
+        "complexity_density": 0.06,
+        "maintainability_index": 98.2,
+        "total_cyclomatic": 3,
+        "total_cognitive": 1,
+        "function_count": 2,
+        "lines": 50,
+        "crap_max": 6.0,
+        "crap_above_threshold": 0
+      },
+      {
+        "path": "src/beta.js",
+        "fan_in": 2,
+        "fan_out": 0,
+        "dead_code_ratio": 0.0,
+        "complexity_density": 0.06,
+        "maintainability_index": 98.2,
+        "total_cyclomatic": 3,
+        "total_cognitive": 1,
+        "function_count": 2,
+        "lines": 50,
+        "crap_max": 6.0,
+        "crap_above_threshold": 0
+      }
+    ],
+    "hotspot_summary": {
+      "since": "6 months",
+      "min_commits": 3,
+      "files_analyzed": 0,
+      "files_excluded": 3,
+      "shallow_clone": false,
+      "clock": {
+        "source": "head_commit",
+        "epoch_secs": 1796742960,
+        "reproducible": true
+      }
+    },
+    "change_coupling": {
+      "since": "12 months",
+      "commits_analyzed": 1,
+      "commits_skipped": 0,
+      "total_pairs": 0,
+      "thresholds": {
+        "max_files_per_commit": 30,
+        "min_revisions": 5,
+        "min_shared_revisions": 5,
+        "min_degree": 0.3,
+        "strong_degree": 0.5
+      },
+      "pairs": []
+    },
+    "targets": [
+      {
+        "path": "src/index.js",
+        "priority": 29.7,
+        "efficiency": 29.7,
+        "recommendation": "Remove 3 unused exports to reduce surface area (100% dead)",
+        "category": "remove_dead_code",
+        "effort": "low",
+        "confidence": "high",
+        "factors": [
+          {
+            "metric": "dead_code_ratio",
+            "value": 1.0,
+            "threshold": 0.5,
+            "detail": "3 unused of 3 value exports (100%)"
+          }
+        ],
+        "evidence": {
+          "unused_exports": [
+            "processAll",
+            "processEverything",
+            "deadOne"
+          ],
+          "direct_callers": [
+            {
+              "path": "src/entrypoint.js",
+              "symbols": [
+                {
+                  "imported": "side-effect",
+                  "local": "",
+                  "type_only": false
+                }
+              ]
+            }
+          ]
+        },
+        "actions": [
+          {
+            "type": "apply-refactoring",
+            "auto_fixable": false,
+            "description": "Remove 3 unused exports to reduce surface area (100% dead)",
+            "category": "remove_dead_code"
+          },
+          {
+            "type": "suppress-line",
+            "auto_fixable": false,
+            "description": "Suppress the underlying complexity finding",
+            "comment": "// fallow-ignore-next-line complexity"
+          }
+        ]
+      }
+    ],
+    "target_thresholds": {
+      "fan_in_p95": 5.0,
+      "fan_in_p75": 3.0,
+      "fan_out_p95": 8.0,
+      "fan_out_p90": 5
+    }
+  },
+  "workspace_diagnostics": [
+    {
+      "path": "node_modules",
+      "kind": "node-modules-missing",
+      "message": "'node_modules' does not exist. Package exports and conditional exports cannot be read, framework plugins that activate on an installed package stay inactive, and dependency classification degrades, so imports and dependencies can be misreported. Run npm install / pnpm install / yarn / bun install first.",
+      "degrades_analysis": true
+    },
+    {
+      "path": ".",
+      "kind": "boundaries-not-configured",
+      "message": "No architecture boundaries are configured, so the boundary detector did not run and its violation counts are zero because nothing was measured. Add `boundaries` to the config, or set `boundary-violation` to off to state that the check is not wanted."
+    },
+    {
+      "path": ".",
+      "kind": "rule-packs-not-configured",
+      "message": "No rule packs are configured, so the policy detector did not run and its violation counts are zero because nothing was measured. Add `rulePacks` to the config, or set `policy-violation` to off to state that the check is not wanted."
+    },
+    {
+      "path": ".",
+      "kind": "change-coupling-skipped",
+      "cause": "too-few-commits",
+      "message": "Change coupling found no pairs because the history window has fewer analyzed commits than the minimum revisions of one file. Widen the window with --since, or lower health.changeCoupling.minRevisions."
+    }
+  ],
+  "next_steps": [
+    {
+      "id": "setup",
+      "command": "fallow agent install --dry-run",
+      "reason": "fallow has no config here; offer the user `fallow init` for a config, and this dry run previews the agent guide, skills, MCP server, and commit gate"
+    },
+    {
+      "id": "trace-unused-export",
+      "command": "fallow dead-code --trace=src/index.js:deadOne",
+      "reason": "verify an export is truly unused before deleting"
+    },
+    {
+      "id": "trace-clone",
+      "command": "fallow dupes --trace dup:0e3d1304",
+      "reason": "see sibling locations and an extract-function suggestion"
+    }
+  ],
+  "_meta": {
+    "telemetry": {
+      "analysis_run_id": "run_f9085107419f0a3b"
+    }
+  }
+}

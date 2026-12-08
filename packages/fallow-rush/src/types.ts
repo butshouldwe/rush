@@ -61,7 +61,7 @@ export interface Rollup {
   projects: ProjectRollup[];
 }
 
-/** The slice of fallow's combined JSON output (schema_version 7) we consume. */
+/** The slice of fallow's combined JSON output (combined schema_version 16, as of fallow 3.54.0) we consume. */
 export interface FallowCheckSection {
   total_issues: number;
   summary: Record<string, number>;
@@ -108,8 +108,8 @@ export interface FallowCombinedOutput {
   schema_version?: number;
   version?: string;
   check?: FallowCheckSection;
-  /** Real shape as of fallow 3.6.0: no `summary`; numbers live in `stats`
-   * (see __fixtures__/fallow-3.6.0-combined.json). */
+  /** Real shape through fallow 3.54.0: no `summary`; numbers live in `stats`
+   * (see __fixtures__/fallow-3.54.0-combined.json). */
   dupes?: {
     clone_groups?: unknown[];
     clone_families?: unknown[];

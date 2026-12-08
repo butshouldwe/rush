@@ -68,10 +68,36 @@ const UNSUPPORTED_CHECK_CATEGORIES = [
   'dynamic_segment_name_conflicts',
 ] as const;
 
+/** Check categories `findingsFromCheck` turns into attributed findings. */
+export const MAPPED_CHECK_CATEGORIES: ReadonlySet<string> = new Set([
+  'unused_files',
+  'unused_exports',
+  'unused_types',
+  'unused_class_members',
+  'unresolved_imports',
+  'duplicate_exports',
+  'unused_dependencies',
+  'unlisted_dependencies',
+  'dev_dependencies_in_production',
+  'circular_dependencies',
+  'boundary_violations',
+]);
+
+/** Every category this check reports a count for, besides the ones we map.
+ * Fallow's own `summary` is the source: a category added in a later fallow
+ * (3.54.0 has nine the 3.6.0 list never named) shows up as unsupported
+ * instead of disappearing. The fixed list covers outputs with no summary. */
+function unsupportedCategories(check: FallowCheckSection): string[] {
+  const fromSummary = Object.keys(check.summary ?? {}).filter(
+    (category) => category !== 'total_issues' && !MAPPED_CHECK_CATEGORIES.has(category),
+  );
+  return [...new Set([...UNSUPPORTED_CHECK_CATEGORIES, ...fromSummary])];
+}
+
 function unsupportedFromCheck(
   check: FallowCheckSection,
 ): Array<{ category: string; count: number }> {
-  return UNSUPPORTED_CHECK_CATEGORIES.flatMap((category) => {
+  return unsupportedCategories(check).flatMap((category) => {
     const summaryCount = check.summary?.[category];
     const entries = check[category];
     const count =
@@ -332,7 +358,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
     .toSorted((a, b) => a.project.localeCompare(b.project));
 
   // fallow's dupes section has no `summary` (confirmed unchanged through
-  // 3.6.0); the numbers live in dupes.stats. Whitelist the metrics that
+  // 3.54.0); the numbers live in dupes.stats. Whitelist the metrics that
   // describe found duplication
   // (total_files/total_lines etc. are corpus size, not findings).
   const DUPE_METRICS = [

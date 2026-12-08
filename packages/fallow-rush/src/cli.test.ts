@@ -69,7 +69,7 @@ function cliRollup(options: {
   const findings = options.findings ?? [];
   return {
     generator: '@butshouldwe/fallow-rush',
-    fallowVersion: '3.6.0',
+    fallowVersion: '3.54.0',
     generatedAt: '2026-09-12T14:00:00.000Z',
     gitSha: 'a'.repeat(40),
     changedSince: null,
