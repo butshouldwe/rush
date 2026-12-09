@@ -104,10 +104,13 @@ order above.
    | Repository           | `rush`          |
    | Workflow filename    | `publish.yml`     |
    | Environment name     | `npm-release`     |
-   | Allowed actions      | Allow npm publish |
+   | Allowed actions      | Stage only        |
 
-   Enter the workflow filename, not its path. Allow direct `npm publish`.
-   Approval happens in GitHub, not through npm staging.
+   Enter the workflow filename, not its path. `npm stage publish` is always
+   allowed; leave direct `npm publish` off. Every release then needs two
+   approvals: the `npm-release` environment in GitHub, and a maintainer's 2FA
+   approval of the staged version on npm. Allow direct publish only while you
+   must use `action: publish`, and turn it off again afterwards.
 2. Under **Publishing access**, select **Require two-factor authentication and
    disallow tokens**. This blocks traditional publishing tokens but allows
    Trusted Publishing with OIDC.
@@ -119,22 +122,51 @@ order above.
 
 ## Release through the workflow
 
+`action` chooses what the publish job does. The default, `stage`, runs
+`npm stage publish` (npm 11.15.0 or later; Node 26 ships a newer npm): each
+version is uploaded with provenance but stays private until a maintainer
+approves it with 2FA. `publish` runs a direct `npm publish` and needs a trusted
+publisher that allows it. `verify` runs no publish job and needs no OIDC.
+
 1. Get approval for the version changes and every package in the workflow.
-   Dispatch **Publish** from `main` with `dry_run: false` and `packages`
-   naming only the approved package directories.
+   Dispatch **Publish** from `main` with `dry_run: false`, `action: stage` and
+   `packages` naming only the approved package directories.
 2. Have the release approver verify the source commit, checks, and artifact
    from that run before approving the waiting `npm-release` job.
 3. Check the job output. The job installs no project dependencies and runs
-   no package lifecycle scripts. It publishes the same checksummed tarballs
-   with OIDC and `--provenance`. It checks provenance metadata and anonymously
-   downloads and checks the newly published bytes. It skips an existing version
-   only when registry integrity and downloaded bytes match. A skip does not
-   prove OIDC authorization. Unknown registry errors stop the job.
+   no package lifecycle scripts. It stages the same checksummed tarballs with
+   OIDC and `--provenance`, and prints each stage id. It skips an existing
+   version only when registry integrity and downloaded bytes match. A skip
+   does not prove OIDC authorization. Unknown registry errors stop the job.
+4. Review and approve each staged version with 2FA: `npm stage list`,
+   `npm stage view <stage-id>` (or `npm stage download <stage-id>` and compare
+   its sha256 with `SHA256SUMS`), then `npm stage approve <stage-id>`, or use
+   **Staged Packages** on npmjs.com. Reject anything you did not expect with
+   `npm stage reject <stage-id>`.
+5. Dispatch **Publish** from `main` with `action: verify` and the same
+   `packages`. The build job repacks, then checks anonymously that each
+   version is public, matches the repacked bytes, and has provenance. A version
+   still waiting for approval fails with "not public yet".
+
+With `action: publish`, step 3 publishes directly, then waits for each version
+to appear and checks its provenance and downloaded bytes in the same job, and
+steps 4 and 5 do not apply.
+
+A failed npm command prints only npm's error code, for example
+`npm/tar command failed (npm error code E403)`, never npm's other output,
+which can carry authorization headers. E403 or E404 while publishing usually
+means the trusted publisher does not allow that action for the package, or does
+not match `butshouldwe` / `rush` / `publish.yml` / `npm-release`.
 
 ## Handle a failed or bad release
 
 1. For a partial failure, check each intended version in npm before rerunning.
-   Do not treat an unreadable registry response as proof of absence.
+   Do not treat an unreadable registry response as proof of absence. A staged
+   version is not public until approved, so the script may read it as absent
+   (npm does not document what `npm view` returns for it). Staged and published
+   versions share one version index, so staging the same version again should
+   fail: run `npm stage list` and approve or reject the pending version before
+   you rerun a stage.
 2. If a bad version is public, have the release approver decide whether to
    deprecate it and approve a new version. npm versions are immutable. Do not
    overwrite or attempt to republish a version.
