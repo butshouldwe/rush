@@ -24,6 +24,7 @@ import { evaluateCandidateTargets } from './candidates.js';
 import { affectedConsumers } from './affected.js';
 import { determinablyAbsent, observationFailure } from './declared.js';
 import { ConfigurationError, type ResolvedConfiguration, type Diagnostic } from './types.js';
+import { compareOrdinal } from './order.js';
 
 const identity = { project: Schema.NonEmptyString, domain: Schema.NonEmptyString };
 const editSchema = Schema.Union([
@@ -470,7 +471,7 @@ export async function previewEdits(root: string, request: EditRequest): Promise<
     groups.set(key, [...(groups.get(key) ?? []), edit]);
   }
   const targets: EditTarget[] = [];
-  for (const [, edits] of [...groups].toSorted(([a], [b]) => a.localeCompare(b))) {
+  for (const [, edits] of [...groups].toSorted(([a], [b]) => compareOrdinal(a, b))) {
     const first = edits[0]!;
     const project = projects.find((item) => item.packageName === first.project);
     if (!project) return fail('UNKNOWN_PROJECT', `Unknown exact project ${first.project}`);
@@ -511,7 +512,7 @@ export async function previewEdits(root: string, request: EditRequest): Promise<
   const inputs = new Map<string, ObservedInput>();
   for (const input of [...reads.snapshot().inputs, ...candidate.inputs, ...peers.inputs])
     inputs.set(input.path, input);
-  const sorted = [...inputs.values()].toSorted((a, b) => a.path.localeCompare(b.path));
+  const sorted = [...inputs.values()].toSorted((a, b) => compareOrdinal(a.path, b.path));
   ReadContext.assertInputs(sorted);
   const inputFingerprint = hash(JSON.stringify(sorted));
   const unrelated = peers.unrelated;

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Schema } from 'effect';
 import { ReadContext, type ObservedInput } from './read-context.js';
 import { contained, fail } from './json.js';
+import { compareOrdinal } from './order.js';
 import { readRegistry, readProjects, domainNamed } from './registry.js';
 import { resolve } from './resolve.js';
 import type { ResolvedConfiguration, Query } from './types.js';
@@ -62,7 +63,7 @@ export async function evaluateCandidateTargets(
   ])
     reads.observeResource(path.join(repository, rel));
   const ordered = [...decoded.documents].toSorted(
-    (a, b) => a.project.localeCompare(b.project) || a.domain.localeCompare(b.domain),
+    (a, b) => compareOrdinal(a.project, b.project) || compareOrdinal(a.domain, b.domain),
   );
   for (const document of ordered) {
     if (Buffer.byteLength(document.contents) > 1024 * 1024)
@@ -76,7 +77,7 @@ export async function evaluateCandidateTargets(
   const results: ResolvedConfiguration[] = [];
   const evaluated: { project: string; domain: string }[] = [];
   for (const query of [...queries].toSorted(
-    (a, b) => a.project.localeCompare(b.project) || a.domain.localeCompare(b.domain),
+    (a, b) => compareOrdinal(a.project, b.project) || compareOrdinal(a.domain, b.domain),
   )) {
     // eslint-disable-next-line no-await-in-loop -- Trusted code and shared filesystem observations are evaluated serially.
     const result = await resolve(repository, query, [], evaluated, reads);

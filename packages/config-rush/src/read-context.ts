@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { ConfigurationError } from './types.js';
+import { compareOrdinal } from './order.js';
 
 export interface FileInfo {
   isFile(): boolean;
@@ -26,6 +27,9 @@ export type ObservedInput =
 export type FileObservation = Extract<ObservedInput, { kind: 'file' }>;
 const signature = (input: ObservedInput): string =>
   JSON.stringify(input, Object.keys(input).toSorted());
+/** Whether two observations of a path record the same filesystem state. */
+export const sameObservation = (a: ObservedInput, b: ObservedInput): boolean =>
+  signature(a) === signature(b);
 const digest = (bytes: string | Buffer): string => createHash('sha256').update(bytes).digest('hex');
 const missing = (error: unknown): boolean =>
   error instanceof Error && 'code' in error && error.code === 'ENOENT';
@@ -412,7 +416,7 @@ export class ReadContext {
   }
   snapshot(): { inputs: ObservedInput[]; inputFingerprint: string } {
     for (const file of this.observed.keys()) this.observe(file);
-    const inputs = [...this.observed.values()].toSorted((a, b) => a.path.localeCompare(b.path));
+    const inputs = [...this.observed.values()].toSorted((a, b) => compareOrdinal(a.path, b.path));
     return { inputs, inputFingerprint: digest(JSON.stringify(inputs)) };
   }
 }
