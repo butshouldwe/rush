@@ -135,7 +135,7 @@ import { findRepoRoot, mainRootOf } from './rushRepo.js';
 
 describe('findRepoRoot from inside a linked worktree', () => {
   it('resolves to the MAIN checkout so paths and state derive correctly', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mainroot-'));
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mainroot-')));
     try {
       const main = path.join(tmp, 'repo');
       fs.mkdirSync(main);

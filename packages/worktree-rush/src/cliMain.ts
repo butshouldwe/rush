@@ -17,12 +17,17 @@ Usage (standalone): worktree-rush create <branch> [options]
 create makes the worktree (layout "sibling", the default:
 <parent-of-repo>/.worktrees/<repo>/<branch>; layout "in-repo":
 <repo>/.worktrees/<branch>), materializes dependencies, and, when the repo
-opts in, bootstraps agent state. Re-running against an existing
+opts in, bootstraps agent state. A new branch starts from its base: by
+default the upstream remote's default branch, fetched first (a repo with no
+remote uses the source checkout's HEAD). The base is recorded in git config
+as branch.<name>.worktreeBase. Re-running against an existing
 same-branch worktree CONVERGES it (repairs/completes the bootstrap) instead
 of refusing — re-run is the recovery story.
 
 remove is the symmetric inverse: removes the worktree, deletes the branch
-after a read-only proof, and prunes the seeded agent state.
+after a read-only proof that the merge target already contains its work
+(ancestry, tree equality, or a no-op merge, so squash merges prove too), and
+prunes the seeded agent state.
 
 Options (create):
   --branch <name>    Branch for the new worktree (rush form; standalone form
@@ -32,6 +37,12 @@ Options (create):
   --start-point <ref>
                      Use this local commit only when creating a new local branch.
                      Existing branches/worktrees are never moved; no fetch runs.
+                     Mutually exclusive with --base.
+  --base <ref>       Base for a new branch. Default: "base.ref" in the options
+                     file, else the upstream remote's default branch, fetched
+                     first. A remote-tracking ref (origin/main) is fetched;
+                     HEAD or any other ref resolves locally. Creation-only.
+  --offline          Never fetch: use the last-known remote-tracking ref.
   --to <project>     Filtered install: pass through to \`rush install --to\`
                      (repeatable). The checkout stays full; only dependency
                      materialization narrows. Must be an npm package name
@@ -54,9 +65,14 @@ Options (remove):
                      it as a positional).
   --from <path>      Source checkout the worktree belongs to.
   --merged-into <ref>
-                     Resolve this local commit and prove ancestry or exact tree equivalence before removal.
+                     Prove the branch is contained in this ref before removal:
+                     ancestry, tree equality, or a no-op merge. Default: the
+                     base recorded at create, else "base.ref", else the
+                     upstream remote's default branch. A remote-tracking ref
+                     is fetched first.
   --force            Remove a dirty worktree / delete an unmerged branch;
                      mutually exclusive with --merged-into.
+  --offline          Never fetch: prove against the last-known ref.
   --layout <name>    Must match the layout the worktree was created with.
   --json             Print the stage-timing report as JSON on stdout.
 
@@ -98,6 +114,8 @@ export function cliMain(
     branch?: string;
     from?: string;
     'start-point'?: string;
+    base?: string;
+    offline?: boolean;
     'merged-into'?: string;
     to?: string[];
     force?: boolean;
@@ -108,19 +126,12 @@ export function cliMain(
     json?: boolean;
     help?: boolean;
   };
-  const startPointOccurrences = rest.filter(
-    (arg) => arg === '--start-point' || arg.startsWith('--start-point='),
-  ).length;
-  if (startPointOccurrences > 1) {
-    stderr.write(`--start-point may be specified only once\n\n${HELP}`);
-    return 2;
-  }
-  const mergedIntoOccurrences = rest.filter(
-    (arg) => arg === '--merged-into' || arg.startsWith('--merged-into='),
-  ).length;
-  if (mergedIntoOccurrences > 1) {
-    stderr.write(`--merged-into may be specified only once\n\n${HELP}`);
-    return 2;
+  for (const flag of ['--start-point', '--base', '--merged-into']) {
+    const occurrences = rest.filter((arg) => arg === flag || arg.startsWith(`${flag}=`)).length;
+    if (occurrences > 1) {
+      stderr.write(`${flag} may be specified only once\n\n${HELP}`);
+      return 2;
+    }
   }
   try {
     ({ values } = parseArgs({
@@ -129,6 +140,8 @@ export function cliMain(
         branch: { type: 'string' },
         from: { type: 'string' },
         'start-point': { type: 'string' },
+        base: { type: 'string' },
+        offline: { type: 'boolean' },
         'merged-into': { type: 'string' },
         to: { type: 'string', multiple: true },
         force: { type: 'boolean' },
@@ -162,6 +175,18 @@ export function cliMain(
   }
   if (verb === 'remove' && values['start-point'] !== undefined) {
     stderr.write(`--start-point is valid only for create\n\n${HELP}`);
+    return 2;
+  }
+  if (values.base === '') {
+    stderr.write(`--base requires one non-empty value\n\n${HELP}`);
+    return 2;
+  }
+  if (verb === 'remove' && values.base !== undefined) {
+    stderr.write(`--base is valid only for create\n\n${HELP}`);
+    return 2;
+  }
+  if (values.base !== undefined && values['start-point'] !== undefined) {
+    stderr.write(`--base and --start-point are mutually exclusive\n\n${HELP}`);
     return 2;
   }
   if (values['merged-into'] === '') {
@@ -205,6 +230,7 @@ export function cliMain(
         from: values.from,
         force: values.force,
         mergedInto: values['merged-into'],
+        offline: values.offline,
         layout,
       });
       if (values.json) {
@@ -218,6 +244,8 @@ export function cliMain(
       branch,
       from: values.from,
       startPoint: values['start-point'],
+      base: values.base,
+      offline: values.offline,
       to: values.to,
       install: !values['no-install'],
       shareStore: !values['no-share-store'],

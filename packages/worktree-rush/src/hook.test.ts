@@ -9,7 +9,7 @@ import { PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
 
 let tmp: string;
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-hook-'));
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-hook-')));
 });
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 

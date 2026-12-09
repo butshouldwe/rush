@@ -435,58 +435,41 @@ function ensureSafeDirectory(root: string, segment: string): string {
   return resolved;
 }
 
+const STAGING_NAME = /^\.settings\.local\.json\.[0-9a-f]{32}\.tmp$/;
+
+/** A fresh, unguessable name next to `settings.local.json` that a copy is
+ * written under before it is published. Cleanup removes nothing else. */
+export function settingsStagingName(): string {
+  return `.settings.local.json.${randomUUID().replaceAll('-', '')}.tmp`;
+}
+
 /**
- * Cleanup guard for a failed `.claude/settings.local.json` copy: revalidate the
- * path WITHOUT following mutable components, and remove only if the entry is
- * still the exact file we created (dev+ino captured from our open descriptor).
- * The removal itself resolves through a PINNED directory descriptor
- * (`/proc/self/fd/<n>` on Linux, `/dev/fd/<n>` on macOS), so even a swap of
- * the `.claude` path between the validation and the unlink cannot redirect it
- * outside the directory we validated. On platforms without a
- * directory-handle-relative unlink the cleanup FAILS CLOSED: the entry is
- * left in place rather than removed through a potentially swapped parent.
+ * Cleanup guard for a failed or finished `.claude/settings.local.json` copy:
+ * removes the staging file, and only that. It refuses any name that is not a
+ * staging name, a `.claude` that is no longer a real directory, and an entry
+ * that is not the exact file the copy created (dev+ino from its descriptor).
+ *
+ * A swap of `.claude` between these checks and the unlink is still possible,
+ * but it can only redirect the removal to a file bearing this run's random
+ * staging name, never to `settings.local.json` or anything else. That bound
+ * holds on every platform, so no descriptor-relative path is needed.
  */
 export function cleanupFailedSettingsCopy(
   targetDir: string,
-  target: string,
+  staged: string,
   identity: { dev: number; ino: number } | undefined,
 ): void {
   if (identity === undefined) return;
-  let dirFd: number | undefined;
+  if (!STAGING_NAME.test(path.basename(staged)) || path.dirname(staged) !== targetDir) return;
   try {
-    // Pin FIRST (O_NOFOLLOW + O_DIRECTORY rejects a symlinked replacement),
-    // then validate and unlink the child through the same descriptor.
-    const fdRelativeRoot =
-      process.platform === 'linux'
-        ? '/proc/self/fd'
-        : process.platform === 'darwin'
-          ? '/dev/fd'
-          : undefined;
-    if (fdRelativeRoot === undefined) {
-      // No directory-handle-relative unlink available: fail closed. Leave the
-      // (identity-checked, our own) entry rather than risk removing an
-      // external file through a parent path an attacker may have swapped.
-      return;
-    }
-    dirFd = fs.openSync(
-      targetDir,
-      fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
-    );
-    const child = `${fdRelativeRoot}/${dirFd}/${path.basename(target)}`;
-    const fileStats = fs.lstatSync(child);
-    if (fileStats.isSymbolicLink() || !fileStats.isFile()) return;
-    if (fileStats.dev !== identity.dev || fileStats.ino !== identity.ino) return;
-    fs.rmSync(child, { force: true });
+    const dir = fs.lstatSync(targetDir);
+    if (dir.isSymbolicLink() || !dir.isDirectory()) return;
+    const file = fs.lstatSync(staged);
+    if (file.isSymbolicLink() || !file.isFile()) return;
+    if (file.dev !== identity.dev || file.ino !== identity.ino) return;
+    fs.unlinkSync(staged);
   } catch {
-    // Path no longer resolves to our file: nothing safe to remove.
-  } finally {
-    if (dirFd !== undefined) {
-      try {
-        fs.closeSync(dirFd);
-      } catch {
-        // already closed
-      }
-    }
+    // The path no longer resolves to our file: nothing safe to remove.
   }
 }
 
@@ -495,6 +478,11 @@ export function cleanupFailedSettingsCopy(
  * never gets it from git (WORKTREE-INHERITANCE.md class 2). Copy — not
  * symlink — so a worktree can diverge without silently editing every other
  * worktree's permissions.
+ *
+ * The copy is written under a staging name and published with a hard link,
+ * which never replaces an existing file. The published name therefore only
+ * ever holds a complete copy: a copy that dies mid-write leaves nothing a
+ * later converge would mistake for "already has one".
  */
 export function copySettingsLocal(sourceRepoPath: string, worktreePath: string): CopyResult {
   const source = path.join(sourceRepoPath, '.claude', 'settings.local.json');
@@ -525,31 +513,43 @@ export function copySettingsLocal(sourceRepoPath: string, worktreePath: string):
 
   const contents = fs.readFileSync(source);
   const mode = fs.statSync(source).mode & 0o7777;
+  const staged = path.join(targetDir, settingsStagingName());
   let descriptor: number | undefined;
-  let createdIdentity: { dev: number; ino: number } | undefined;
-  let created = false;
-  let complete = false;
+  let identity: { dev: number; ino: number } | undefined;
   try {
-    descriptor = fs.openSync(target, 'wx', mode);
-    created = true;
-    const openedStats = fs.fstatSync(descriptor);
-    createdIdentity = { dev: openedStats.dev, ino: openedStats.ino };
-    const resolvedTarget = fs.realpathSync(target);
-    if (!isContainedBy(worktreeRoot, resolvedTarget)) {
+    descriptor = fs.openSync(staged, 'wx', mode);
+    const opened = fs.fstatSync(descriptor);
+    identity = { dev: opened.dev, ino: opened.ino };
+    if (!isContainedBy(worktreeRoot, fs.realpathSync(staged))) {
       refuseSettingsCopy('resolved destination escapes the worktree');
     }
     fs.writeFileSync(descriptor, contents);
     fs.closeSync(descriptor);
     descriptor = undefined;
-    complete = true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-      refuseSettingsCopy('destination appeared during the exclusive copy');
+
+    try {
+      fs.linkSync(staged, target);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+        refuseSettingsCopy('destination appeared during the copy; left it untouched');
+      }
+      throw err;
     }
-    throw err;
+    // Fail closed: if the published entry is not our file, something moved
+    // the directory under us. Leave everything and report it.
+    const published = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (
+      published === undefined ||
+      published.isSymbolicLink() ||
+      published.dev !== identity.dev ||
+      published.ino !== identity.ino ||
+      !isContainedBy(worktreeRoot, fs.realpathSync(target))
+    ) {
+      refuseSettingsCopy('the destination changed while it was published; left it in place');
+    }
   } finally {
     if (descriptor !== undefined) fs.closeSync(descriptor);
-    if (created && !complete) cleanupFailedSettingsCopy(targetDir, target, createdIdentity);
+    cleanupFailedSettingsCopy(targetDir, staged, identity);
   }
   return { action: 'copied', detail: `copied .claude/settings.local.json from ${sourceRepoPath}` };
 }

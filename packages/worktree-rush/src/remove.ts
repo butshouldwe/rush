@@ -1,15 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  BASE_CONFIG_KEY,
+  basePolicyFrom,
+  forgetBase,
+  parseBaseSpec,
+  readRecordedBase,
+  resolveBase,
+  type BaseSpec,
+  type ResolvedBase,
+} from './base.js';
 import { pruneClaudeProjectEntry, type PruneResult } from './claudeState.js';
 import {
-  checkAncestor,
   resolveCommitOid,
-  resolveTreeOid,
   validateBranchName,
   worktreePathFor,
   worktreesRootFor,
 } from './gitWorktree.js';
-import { loadPluginOptions, type Layout } from './pluginOptions.js';
+import { loadPluginOptions, type Layout, type PluginOptions } from './pluginOptions.js';
+import { proveContained, type ProofTier } from './proof.js';
 import { mainRootOf } from './rushRepo.js';
 import {
   formatStageReport,
@@ -21,7 +30,15 @@ import {
 } from './stages.js';
 import { canonicalSource } from './worktree.js';
 
-export type RemovalProof = 'ancestry' | 'tree-equivalent' | 'forced' | 'not-needed';
+export type RemovalProof = ProofTier | 'forced' | 'not-needed';
+
+/** The ref a branch is proven against before it is deleted. */
+export interface MergeTarget extends ResolvedBase {
+  /** `merged-into`: the flag. `recorded-base`: the base recorded at create
+   * (`branch.<name>.worktreeBase`). `options-file`: `base.ref`. `default`:
+   * the upstream remote's default branch, fetched first. */
+  selectedBy: 'merged-into' | 'recorded-base' | 'options-file' | 'default';
+}
 
 /** Opaque authorization produced by the read-only preflight. Destructive
  * stages receive this token, never an unchecked CLI ref. */
@@ -158,9 +175,13 @@ export interface RemoveOptions {
   /** Remove a dirty worktree and delete an unmerged branch (git's own
    * --force semantics for both). */
   force?: boolean;
-  /** Local merge commit or ref used to prove ancestry or exact tree
-   * equivalence before any removal. No fetch or remote inference occurs. */
+  /** The ref the branch must be contained in before removal. A
+   * remote-tracking ref (`origin/main`) is fetched first; any other ref or
+   * commit resolves locally. Default: the base recorded at create, else the
+   * options file's `base.ref`, else the upstream remote's default branch. */
   mergedInto?: string;
+  /** Never fetch: prove against the last-known remote-tracking ref. */
+  offline?: boolean;
   /** Override the ~/.claude.json location (tests). */
   claudeJsonPath?: string;
   /** Worktree layout. Default: the repo's plugin options file, else
@@ -176,6 +197,8 @@ export interface RemoveResult {
   ok: boolean;
   removalProof?: RemovalProof;
   resolvedTargetOid?: string;
+  /** The resolved proof target. Absent when no proof needed one. */
+  mergeTarget?: MergeTarget;
   claudePrune?: PruneResult;
 }
 
@@ -185,12 +208,14 @@ export interface RemoveResult {
  * already-absent worktree or branch is success, not an error, so re-running
  * after a partial failure finishes the job.
  *
- *  1. read-only removal preflight: dirty check, branch/target resolution,
- *     then ancestry or exact-tree proof
+ *  1. read-only removal preflight: dirty check, branch resolution, then the
+ *     merge target (fetched when remote-tracking) and the proof ladder:
+ *     ancestry, tree equality, or a no-op merge (see proof.ts)
  *  2. git worktree remove
  *  3. branch delete (authorized by the proof token; already-gone is ok)
  *  4. state prune: ~/.claude.json entry for the path + `git worktree prune`
- *     + empty parent dirs under .worktrees/<repo>/ for nested branch names
+ *     + the recorded base in git config + empty parent dirs under
+ *     .worktrees/<repo>/ for nested branch names
  */
 export function removeWorktree(
   sourceRoot: string,
@@ -202,7 +227,11 @@ export function removeWorktree(
     throw new UsageError('--merged-into and --force are mutually exclusive');
   }
   const from = mainRootOf(canonicalSource(options.from ?? sourceRoot));
-  const layout = options.layout ?? loadPluginOptions(from).layout;
+  // Loaded only when needed, so an explicit --layout with --force never reads
+  // the options file at all (as before).
+  let pluginOptions: PluginOptions | undefined;
+  const loaded = (): PluginOptions => (pluginOptions ??= loadPluginOptions(from));
+  const layout = options.layout ?? loaded().layout;
   const worktreePath = worktreePathFor(from, options.branch, layout);
   const stages: Stage[] = [];
   const stage = makeStageRunner(stages);
@@ -210,16 +239,83 @@ export function removeWorktree(
   const result: RemoveResult = { worktreePath, branch: options.branch, layout, stages, ok: false };
 
   // An explicit target is always resolved before even the read-only worktree
-  // and branch probes. Invalid/ambiguous/non-commit input is a usage error and
-  // can never produce a partial cleanup.
+  // and branch probes. A ref that does not exist is a usage error and can
+  // never produce a partial cleanup.
   if (options.mergedInto !== undefined) {
-    const target = resolveCommitOid(from, options.mergedInto, exec, 'merge target');
-    if (!target.ok) {
-      if (target.error) throw target.error;
-      throw new UsageError(target.detail);
+    const resolution = resolveBase(
+      from,
+      parseBaseSpec(options.mergedInto),
+      basePolicyFrom(loaded().base, options.offline),
+      exec,
+      { subject: 'merge target' },
+    );
+    if (!resolution.ok) {
+      if (resolution.usage) throw new UsageError(resolution.detail);
+      throw new Error(resolution.detail);
     }
-    result.resolvedTargetOid = target.oid;
+    result.mergeTarget = { ...resolution.base, selectedBy: 'merged-into' };
+    result.resolvedTargetOid = resolution.base.oid;
   }
+
+  /** The default target, resolved only once a proof needs one: the base
+   * recorded at create, else the options file's `base.ref`, else the
+   * upstream remote's default branch, fetched first. */
+  const resolveTarget = (): { ok: true; oid: string } | { ok: false; detail: string } => {
+    if (result.mergeTarget !== undefined) return { ok: true, oid: result.mergeTarget.oid };
+    const recorded = readRecordedBase(from, options.branch, exec);
+    const configured = loaded().base.ref;
+    const raw = recorded ?? configured;
+    const selectedBy: MergeTarget['selectedBy'] =
+      recorded !== undefined
+        ? 'recorded-base'
+        : configured !== undefined
+          ? 'options-file'
+          : 'default';
+    const spec: BaseSpec = raw === undefined ? { kind: 'auto' } : parseBaseSpec(raw);
+    const resolution = resolveBase(
+      from,
+      spec,
+      basePolicyFrom(loaded().base, options.offline),
+      exec,
+      { subject: 'merge target' },
+    );
+    if (!resolution.ok) {
+      const origin =
+        selectedBy === 'recorded-base'
+          ? ` (recorded at create in branch.${options.branch}.${BASE_CONFIG_KEY})`
+          : selectedBy === 'options-file'
+            ? ' (base.ref in the options file)'
+            : '';
+      return {
+        ok: false,
+        detail: `merge target${origin}: ${resolution.detail} · pass --merged-into <ref>, or --force`,
+      };
+    }
+    result.mergeTarget = { ...resolution.base, selectedBy };
+    result.resolvedTargetOid = resolution.base.oid;
+    return { ok: true, oid: resolution.base.oid };
+  };
+  const targetLabel = (): string =>
+    result.mergeTarget === undefined
+      ? `${result.resolvedTargetOid}`
+      : `${result.mergeTarget.ref} @ ${result.mergeTarget.oid}${
+          result.mergeTarget.warning === undefined
+            ? ''
+            : ` · warning: ${result.mergeTarget.warning}`
+        }`;
+  /** A detached worktree HEAD carries no branch to delete, but its commits
+   * still need the same proof before the directory goes. */
+  const proveDetached = (headOid: string, targetOid: string) => {
+    const proof = proveContained(from, headOid, targetOid, exec);
+    if (!proof.ok) return { detail: proof.detail, ok: false };
+    if (!proof.proven) {
+      return {
+        detail: `detached HEAD ${headOid} has unproven commits against ${targetLabel()} (${proof.detail}); refusing to remove it`,
+        ok: false,
+      };
+    }
+    return undefined;
+  };
 
   let authorization: RemovalAuthorization | undefined;
   const preflight = stage('removal-preflight', () => {
@@ -278,7 +374,7 @@ export function removeWorktree(
       };
       return {
         detail: `proof not needed; worktree and branch are already absent${
-          result.resolvedTargetOid ? ` · target ${result.resolvedTargetOid}` : ''
+          result.resolvedTargetOid ? ` · target ${targetLabel()}` : ''
         }`,
         ok: true,
       };
@@ -312,21 +408,10 @@ export function removeWorktree(
     // state convergence.
     if (!branchPresent) {
       if (worktreeBranch === undefined && worktreeHeadOid !== undefined) {
-        let targetOid = result.resolvedTargetOid;
-        if (targetOid === undefined) {
-          const target = resolveCommitOid(from, 'HEAD', exec, 'source HEAD');
-          if (!target.ok) return { detail: target.detail, ok: false };
-          targetOid = target.oid;
-          result.resolvedTargetOid = targetOid;
-        }
-        const containment = checkAncestor(from, worktreeHeadOid, targetOid, exec);
-        if (!containment.ok) return { detail: containment.detail, ok: false };
-        if (!containment.isAncestor) {
-          return {
-            detail: `detached HEAD ${worktreeHeadOid} has unproven commits; refusing to remove it`,
-            ok: false,
-          };
-        }
+        const target = resolveTarget();
+        if (!target.ok) return { detail: target.detail, ok: false };
+        const refused = proveDetached(worktreeHeadOid, target.oid);
+        if (refused !== undefined) return refused;
       }
       authorization = {
         proof: 'not-needed',
@@ -343,67 +428,32 @@ export function removeWorktree(
     const branch = resolveCommitOid(from, branchRef, exec, 'branch');
     if (!branch.ok) return { detail: branch.detail, ok: false };
 
-    let targetOid = result.resolvedTargetOid;
-    if (targetOid === undefined) {
-      const target = resolveCommitOid(from, 'HEAD', exec, 'source HEAD');
-      if (!target.ok) return { detail: target.detail, ok: false };
-      targetOid = target.oid;
-      result.resolvedTargetOid = targetOid;
-    }
+    const target = resolveTarget();
+    if (!target.ok) return { detail: target.detail, ok: false };
 
     if (worktreeBranch === undefined && worktreeHeadOid !== undefined) {
-      const containment = checkAncestor(from, worktreeHeadOid, targetOid, exec);
-      if (!containment.ok) return { detail: containment.detail, ok: false };
-      if (!containment.isAncestor) {
-        return {
-          detail: `detached HEAD ${worktreeHeadOid} has unproven commits; refusing to remove it`,
-          ok: false,
-        };
-      }
+      const refused = proveDetached(worktreeHeadOid, target.oid);
+      if (refused !== undefined) return refused;
     }
 
-    const ancestry = checkAncestor(from, branch.oid, targetOid, exec);
-    if (!ancestry.ok) return { detail: ancestry.detail, ok: false };
-    if (ancestry.isAncestor) {
-      authorization = {
-        proof: 'ancestry',
-        branchOid: branch.oid,
-        resolvedTargetOid: targetOid,
-        ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
-        ...(worktreeHeadOid === undefined ? {} : { worktreeHeadOid }),
-        worktreePresent,
-      };
-      return { detail: `proof ancestry · target ${targetOid}`, ok: true };
-    }
-
-    if (options.mergedInto === undefined) {
+    const proof = proveContained(from, branch.oid, target.oid, exec);
+    if (!proof.ok) return { detail: proof.detail, ok: false };
+    if (!proof.proven) {
       return {
-        detail:
-          'branch is not an ancestor of source HEAD; pass --merged-into <exact-merge-commit> for a squash merge or --force',
-        ok: false,
-      };
-    }
-
-    const branchTree = resolveTreeOid(from, branch.oid, exec);
-    if (!branchTree.ok) return { detail: branchTree.detail, ok: false };
-    const targetTree = resolveTreeOid(from, targetOid, exec);
-    if (!targetTree.ok) return { detail: targetTree.detail, ok: false };
-    if (branchTree.oid !== targetTree.oid) {
-      return {
-        detail: `branch is neither an ancestor nor tree-equivalent to target ${targetOid}`,
+        detail: `branch is unproven against ${targetLabel()}: ${proof.detail} · pass --merged-into <ref> for a target that contains it, or --force`,
         ok: false,
       };
     }
 
     authorization = {
-      proof: 'tree-equivalent',
+      proof: proof.tier,
       branchOid: branch.oid,
-      resolvedTargetOid: targetOid,
+      resolvedTargetOid: target.oid,
       ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
       ...(worktreeHeadOid === undefined ? {} : { worktreeHeadOid }),
       worktreePresent,
     };
-    return { detail: `proof tree-equivalent · target ${targetOid}`, ok: true };
+    return { detail: `proof ${proof.tier} (${proof.detail}) · target ${targetLabel()}`, ok: true };
   });
   if (!preflight || authorization === undefined) return result;
   const authorized = authorization;
@@ -471,6 +521,8 @@ export function removeWorktree(
   stage('state-prune', () => {
     result.claudePrune = pruneClaudeProjectEntry(worktreePath, options.claudeJsonPath);
     exec('git', ['worktree', 'prune'], from);
+    // The branch is gone, so the base this plugin recorded for it goes too.
+    const forgotten = forgetBase(from, options.branch, exec);
     // Nested branch names (feat/x) leave empty parent dirs behind — sweep
     // them up to (but not including) the layout's worktrees root. rmdirSync
     // only ever removes EMPTY directories, so this can't eat a sibling worktree.
@@ -485,7 +537,11 @@ export function removeWorktree(
       dir = path.dirname(dir);
     }
     return {
-      detail: `~/.claude.json: ${result.claudePrune.action} (${result.claudePrune.detail}) · git worktree prune ok`,
+      detail: `~/.claude.json: ${result.claudePrune.action} (${result.claudePrune.detail}) · git worktree prune ok${
+        forgotten.ok
+          ? ''
+          : ` · warning: recorded base not removed from git config (${forgotten.detail})`
+      }`,
       ok: true,
     };
   });
