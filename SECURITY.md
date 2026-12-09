@@ -12,7 +12,9 @@ under the Security tab at
 [github.com/butshouldwe/rush/security/advisories/new](https://github.com/butshouldwe/rush/security/advisories/new).
 Do not open a public issue for a suspected vulnerability.
 
-Expect an acknowledgment within 7 days.
+We will acknowledge reports within 7 days of receipt. For high and critical
+reports, we will provide a fix or mitigation plan within 30 days of receipt.
+We will coordinate public disclosure with the reporter within 90 days of receipt.
 
 ## Scope
 

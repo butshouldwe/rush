@@ -1,0 +1,47 @@
+name: Feature or PRD
+description: Propose a feature or a right-sized task that fits in one issue.
+labels: [needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Larger, multi-issue efforts belong in Atelier as a PRD (`prds/<NAME>-PRD.md`), not in a single GitHub issue.
+  - type: input
+    id: area
+    attributes:
+      label: Package / area
+      placeholder: config-rush, sbom-rush, fallow-rush, worktree-rush, rush-testbed, CI, or docs
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: In one or two sentences, say what should exist that does not today.
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: What gap or pain does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: Proposed approach
+      description: Sketch the change if you have an approach in mind.
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance criteria
+      description: How will someone verify that the change is done?
+    validations:
+      required: true
+  - type: input
+    id: blocked-by
+    attributes:
+      label: Blocked by
+      description: Link the blocking issue, if any.
+      placeholder: '#123'

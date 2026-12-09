@@ -40,6 +40,13 @@ Thanks for wanting to improve the Rush plugins. Two hard rules up front:
 Commit messages: conventional prefixes (`feat:`, `fix:`, `docs:`, `ci:`,
 `chore:`, `test:`) with a short imperative subject.
 
+## AI-assisted contributions
+
+AI-assisted contributions are welcome. You must disclose AI assistance in
+the pull request description and briefly say how you used it. You own the
+change: understand it, verify it, and address review feedback. The same
+review and checks apply as for any other contribution.
+
 ## Code of conduct
 
 Be excellent to each other. Disagreement is fine; hostility is not.
