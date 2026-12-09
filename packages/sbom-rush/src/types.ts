@@ -77,20 +77,14 @@ export interface ExtractorMetadata {
   files?: string[];
 }
 
-export type LadderRung = 1 | 2 | 3;
-
-export interface RungAttempt {
-  rung: LadderRung;
-  method: string;
-  outcome: 'succeeded' | 'failed' | 'unavailable';
-  detail: string;
-}
-
 export interface ScenarioResult {
   scenario: string;
   mainProject: string;
-  attempts: RungAttempt[];
-  /** Set when a rung succeeded. */
+  /** The generator that produced the SBOM (`lockfile-v9`), once one did. */
+  generator?: string;
+  /** Facts reported about an accepted SBOM (see generate.ts). */
+  notes?: string[];
+  /** Set when an SBOM was generated. */
   bom?: CdxBom;
   outFile?: string;
   sha256?: string;

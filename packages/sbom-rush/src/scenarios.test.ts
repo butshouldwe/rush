@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { discoverScenarios, readExtractorMetadata, resolveTargetFolder } from './scenarios.js';
 import { parseJsonc } from './jsonc.js';
-import { pnpmLadderRefusal } from './rushRepo.js';
+import { packageManagerRefusal } from './rushRepo.js';
 import type { RushRepo } from './types.js';
 
 let tmp: string;
@@ -154,22 +154,20 @@ describe('resolveTargetFolder', () => {
   });
 });
 
-describe('pnpmLadderRefusal (§10 runtime manager check)', () => {
-  it('accepts pnpm repos', () => {
-    expect(
-      pnpmLadderRefusal({ rushJsonFolder: tmp, pnpmVersion: '11.11.0', projects: [] }),
-    ).toBeNull();
-  });
-  it.each(['10.30.3', '9.15.9'])(
-    'does not refuse a repo installed with pnpm %s: the generator pnpm is gated instead',
+describe('packageManagerRefusal (§10 runtime manager check)', () => {
+  it.each(['9.15.9', '10.30.3', '11.11.0', '12.6.0'])(
+    'accepts a repo installed with pnpm %s: the lockfile format is checked instead',
     (pnpmVersion) => {
-      expect(pnpmLadderRefusal({ rushJsonFolder: tmp, pnpmVersion, projects: [] })).toBeNull();
+      expect(packageManagerRefusal({ rushJsonFolder: tmp, pnpmVersion, projects: [] })).toBeNull();
     },
   );
   it('refuses politely for npm/yarn repos', () => {
-    expect(pnpmLadderRefusal({ rushJsonFolder: tmp, npmVersion: '10.0.0', projects: [] })).toMatch(
-      /uses npm/,
-    );
+    expect(
+      packageManagerRefusal({ rushJsonFolder: tmp, npmVersion: '10.0.0', projects: [] }),
+    ).toMatch(/uses npm/);
+    expect(
+      packageManagerRefusal({ rushJsonFolder: tmp, yarnVersion: '1.22.22', projects: [] }),
+    ).toMatch(/uses yarn/);
   });
 });
 

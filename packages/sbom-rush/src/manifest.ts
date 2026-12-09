@@ -2,7 +2,7 @@
  * ownership, the read-merge-write cycle for manifest.json, and the O_EXCL
  * publication lock with its reclaim/release primitives.
  *
- * Orchestration (scenario discovery, the generation ladder, exit codes)
+ * Orchestration (scenario discovery, generation, exit codes)
  * stays in run.ts; this module is the publication half that {@link
  * writeManifest} fronts. Split out of run.ts (change-axis split): recent
  * fixes alternate between publication/concurrency reasons and
@@ -113,7 +113,7 @@ function mergeManifest(
       componentCount: result.componentCount ?? null,
       valid: result.valid ?? null,
       ntiaSatisfied: result.ntia?.satisfied ?? null,
-      rung: result.attempts.find((a) => a.outcome === 'succeeded')?.rung ?? null,
+      generator: result.bom ? (result.generator ?? null) : null,
       error: result.error ?? null,
     };
   }

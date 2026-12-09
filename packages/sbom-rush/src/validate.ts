@@ -19,6 +19,20 @@ function loadSchema(file: string): object {
   return JSON.parse(fs.readFileSync(path.join(schemasDir, file), 'utf8')) as object;
 }
 
+let spdxIds: Map<string, string> | undefined;
+
+/** The SPDX licence ids of the vendored CycloneDX SPDX schema, keyed by
+ * their lower-case form so a manifest's `mit` finds `MIT`. */
+export function spdxLicenseIds(): ReadonlyMap<string, string> {
+  spdxIds ??= new Map(
+    ((loadSchema('spdx.schema.json') as { enum?: string[] }).enum ?? []).map((id) => [
+      id.toLowerCase(),
+      id,
+    ]),
+  );
+  return spdxIds;
+}
+
 /**
  * The hard gate: the vendored official CycloneDX 1.6 JSON schema, compiled
  * once. The bom schema $refs its spdx and jsf companions by their SNAPSHOT
@@ -114,12 +128,12 @@ export function ntiaMinimumElements(bom: unknown): NtiaReport {
       present: supplierPresent,
       detail: supplierPresent
         ? 'supplier present on metadata or components'
-        : 'no supplier on metadata.component or any component (pnpm sbom does not emit suppliers; pass --sbom-supplier upstream or accept the gap)',
+        : 'no supplier on metadata.component or any component (neither the lockfile nor the deployed manifests record one)',
     },
     {
       // c.name is typed as required, but a malformed/partial component from
-      // an untrusted or third-party generator (e.g. a cdxgen rung-3 root)
-      // can arrive without one at runtime — tolerate that as an NTIA gap
+      // an untrusted or third-party generator (`sbom-rush validate` reads
+      // any document) can arrive without one at runtime — tolerate that as an NTIA gap
       // rather than letting it throw (finding #18).
       field: 'Component name',
       present: components.length > 0 && allNamed,

@@ -1,0 +1,444 @@
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  compareOrdinal,
+  npmPurl,
+  packageKey,
+  packageNameOf,
+  splitPackageName,
+} from './identity.js';
+import {
+  dependencyPathOf,
+  packageKeyOf,
+  splitPackageKey,
+  type LockfileImporter,
+  type LockfilePackage,
+  type WorkspaceLockfile,
+} from './lockfile.js';
+import { spdxLicenseIds } from './validate.js';
+import type { CdxBom, CdxComponent, CdxDependency } from './types.js';
+
+/** The `sbom-rush:generator` value and manifest `generator` of this reader. */
+export const GENERATOR = 'lockfile-v9';
+
+/** What the SBOM needs to know about one shipped workspace project, read
+ * from its manifest in the deploy folder. */
+export interface WorkspaceProjectInfo {
+  name: string;
+  version: string;
+  /** Names of other shipped workspace projects this one depends on. */
+  workspaceDependencies: string[];
+  license?: string;
+  description?: string;
+}
+
+/** A shipped project and the lockfile importer that describes it. */
+export interface ShippedImporter extends WorkspaceProjectInfo {
+  /** The importer key, relative to Rush's `common/temp`. */
+  importerId: string;
+}
+
+export interface LockfileBomInput {
+  lockfile: WorkspaceLockfile;
+  mainProject: string;
+  /** Every shipped project, the main project included. */
+  projects: ShippedImporter[];
+  includeDevDependencies: boolean;
+  /** `name@version` of every package the deploy folder materialized. */
+  deployed: ReadonlySet<string>;
+}
+
+export interface LockfileBom {
+  bom: CdxBom;
+  /** Optional packages in the lockfile closure that the deploy folder does
+   * not hold, left out of the SBOM (`name@version`, ordinal order). */
+  skippedOptional: string[];
+}
+
+const WORKSPACE_PROPERTY = { name: 'sbom-rush:workspace-project', value: 'true' } as const;
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+const HASH_ALGORITHMS: Record<string, { alg: string; bytes: number }> = {
+  sha1: { alg: 'SHA-1', bytes: 20 },
+  sha256: { alg: 'SHA-256', bytes: 32 },
+  sha384: { alg: 'SHA-384', bytes: 48 },
+  sha512: { alg: 'SHA-512', bytes: 64 },
+};
+
+/**
+ * CycloneDX hashes from a lockfile `integrity` (Subresource Integrity:
+ * whitespace-separated `<algorithm>-<base64>` entries, each optionally
+ * followed by `?options`). The digest is written as hex, as pnpm's own
+ * serializer does. Returns undefined when no entry is a usable SHA digest.
+ */
+export function integrityHashes(
+  integrity: string,
+): Array<{ alg: string; content: string }> | undefined {
+  const hashes: Array<{ alg: string; content: string }> = [];
+  for (const entry of integrity.trim().split(/\s+/)) {
+    const dash = entry.indexOf('-');
+    if (dash <= 0) continue;
+    const algorithm = HASH_ALGORITHMS[entry.slice(0, dash)];
+    const base64 = entry.slice(dash + 1).split('?')[0]!;
+    if (!algorithm || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) continue;
+    const digest = Buffer.from(base64, 'base64');
+    if (digest.length !== algorithm.bytes) continue;
+    hashes.push({ alg: algorithm.alg, content: digest.toString('hex') });
+  }
+  return hashes.length > 0 ? hashes : undefined;
+}
+
+/** A manifest `license` as CycloneDX: an SPDX id, an SPDX expression, or a
+ * name. Same three-way rule as pnpm's serializer. */
+function licensesOf(license: string | undefined): Array<Record<string, unknown>> | undefined {
+  if (!license) return undefined;
+  const id = spdxLicenseIds().get(license.toLowerCase());
+  if (id) return [{ license: { id } }];
+  if (/\b(?:AND|OR|WITH)\b/.test(license)) return [{ expression: license }];
+  return [{ license: { name: license } }];
+}
+
+function workspaceComponent(project: WorkspaceProjectInfo, isMain: boolean): CdxComponent {
+  const { group, name } = splitPackageName(project.name);
+  const ref = npmPurl(project.name, project.version);
+  const licenses = licensesOf(project.license);
+  return {
+    type: 'library',
+    name,
+    version: project.version,
+    purl: ref,
+    'bom-ref': ref,
+    ...(group ? { group } : {}),
+    ...(licenses ? { licenses } : {}),
+    ...(project.description ? { description: project.description } : {}),
+    ...(isMain ? {} : { properties: [WORKSPACE_PROPERTY] }),
+  };
+}
+
+interface Edge {
+  /** Dependency path, as `snapshots` keys it. */
+  target: string;
+  alias: string;
+  optional: boolean;
+}
+
+/** How the walk first reached a dependency path, for messages. */
+interface Reach {
+  importer: string;
+  parent: string;
+  alias: string;
+}
+
+/** A registry package: every dependency path that resolves to one `name@version`. */
+interface PackageNode {
+  name: string;
+  version: string;
+  key: string;
+  ref: string;
+  dependencyPaths: Set<string>;
+  firstReach: Reach;
+  required: boolean;
+}
+
+const IMPORTER_SECTIONS = ['dependencies', 'optionalDependencies', 'devDependencies'] as const;
+
+/** Where the walk reached a dependency, for messages. */
+const where = (reach: Reach): string =>
+  reach.parent === reach.importer
+    ? `dependency "${reach.alias}" of importer "${reach.importer}"`
+    : `dependency "${reach.alias}" of "${reach.parent}", reached from importer "${reach.importer}"`;
+
+/**
+ * Build the SBOM of one deployment from the workspace lockfile.
+ *
+ * The walk starts at the importer of every shipped project and follows
+ * `dependencies` and `optionalDependencies` (plus `devDependencies` when the
+ * scenario ships them) through `snapshots`, and every reached snapshot's own
+ * dependencies. Each `name@version` is one component, its hashes taken from
+ * the `packages` entry's integrity; the dependency graph lists every edge a
+ * snapshot records. `link:` references connect shipped workspace projects.
+ *
+ * A package reached only through optional edges is left out when the deploy
+ * folder does not hold it, since pnpm skips optional packages that do not
+ * install on the platform. Everything else the lockfile reaches is kept, so a
+ * package that should have shipped and did not fails the inventory check.
+ *
+ * Anything this reader cannot describe as a registry package fails, naming
+ * the importer and the lockfile key: a missing snapshot or `packages` entry,
+ * a git, directory or local-tarball resolution, a missing integrity, a
+ * non-semver version, or a `link:` to a project that did not ship.
+ */
+export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
+  const { lockfile, projects } = input;
+  const file = lockfile.file;
+  const projectByImporter = new Map(projects.map((project) => [project.importerId, project]));
+  const projectByName = new Map(projects.map((project) => [project.name, project]));
+  const main = projectByName.get(input.mainProject);
+  if (!main) throw new Error(`the main project ${input.mainProject} is not a shipped project`);
+
+  // Importer edges: registry dependency paths, and links to shipped projects.
+  const importerEdges = new Map<string, Edge[]>();
+  const workspaceEdges = new Map<string, Set<string>>();
+  for (const project of projects) {
+    const importer: LockfileImporter | undefined = Object.hasOwn(
+      lockfile.importers,
+      project.importerId,
+    )
+      ? lockfile.importers[project.importerId]
+      : undefined;
+    if (!importer) {
+      throw new Error(
+        `${file} has no importer "${project.importerId}" for the shipped project ` +
+          `${project.name} - run \`rush install\` (or \`rush update\`) and \`rush deploy\` again`,
+      );
+    }
+    const edges: Edge[] = [];
+    const links = new Set(project.workspaceDependencies.filter((name) => projectByName.has(name)));
+    for (const section of IMPORTER_SECTIONS) {
+      if (section === 'devDependencies' && !input.includeDevDependencies) continue;
+      for (const [alias, { version }] of Object.entries(importer[section] ?? {})) {
+        if (version.startsWith('link:')) {
+          const target = path.posix.normalize(
+            path.posix.join(project.importerId, version.slice('link:'.length)),
+          );
+          const linked = projectByImporter.get(target);
+          if (!linked) {
+            throw new Error(
+              `${file}: importer "${project.importerId}" links ${section} "${alias}" to ` +
+                `"${target}", which is not a project extractor-metadata.json lists as shipped - ` +
+                `re-run \`rush deploy\``,
+            );
+          }
+          links.add(linked.name);
+          continue;
+        }
+        const target = dependencyPathOf(version, alias)!;
+        edges.push({ target, alias, optional: section === 'optionalDependencies' });
+      }
+    }
+    importerEdges.set(project.importerId, edges);
+    workspaceEdges.set(project.name, links);
+  }
+
+  // Walk every reachable dependency path once, recording how it was reached.
+  const reached = new Map<string, Reach>();
+  const snapshotEdges = new Map<string, Edge[]>();
+  const queue: string[] = [];
+  const reach = (edge: Edge, from: Reach): void => {
+    if (reached.has(edge.target)) return;
+    reached.set(edge.target, from);
+    queue.push(edge.target);
+  };
+  for (const project of projects) {
+    for (const edge of importerEdges.get(project.importerId)!) {
+      reach(edge, { importer: project.importerId, parent: project.importerId, alias: edge.alias });
+    }
+  }
+  while (queue.length > 0) {
+    const dependencyPath = queue.shift()!;
+    const from = reached.get(dependencyPath)!;
+    const snapshot = Object.hasOwn(lockfile.snapshots, dependencyPath)
+      ? lockfile.snapshots[dependencyPath]
+      : undefined;
+    if (!snapshot) {
+      throw new Error(`${file} has no snapshot "${dependencyPath}" for ${where(from)}`);
+    }
+    const edges: Edge[] = [];
+    for (const [section, optional] of [
+      ['dependencies', false],
+      ['optionalDependencies', true],
+    ] as const) {
+      for (const [alias, reference] of Object.entries(snapshot[section] ?? {})) {
+        const target = dependencyPathOf(reference, alias);
+        if (target === undefined) {
+          throw new Error(
+            `${file}: "${dependencyPath}" (${where(from)}) depends on "${alias}" through ` +
+              `"${reference}", a local folder rather than a registry package`,
+          );
+        }
+        edges.push({ target, alias, optional });
+      }
+    }
+    snapshotEdges.set(dependencyPath, edges);
+    for (const edge of edges) {
+      reach(edge, { importer: from.importer, parent: dependencyPath, alias: edge.alias });
+    }
+  }
+
+  // Dependency paths reachable without crossing an optional edge.
+  const required = new Set<string>();
+  const requiredQueue: string[] = [];
+  const markRequired = (edge: Edge): void => {
+    if (edge.optional || required.has(edge.target)) return;
+    required.add(edge.target);
+    requiredQueue.push(edge.target);
+  };
+  for (const edges of importerEdges.values()) edges.forEach(markRequired);
+  while (requiredQueue.length > 0) {
+    snapshotEdges.get(requiredQueue.shift()!)!.forEach(markRequired);
+  }
+
+  // One node per name@version.
+  const nodeByPath = new Map<string, PackageNode>();
+  const nodes = new Map<string, PackageNode>();
+  for (const [dependencyPath, from] of reached) {
+    const lockKey = packageKeyOf(dependencyPath);
+    const parts = splitPackageKey(lockKey);
+    if (!parts) {
+      throw new Error(`${file}: "${dependencyPath}" (${where(from)}) is not a name@version key`);
+    }
+    const key = packageKey(parts.name, parts.version);
+    let node = nodes.get(key);
+    if (!node) {
+      node = {
+        ...parts,
+        key,
+        ref: npmPurl(parts.name, parts.version),
+        dependencyPaths: new Set(),
+        firstReach: from,
+        required: false,
+      };
+      nodes.set(key, node);
+    }
+    node.dependencyPaths.add(dependencyPath);
+    if (required.has(dependencyPath)) node.required = true;
+    nodeByPath.set(dependencyPath, node);
+  }
+
+  const skipped = new Set(
+    [...nodes.values()]
+      .filter((node) => !node.required && !input.deployed.has(node.key))
+      .map((node) => node.key),
+  );
+  const included = [...nodes.values()].filter((node) => !skipped.has(node.key));
+
+  const describe = (node: PackageNode): CdxComponent => {
+    const from = node.firstReach;
+    const lockKey = packageKeyOf([...node.dependencyPaths][0]!);
+    const pkg: LockfilePackage | undefined = Object.hasOwn(lockfile.packages, lockKey)
+      ? lockfile.packages[lockKey]
+      : undefined;
+    const refuse = (problem: string): never => {
+      throw new Error(`${file}: "${lockKey}" (${where(from)}) ${problem}`);
+    };
+    if (!pkg) return refuse('has no packages entry');
+    const { resolution } = pkg;
+    if (resolution.type !== undefined) {
+      return refuse(
+        `resolves from ${JSON.stringify(resolution.type)}, not a registry; sbom-rush reads ` +
+          `registry packages only`,
+      );
+    }
+    if (pkg.version !== undefined || !SEMVER.test(node.version)) {
+      return refuse(`has the non-semver version ${JSON.stringify(pkg.version ?? node.version)}`);
+    }
+    if (resolution.tarball !== undefined && !/^https?:\/\//.test(resolution.tarball)) {
+      return refuse(`resolves to the local tarball ${JSON.stringify(resolution.tarball)}`);
+    }
+    const hashes =
+      resolution.integrity === undefined ? undefined : integrityHashes(resolution.integrity);
+    if (!hashes) return refuse('records no usable integrity hash');
+
+    const { group, name } = splitPackageName(node.name);
+    return {
+      type: 'library',
+      name,
+      version: node.version,
+      purl: node.ref,
+      'bom-ref': node.ref,
+      ...(group ? { group } : {}),
+      hashes,
+      ...(resolution.tarball
+        ? { externalReferences: [{ type: 'distribution', url: resolution.tarball }] }
+        : {}),
+    };
+  };
+
+  const components = new Map<string, CdxComponent>();
+  for (const node of included) components.set(node.ref, describe(node));
+  for (const project of projects) {
+    if (project.name === main.name) continue;
+    const component = workspaceComponent(project, false);
+    const existing = components.get(component['bom-ref']!);
+    if (existing && !existing.properties?.some((p) => p.name === WORKSPACE_PROPERTY.name)) {
+      // A registry package with the same name@version: keep its hashes, mark it.
+      components.set(component['bom-ref']!, {
+        ...existing,
+        properties: [...(existing.properties ?? []), WORKSPACE_PROPERTY],
+      });
+    } else {
+      components.set(component['bom-ref']!, component);
+    }
+  }
+
+  const dependsOn = new Map<string, Set<string>>();
+  const edgesOf = (ref: string): Set<string> => {
+    let set = dependsOn.get(ref);
+    if (!set) dependsOn.set(ref, (set = new Set()));
+    return set;
+  };
+  const addEdge = (from: string, edge: Edge): void => {
+    const target = nodeByPath.get(edge.target)!;
+    if (!skipped.has(target.key)) edgesOf(from).add(target.ref);
+  };
+  for (const project of projects) {
+    const ref = npmPurl(project.name, project.version);
+    edgesOf(ref);
+    for (const edge of importerEdges.get(project.importerId)!) addEdge(ref, edge);
+    for (const name of workspaceEdges.get(project.name)!) {
+      const linked = projectByName.get(name)!;
+      edgesOf(ref).add(npmPurl(linked.name, linked.version));
+    }
+  }
+  for (const node of included) {
+    edgesOf(node.ref);
+    for (const dependencyPath of node.dependencyPaths) {
+      for (const edge of snapshotEdges.get(dependencyPath)!) addEdge(node.ref, edge);
+    }
+  }
+
+  const root = workspaceComponent(main, true);
+  const dependencies: CdxDependency[] = [...dependsOn.entries()]
+    .toSorted(([a], [b]) => compareOrdinal(a, b))
+    .map(([ref, targets]) => ({ ref, dependsOn: [...targets].toSorted(compareOrdinal) }));
+
+  return {
+    bom: {
+      $schema: 'http://cyclonedx.org/schema/bom-1.6.schema.json',
+      bomFormat: 'CycloneDX',
+      specVersion: '1.6',
+      serialNumber: `urn:uuid:${randomUUID()}`,
+      version: 1,
+      metadata: {
+        timestamp: new Date().toISOString(),
+        lifecycles: [{ phase: 'pre-build' }],
+        tools: { components: [] },
+        component: root,
+      },
+      components: [...components.values()].toSorted((a, b) =>
+        compareOrdinal(a['bom-ref']!, b['bom-ref']!),
+      ),
+      dependencies,
+    },
+    skippedOptional: [...skipped].toSorted(compareOrdinal),
+  };
+}
+
+/**
+ * The acceptance gate: every project rush actually shipped (per
+ * extractor-metadata.json) must appear in the SBOM, the main project as the
+ * root component and every other one as a component. Returns the missing
+ * project names (empty = pass).
+ */
+export function missingShippedProjects(
+  bom: CdxBom,
+  mainProjectName: string,
+  shippedProjectNames: string[],
+): string[] {
+  const root = bom.metadata?.component;
+  const rootName = root ? packageNameOf(root) : undefined;
+  const componentNames = new Set((bom.components ?? []).map((c) => packageNameOf(c)));
+  return shippedProjectNames.filter((name) =>
+    name === mainProjectName ? rootName !== name : !componentNames.has(name),
+  );
+}

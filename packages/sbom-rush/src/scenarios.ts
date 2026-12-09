@@ -18,12 +18,10 @@ const PACKAGE_NAME_MAX_LENGTH = 214;
 
 /**
  * extractor-metadata.json is written by `rush deploy`, but this plugin reads
- * it back as semi-trusted config (a hostile or corrupted deploy folder can
- * carry attacker-controlled content). mainProjectName/projectName values
- * flow into shell-mode Windows spawns downstream (generate.ts) — constraining
- * them to the npm package-name grammar here, at the schema boundary, keeps
- * what reaches that spawn narrow regardless of how the spawn itself quotes
- * its arguments.
+ * it back as semi-trusted config (a corrupted deploy folder can carry
+ * anything). mainProjectName/projectName values become purls, manifest keys
+ * and output file names downstream, so they are held to the npm package-name
+ * grammar here, at the schema boundary.
  */
 function packageNameField(label: string): z.ZodType<string> {
   return z.string().superRefine((val, ctx) => {

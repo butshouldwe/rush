@@ -1,4 +1,4 @@
-# Recorded pnpm output fixtures
+# Lockfile fixtures and recorded pnpm output
 
 ## `scoped-workspace/`
 
@@ -23,13 +23,14 @@ lockfile v9. `ms@2.1.3` and `picocolors@1.1.1` carry their real registry
 integrities (checked with `npm view <pkg>@<version> dist.integrity`).
 `@example/registry-dep@2.0.0` and `fixture-carrier@1.0.0` do not exist on the
 registry; their integrities are synthetic placeholders. Nothing is ever
-installed from this lockfile: `pnpm sbom --lockfile-only` reads it without
-fetching.
+installed from this lockfile: the native reader (and `pnpm sbom
+--lockfile-only`, for the recording below) reads it without fetching.
 
 ## `pnpm-11.11.0-scoped-split.ndjson`
 
 Real output of pnpm 11.11.0, recorded 2026-12-09 from
-`scoped-workspace/common/temp`:
+`scoped-workspace/common/temp`. `generate.test.ts` and `lockfileBom.test.ts`
+compare the native reader's components against it:
 
 ```bash
 pnpm sbom --sbom-format cyclonedx --sbom-spec-version 1.6 \
@@ -44,5 +45,47 @@ recording was edited.
 
 Re-record after a pnpm bump by running the same command with the new pnpm and
 replacing the file. If the shape of `metadata.component` (`group`, `name`,
-`purl`, `bom-ref`) changes, the scoped-identity tests in `merge.test.ts` and
-`generate.test.ts` are the ones that will say so.
+`purl`, `bom-ref`) changes, the scoped cross-check in `lockfileBom.test.ts` is
+the one that will say so.
+
+## `lockfiles/`
+
+One small workspace, `projects/` (four projects), installed with each pnpm
+the reader is tested against. The four lockfiles are real pnpm output; none
+was edited.
+
+| Project | Version | License | Dependencies |
+|---|---|---|---|
+| `@example/web-app` | 1.0.0 | MIT | `@example/lib-s`, `lib-a`, `ms@2.1.3`, `ms-legacy` (`npm:ms@2.1.2`); dev: `@example/build-tool`, `picocolors` |
+| `@example/lib-s` | 1.2.0 | Apache-2.0 | `@types/ms`, `use-sync-external-store@1.2.0`, `react@18.3.1`, `lib-a` |
+| `lib-a` | 1.0.0 | MIT OR Apache-2.0 | `mri@1.2.0` (patched); optional: `kleur` |
+| `@example/build-tool` | 0.0.1 | - | `picocolors` |
+
+Between them they exercise an npm alias, a patched package
+(`patchedDependencies` in `pnpm-workspace.yaml`: a 133-byte
+`patches/mri.patch` for `mri@1.2.0`), a peer-dependency variant (`use-sync-external-store` with
+`react`), an optional dependency, dev-only packages, a scoped `@types`
+package, and SPDX id, expression and absent licenses.
+
+The workspace root was a Rush-shaped `common/temp`: the `rush-common`
+`package.json`, and a `pnpm-workspace.yaml` listing the four
+`../../projects/<name>` folders and the patch. Each lockfile came from, in that folder:
+
+```bash
+pnpm install --lockfile-only --ignore-scripts \
+  --registry=https://registry.npmjs.org/ --store-dir=<fresh per version>
+```
+
+with an empty user `.npmrc`, run with pnpm 10.30.3, 11.11.0 and 12.6.0
+(`pnpm-<version>/`). `pnpm-12.6.0-two-documents/` is the same install with
+`"packageManager": "pnpm@12.6.0"` added to the root `package.json`, which makes
+pnpm 12 write its install metadata as a first YAML document ahead of the
+project document.
+
+`pnpm-11.11.0-sbom-split.ndjson` is pnpm 11.11.0's
+`sbom --sbom-format cyclonedx --sbom-spec-version 1.6 --lockfile-only --prod
+--filter '@example/web-app...' --split` on the pnpm 11.11.0 lockfile, recorded
+2026-12-09. The same command on the 10.30.3 and 12.6.0 lockfiles printed the
+same documents apart from `serialNumber` and `metadata.timestamp`; on the
+two-document lockfile it printed none. `lockfileBom.test.ts` checks the
+reader's per-project closures and hashes against this recording.

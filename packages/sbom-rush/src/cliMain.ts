@@ -47,9 +47,10 @@ Behavior:
   expected at common/deploy-<scenario>, or common/deploy when it holds that
   deployment's project. A scenario listing several deploymentProjectNames gets
   one SBOM per deployed project (Rush's rush deploy --project model), keyed
-  <scenario>--<project>. Generation walks a fallback ladder (deploy-folder pnpm
-  sbom → workspace lockfile split+merge → cdxgen) and records the rung used in
-  the SBOM's metadata. Output: <scenario>.cdx.json per deployment (scoped names
+  <scenario>--<project>. Generation reads Rush's v9 workspace lockfile
+  (common/temp/pnpm-lock.yaml) directly - no pnpm process runs - and accepts the
+  SBOM only when its packages equal the deploy output's. The generator
+  (lockfile-v9) is recorded in the SBOM's metadata. Output: <scenario>.cdx.json per deployment (scoped names
   flatten: @scope/app -> @scope__app) + manifest.json, which merges across runs
   so a scoped run never drops other scenarios' records.
 
@@ -123,19 +124,14 @@ export function cliMain(
       for (const result of run.results) {
         if (result.error) {
           stdout.write(`✗ ${result.scenario}: ${result.error}\n`);
-          for (const attempt of result.attempts) {
-            stdout.write(
-              `    rung ${attempt.rung} (${attempt.method}): ${attempt.outcome} - ${attempt.detail}\n`,
-            );
-          }
           continue;
         }
-        const rung = result.attempts.find((a) => a.outcome === 'succeeded');
         stdout.write(
           `✓ ${result.scenario} → ${result.outFile} (${result.componentCount} components, ` +
-            `rung ${rung?.rung}: ${rung?.method}, schema ${result.valid ? 'VALID' : 'INVALID'}, ` +
+            `generator ${result.generator}, schema ${result.valid ? 'VALID' : 'INVALID'}, ` +
             `NTIA minimum elements ${result.ntia?.satisfied ? 'satisfied' : 'not satisfied'})\n`,
         );
+        for (const note of result.notes ?? []) stdout.write(`    note: ${note}\n`);
         if (result.valid === false) {
           for (const error of result.validationErrors ?? []) stdout.write(`    schema: ${error}\n`);
         }
