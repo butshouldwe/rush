@@ -30,13 +30,12 @@ concurrency:
   group: npm-release
   cancel-in-progress: false
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     outputs:
       manifest: ${{ steps.pack.outputs.manifest }}
     steps:
