@@ -90,6 +90,8 @@ function virtualInfo(directory: boolean): FileInfo {
 export class ReadContext {
   private readonly candidates = new Map<string, string>();
   private readonly observed = new Map<string, ObservedInput>();
+  /** Paths whose whole ancestor chain this context has observed. */
+  private readonly walked = new Set<string>();
   private readonly directories = new Set<string>();
   private readonly fileSizes = new Map<string, number>();
   private observedBytes = 0;
@@ -168,15 +170,24 @@ export class ReadContext {
     this.observed.set(absolute, value);
   }
 
+  /**
+   * Observes `file` and every ancestor. A chain this context already walked is not observed
+   * again: re-observing it would only re-check paths that `snapshot()` (and every caller's
+   * `assertInputs`) re-observes anyway, and an operation that resolves every project would
+   * otherwise repeat the walk for each path below the repository root.
+   */
   observePath(file: string): void {
     if (!this.recording) return;
     let cursor = path.resolve(file);
-    for (;;) {
+    const visited: string[] = [];
+    while (!this.walked.has(cursor)) {
       this.observe(cursor);
+      visited.push(cursor);
       const parent = path.dirname(cursor);
       if (parent === cursor) break;
       cursor = parent;
     }
+    for (const entry of visited) this.walked.add(entry);
   }
 
   dependOn(file: string): void {
@@ -403,6 +414,18 @@ export class ReadContext {
       reader.observe(input.path);
       return reader.observed.get(input.path)!;
     });
+  }
+  /**
+   * Drops exact repeats, keeping first occurrences in order. Differing observations of one path
+   * are all kept, so asserting the result checks exactly what asserting the input would.
+   */
+  static distinct(inputs: Iterable<ObservedInput>): ObservedInput[] {
+    const seen = new Map<string, ObservedInput>();
+    for (const input of inputs) {
+      const key = signature(input);
+      if (!seen.has(key)) seen.set(key, input);
+    }
+    return [...seen.values()];
   }
   static assertInputs(
     inputs: readonly ObservedInput[],

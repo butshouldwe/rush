@@ -196,6 +196,25 @@ No new CLI write command or automatic persistence is implied.
 
 The package tests consume emitted `dist` output. The installed-artifact harness invokes Rush and an independent consumer process; it does not import package source. Local offline integration uses explicitly supplied artifact mappings and a real package-manager install, not fabricated Rush completion flags. Full monorepo lockfile/gate verification is distinct from a focused package test run.
 
+## Performance
+
+Each invocation reads workspace metadata once: `rush.json`, every registered `package.json` and the registry. Every project/domain pair it resolves shares that snapshot and one cache of compiled schema validators, keyed by the path and content hash of each schema. Schema files are still read and observed for every pair, so what an operation observes does not depend on the cache. A recording read context (preview and apply) observes each ancestor chain once and re-observes every input when it takes its snapshot. Work therefore grows linearly with the number of projects. `tests/scale.test.mjs` pins this with filesystem-call budgets: each `package.json` is read once per validate or preview and twice per apply (one per revalidating preview), and quadrupling the projects at most quadruples the calls.
+
+`bench/workspace-bench.mjs` times the built CLI against a generated workspace. Each operation runs as a fresh process, as it does under Rush, so the numbers include Node start-up:
+
+```sh
+node bench/workspace-bench.mjs --projects 350 --domains 2 --runs 5
+node bench/workspace-bench.mjs --cli <other build>/cli.js --runs 1 --warmup 0
+```
+
+Each project has one document per domain that extends a project-local base. The script prints medians to stderr and one JSON report to stdout, with the load average before and after; a busy machine inflates every number. Measured on an 18-core Apple-silicon Mac with Node 24.22.2, 350 projects × 2 domains, at a 1-minute load average of 12 to 24 from unrelated work:
+
+| Operation | 0.2.1 (1 run) | This version (median of 5, two sessions) |
+| --- | --- | --- |
+| validate | 31.7 s | 0.81 s, 1.07 s |
+| preview | 198.6 s | 2.9 s, 3.5 s |
+| apply | 659.0 s | 6.5 s, 8.8 s |
+
 
 ## Safe project authoring
 

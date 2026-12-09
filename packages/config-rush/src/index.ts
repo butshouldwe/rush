@@ -14,7 +14,7 @@ import { previewCandidates } from './candidates.js';
 import { Effect, Schema } from 'effect';
 import { diagnostic, fail } from './json.js';
 import { compareOrdinal } from './order.js';
-import { readProjects, readRegistry } from './registry.js';
+import { loadWorkspace } from './workspace.js';
 import { resolve } from './resolve.js';
 import type { Explanation, Query, ValidationResult } from './types.js';
 export type { CandidateRequest, CandidatePreview } from './candidates.js';
@@ -87,7 +87,8 @@ export function createClient(options: { root: string }) {
   const repository = () => physicalRoot(lexicalRoot);
   const getEffect = (query: Query) =>
     Effect.tryPromise({
-      try: () => resolve(repository(), decodeQuery(query, { onExcessProperty: 'error' })),
+      try: () =>
+        resolve(loadWorkspace(repository()), decodeQuery(query, { onExcessProperty: 'error' })),
       catch: diagnostic,
     });
   const explainEffect = (query: Query) =>
@@ -97,7 +98,7 @@ export function createClient(options: { root: string }) {
         const sources: string[] = [];
         const evaluated: Explanation['evaluated'] = [];
         try {
-          const resolved = await resolve(repository(), decoded, sources, evaluated);
+          const resolved = await resolve(loadWorkspace(repository()), decoded, sources, evaluated);
           return {
             project: decoded.project,
             domain: decoded.domain,
@@ -126,13 +127,13 @@ export function createClient(options: { root: string }) {
   const discoverEffect = () =>
     Effect.try({
       try: () => {
-        const root = repository();
+        const { projects, registry } = loadWorkspace(repository());
         return {
-          projects: readProjects(root)
+          projects: projects
             .map((p) => ({ name: p.packageName, folder: p.projectFolder }))
             .toSorted((a, b) => compareOrdinal(a.name, b.name)),
-          domains: readRegistry(root)
-            .domains.map((d) => ({
+          domains: registry.domains
+            .map((d) => ({
               name: d.name,
               projectFile: d.projectFile,
               required: d.required ?? false,
@@ -149,13 +150,10 @@ export function createClient(options: { root: string }) {
         const selected = Schema.decodeUnknownSync(selectionSchema)(selection, {
           onExcessProperty: 'error',
         });
-        const root = repository();
-        const projects = readProjects(root)
-          .map((p) => p.packageName)
-          .toSorted();
-        const domains = readRegistry(root)
-          .domains.map((d) => d.name)
-          .toSorted();
+        // One workspace for the whole selection: every pair shares its metadata and validators.
+        const workspace = loadWorkspace(repository());
+        const projects = workspace.projects.map((p) => p.packageName).toSorted();
+        const domains = workspace.registry.domains.map((d) => d.name).toSorted();
         for (const p of selected.projects ?? [])
           if (!projects.includes(p)) fail('UNKNOWN_PROJECT', `Unknown exact project ${p}`);
         for (const d of selected.domains ?? [])
@@ -175,7 +173,7 @@ export function createClient(options: { root: string }) {
             result.evaluated.push({ project, domain });
             try {
               // eslint-disable-next-line no-await-in-loop -- Bound workspace IO; keep target evaluation serial and ordered.
-              const value = await resolve(root, { project, domain, optional: true });
+              const value = await resolve(workspace, { project, domain, optional: true });
               errors.push(...(value.diagnostics ?? []));
               checks.push(...(value.checks ?? []));
             } catch (error) {

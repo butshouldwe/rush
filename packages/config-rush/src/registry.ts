@@ -1,12 +1,13 @@
 import path from 'node:path';
 import { ReadContext, liveReads } from './read-context.js';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { assertSchemaPosture, recordSchemaBases } from './schema-posture.js';
 import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js';
 import { Predicate } from 'effect';
 import { pathRuleSchema } from './paths.js';
-import { contained, fail, readJson } from './json.js';
+import { contained, fail, parseJson, readJson, readResourceText } from './json.js';
 import {
   ConfigurationError,
   type Domain,
@@ -233,12 +234,70 @@ export function resource(
   if (!subpath) return fail('RESOURCE_REF_INVALID', 'Package resource must name a data file');
   return { file: contained(packageRoot, subpath, reads), boundary: packageRoot };
 }
+export interface CompiledValidators {
+  effective: ValidateFunction;
+  fragment?: ValidateFunction;
+}
+interface SchemaInput {
+  file: string;
+  data: unknown;
+  sha256: string;
+}
+function schemaInput(
+  root: string,
+  registry: Registry,
+  ref: string,
+  reads: ReadContext,
+): SchemaInput {
+  const file = resource(root, registry, ref, root, root, reads).file;
+  const source = readResourceText(file, reads);
+  return {
+    file,
+    data: parseJson(source, file),
+    sha256: createHash('sha256').update(source).digest('hex'),
+  };
+}
+/**
+ * Compiled structural validators for a contract. Every schema file is read through `reads` on
+ * every call, so what an operation observes does not depend on the cache; compilation, the
+ * expensive part, happens once per distinct schema content in `cache` (one per invocation).
+ */
 export function validators(
   root: string,
   registry: Registry,
   contract: VersionContract,
   reads: ReadContext = liveReads,
-): { effective: ValidateFunction; fragment?: ValidateFunction } {
+  cache?: Map<string, CompiledValidators>,
+): CompiledValidators {
+  const resources = (contract.resources ?? []).map((ref) => {
+    const input = schemaInput(root, registry, ref, reads);
+    if (!Predicate.isObject(input.data))
+      fail('SCHEMA_INVALID', 'Schema resource must be an object');
+    return input;
+  });
+  const shaped = (ref: string): SchemaInput => {
+    const input = schemaInput(root, registry, ref, reads);
+    if (!Predicate.isObject(input.data) && typeof input.data !== 'boolean')
+      return fail('SCHEMA_INVALID', 'Expected a JSON Schema', input.file);
+    return input;
+  };
+  const effective = shaped(contract.schema);
+  const fragment = contract.fragmentSchema ? shaped(contract.fragmentSchema) : undefined;
+  // File paths are part of the key: schemas are registered under their file URL.
+  const key = JSON.stringify(
+    [...resources, effective, fragment].map((input) => input && [input.file, input.sha256]),
+  );
+  const cached = cache?.get(key);
+  if (cached) return cached;
+  const compiled = compileValidators(resources, effective, fragment);
+  cache?.set(key, compiled);
+  return compiled;
+}
+function compileValidators(
+  resources: readonly SchemaInput[],
+  effective: SchemaInput,
+  fragment: SchemaInput | undefined,
+): CompiledValidators {
   const ajv = new Ajv2020({
     allErrors: true,
     strict: true,
@@ -248,23 +307,16 @@ export function validators(
     ownProperties: true,
   });
   const bases = new WeakMap<object, string>();
-  for (const ref of contract.resources ?? []) {
-    const location = resource(root, registry, ref, root, root, reads).file;
-    const uri = pathToFileURL(location).href;
-    const data = readJson(location, reads);
-    if (!Predicate.isObject(data)) fail('SCHEMA_INVALID', 'Schema resource must be an object');
+  for (const { file, data } of resources) {
+    const uri = pathToFileURL(file).href;
     recordSchemaBases(data, uri, bases);
-    ajv.addSchema(data, uri);
+    ajv.addSchema(data as object, uri);
   }
-  function compile(ref: string): ValidateFunction {
-    const file = resource(root, registry, ref, root, root, reads).file;
-    const data = readJson(file, reads);
-    if (!Predicate.isObject(data) && typeof data !== 'boolean')
-      return fail('SCHEMA_INVALID', 'Expected a JSON Schema', file);
+  function compile({ file, data }: SchemaInput): ValidateFunction {
     try {
       const uri = pathToFileURL(file).href;
       recordSchemaBases(data, uri, bases);
-      if (!ajv.getSchema(uri)) ajv.addSchema(data, uri);
+      if (!ajv.getSchema(uri)) ajv.addSchema(data as object | boolean, uri);
       const compiled = ajv.getSchema(uri);
       if (!compiled || '$async' in compiled)
         return fail('SCHEMA_INVALID', 'Structural schemas must compile synchronously', file);
@@ -280,8 +332,8 @@ export function validators(
     }
   }
   return {
-    effective: compile(contract.schema),
-    ...(contract.fragmentSchema ? { fragment: compile(contract.fragmentSchema) } : {}),
+    effective: compile(effective),
+    ...(fragment ? { fragment: compile(fragment) } : {}),
   };
 }
 export function domainNamed(registry: Registry, name: string): Domain {

@@ -4,7 +4,8 @@ import { Schema } from 'effect';
 import { ReadContext, type ObservedInput } from './read-context.js';
 import { contained, fail } from './json.js';
 import { compareOrdinal } from './order.js';
-import { readRegistry, readProjects, domainNamed } from './registry.js';
+import { domainNamed } from './registry.js';
+import { loadWorkspace, type Workspace } from './workspace.js';
 import { resolve } from './resolve.js';
 import type { ResolvedConfiguration, Query } from './types.js';
 
@@ -43,19 +44,24 @@ export async function previewCandidates(
   );
 }
 
-/** Authoring also evaluates requested absent/no-op targets in the complete candidate context. */
+/**
+ * Authoring also evaluates requested absent/no-op targets in the complete candidate context.
+ * A caller that already holds the invocation's workspace passes it, and has observed its
+ * metadata in its own recording context; otherwise the workspace is read and observed here.
+ */
 export async function evaluateCandidateTargets(
   root: string,
   request: CandidateRequest,
   queries: readonly Query[],
+  shared?: Workspace,
 ): Promise<CandidatePreview> {
   const decoded = Schema.decodeUnknownSync(requestSchema)(request, { onExcessProperty: 'error' });
   if (decoded.documents.length > 128 || !queries.length || queries.length > 128)
     return fail('CANDIDATE_LIMIT', 'Preview requires between 1 and 128 named targets');
   const reads = new ReadContext(true);
   const repository = reads.realpath(root);
-  const registry = readRegistry(repository, reads);
-  const projects = readProjects(repository, reads);
+  const workspace = shared ?? loadWorkspace(repository, reads);
+  const { registry } = workspace;
   for (const rel of [
     'common/config/rush/pnpm-lock.yaml',
     'common/autoinstallers/rush-plugins/package.json',
@@ -68,7 +74,7 @@ export async function evaluateCandidateTargets(
   for (const document of ordered) {
     if (Buffer.byteLength(document.contents) > 1024 * 1024)
       return fail('CANDIDATE_LIMIT', 'A candidate document exceeds one MiB');
-    const project = projects.find((entry) => entry.packageName === document.project);
+    const project = workspace.byName.get(document.project);
     if (!project) return fail('UNKNOWN_PROJECT', `Unknown exact project ${document.project}`);
     const domain = domainNamed(registry, document.domain);
     const folder = contained(repository, project.projectFolder, reads);
@@ -80,7 +86,7 @@ export async function evaluateCandidateTargets(
     (a, b) => compareOrdinal(a.project, b.project) || compareOrdinal(a.domain, b.domain),
   )) {
     // eslint-disable-next-line no-await-in-loop -- Trusted code and shared filesystem observations are evaluated serially.
-    const result = await resolve(repository, query, [], evaluated, reads);
+    const result = await resolve(workspace, query, [], evaluated, reads);
     results.push(result);
   }
   return {

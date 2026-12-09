@@ -2253,6 +2253,16 @@ test('candidate previews validate unwritten documents at their real project path
   ).toBe(true);
 });
 
+const composedCandidates = (channel) => ({
+  documents: [
+    { project: '@example/app', domain: 'tool', contents: JSON.stringify(doc({ channel })) },
+    {
+      project: '@example/other',
+      domain: 'tool',
+      contents: JSON.stringify(doc({}, { extends: '../../app/config/tool.json' })),
+    },
+  ],
+});
 test('candidate sets compose together without writes and isolate concurrent previews', async () => {
   const f = fixture();
   f.put('rush.json', {
@@ -2263,19 +2273,9 @@ test('candidate sets compose together without writes and isolate concurrent prev
   });
   f.put('apps/other/package.json', { name: '@example/other' });
   const original = fs.readFileSync(path.join(f.root, 'apps/app/config/tool.json'));
-  const request = (channel) => ({
-    documents: [
-      { project: '@example/app', domain: 'tool', contents: JSON.stringify(doc({ channel })) },
-      {
-        project: '@example/other',
-        domain: 'tool',
-        contents: JSON.stringify(doc({}, { extends: '../../app/config/tool.json' })),
-      },
-    ],
-  });
   const [left, right] = await Promise.all([
-    f.client.previewCandidates(request('left')),
-    f.client.previewCandidates(request('right')),
+    f.client.previewCandidates(composedCandidates('left')),
+    f.client.previewCandidates(composedCandidates('right')),
   ]);
   expect(left.results.map((v) => v.values.channel)).toEqual(['left', 'left']);
   expect(right.results.map((v) => v.values.channel)).toEqual(['right', 'right']);
