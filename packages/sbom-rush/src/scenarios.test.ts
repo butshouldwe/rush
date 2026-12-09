@@ -54,6 +54,14 @@ describe('discoverScenarios', () => {
     expect(names).toEqual(['default', 'docs', 'web']);
   });
 
+  it('sorts scenario names by code unit, independent of the runtime locale', () => {
+    writeScenario('deploy-api.json', ['api-app']);
+    writeScenario('deploy-Web.json', ['web-app']);
+    writeScenario('deploy-a-b.json', ['ab-app']);
+    // localeCompare gives ['a-b', 'api', 'Web']; code-unit order puts uppercase first.
+    expect(discoverScenarios(repo()).map((s) => s.name)).toEqual(['Web', 'a-b', 'api']);
+  });
+
   it('gives deploy.json and deploy-default.json distinct output identities', () => {
     writeScenario('deploy.json', ['implicit-app']);
     writeScenario('deploy-default.json', ['named-app']);
@@ -147,16 +155,17 @@ describe('resolveTargetFolder', () => {
 });
 
 describe('pnpmLadderRefusal (§10 runtime manager check)', () => {
-  it('accepts pnpm >= 11', () => {
+  it('accepts pnpm repos', () => {
     expect(
       pnpmLadderRefusal({ rushJsonFolder: tmp, pnpmVersion: '11.11.0', projects: [] }),
     ).toBeNull();
   });
-  it('refuses politely for pnpm < 11', () => {
-    expect(pnpmLadderRefusal({ rushJsonFolder: tmp, pnpmVersion: '9.15.9', projects: [] })).toMatch(
-      /requires pnpm >= 11/,
-    );
-  });
+  it.each(['10.30.3', '9.15.9'])(
+    'does not refuse a repo installed with pnpm %s: the generator pnpm is gated instead',
+    (pnpmVersion) => {
+      expect(pnpmLadderRefusal({ rushJsonFolder: tmp, pnpmVersion, projects: [] })).toBeNull();
+    },
+  );
   it('refuses politely for npm/yarn repos', () => {
     expect(pnpmLadderRefusal({ rushJsonFolder: tmp, npmVersion: '10.0.0', projects: [] })).toMatch(
       /uses npm/,

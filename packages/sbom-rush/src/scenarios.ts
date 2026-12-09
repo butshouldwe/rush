@@ -3,6 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { parseJsonc } from './jsonc.js';
 import { UsageError } from './errors.js';
+import { compareOrdinal } from './identity.js';
 import type { DeployScenario, ExtractorMetadata, RushRepo } from './types.js';
 
 const deployScenarioSchema = z.object({
@@ -72,6 +73,9 @@ export function assertDeployContained(
 const extractorMetadataSchema = z.object({
   mainProjectName: packageNameField('mainProjectName'),
   projects: z.array(z.object({ projectName: packageNameField('projectName'), path: z.string() })),
+  // Every file the extractor copied, relative to the deploy folder. The
+  // deployed package inventory is read from this list (generate.ts).
+  files: z.array(z.string()).optional(),
 });
 
 function rushConfigFolder(repo: RushRepo): string {
@@ -131,7 +135,7 @@ export function discoverScenarios(repo: RushRepo, only?: string[]): DeployScenar
     scenarios.push(loadScenario(outputName, path.join(folder, entry)));
   }
 
-  scenarios.sort((a, b) => a.name.localeCompare(b.name));
+  scenarios.sort((a, b) => compareOrdinal(a.name, b.name));
 
   if (only) {
     for (const wanted of only) {

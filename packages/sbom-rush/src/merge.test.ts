@@ -1,6 +1,21 @@
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { mergeSplitBoms, missingShippedProjects, type WorkspaceProjectInfo } from './merge.js';
 import type { CdxBom } from './types.js';
+
+/** Real pnpm 11.11.0 `sbom --lockfile-only --prod --filter '@example/web-app...' --split`
+ * output for `__fixtures__/scoped-workspace` (see `__fixtures__/README.md`). */
+const scopedSplits: CdxBom[] = fs
+  .readFileSync(new URL('./__fixtures__/pnpm-11.11.0-scoped-split.ndjson', import.meta.url), 'utf8')
+  .split('\n')
+  .filter((line) => line.startsWith('{'))
+  .map((line) => JSON.parse(line) as CdxBom);
+
+const scopedProjects: WorkspaceProjectInfo[] = [
+  { name: '@example/web-app', version: '1.0.0', workspaceDependencies: ['@example/lib-s'] },
+  { name: '@example/lib-s', version: '1.2.0', workspaceDependencies: ['lib-a'] },
+  { name: 'lib-a', version: '1.0.0', workspaceDependencies: [] },
+];
 
 /** Shaped like real pnpm 11.11.0 --split output (observed in B0). */
 function splitBom(
@@ -141,6 +156,108 @@ describe('missingShippedProjects (the rung acceptance gate)', () => {
   it('flags a root component that is not the deployed project', () => {
     const wrongRoot = splitBom('rush-common', '0.0.0', [], []);
     expect(missingShippedProjects(wrongRoot, 'web-app', ['web-app'])).toEqual(['web-app']);
+  });
+});
+
+describe('scoped package identity (real pnpm 11.11.0 split shapes)', () => {
+  it('finds the split of a scoped deployed project and of every scoped shipped project', () => {
+    const merged = mergeSplitBoms(scopedSplits, '@example/web-app', scopedProjects);
+    expect(merged.metadata?.component).toMatchObject({
+      group: '@example',
+      name: 'web-app',
+      'bom-ref': 'pkg:npm/%40example/web-app@1.0.0',
+    });
+  });
+
+  it('adds a scoped workspace project as group + name with a spec-encoded purl', () => {
+    const merged = mergeSplitBoms(scopedSplits, '@example/web-app', scopedProjects);
+    const libS = merged.components?.find((c) => c['bom-ref'] === 'pkg:npm/%40example/lib-s@1.2.0');
+    expect(libS).toMatchObject({
+      group: '@example',
+      name: 'lib-s',
+      version: '1.2.0',
+      purl: 'pkg:npm/%40example/lib-s@1.2.0',
+    });
+    expect(libS?.properties).toContainEqual({ name: 'sbom-rush:workspace-project', value: 'true' });
+    // No second, unencoded identity for the same project.
+    expect(
+      merged.components?.filter((c) => c.name === 'lib-s' || c.name === '@example/lib-s'),
+    ).toHaveLength(1);
+  });
+
+  it('keeps the workspace split metadata pnpm emitted (licence, description) for workspace components', () => {
+    const merged = mergeSplitBoms(scopedSplits, '@example/web-app', scopedProjects);
+    const libS = merged.components?.find((c) => c['bom-ref'] === 'pkg:npm/%40example/lib-s@1.2.0');
+    expect(libS?.licenses).toEqual([{ license: { id: 'MIT' } }]);
+    expect(libS?.description).toBe('Scoped workspace library');
+  });
+
+  it('attaches workspace edges and registry edges to the encoded refs pnpm uses', () => {
+    const merged = mergeSplitBoms(scopedSplits, '@example/web-app', scopedProjects);
+    const edges = Object.fromEntries((merged.dependencies ?? []).map((d) => [d.ref, d.dependsOn]));
+    expect(edges['pkg:npm/%40example/web-app@1.0.0']).toEqual([
+      'pkg:npm/%40example/lib-s@1.2.0',
+      'pkg:npm/%40example/registry-dep@2.0.0',
+    ]);
+    expect(edges['pkg:npm/%40example/lib-s@1.2.0']).toEqual([
+      'pkg:npm/%40example/registry-dep@2.0.0',
+      'pkg:npm/lib-a@1.0.0',
+    ]);
+    expect(edges['pkg:npm/%40example/registry-dep@2.0.0']).toEqual(['pkg:npm/ms@2.1.3']);
+    // Nothing keyed by the unencoded spelling survives.
+    expect(Object.keys(edges).some((ref) => ref.includes('/@'))).toBe(false);
+  });
+
+  it('drops the dev-closure split of a scoped tool that never shipped', () => {
+    const merged = mergeSplitBoms(scopedSplits, '@example/web-app', scopedProjects);
+    const refs = (merged.components ?? []).map((c) => c['bom-ref']);
+    expect(refs).not.toContain('pkg:npm/%40example/build-tool@0.0.1');
+    expect(refs).not.toContain('pkg:npm/picocolors@1.1.1');
+  });
+
+  it('passes the acceptance gate with scoped shipped project names', () => {
+    const merged = mergeSplitBoms(scopedSplits, '@example/web-app', scopedProjects);
+    expect(
+      missingShippedProjects(merged, '@example/web-app', [
+        '@example/web-app',
+        '@example/lib-s',
+        'lib-a',
+      ]),
+    ).toEqual([]);
+  });
+
+  it('names a scoped shipped project that has no split', () => {
+    const withoutLibS = scopedSplits.filter((bom) => bom.metadata?.component?.name !== 'lib-s');
+    expect(() => mergeSplitBoms(withoutLibS, '@example/web-app', scopedProjects)).toThrow(
+      /no SBOM for shipped project\(s\): @example\/lib-s/,
+    );
+  });
+});
+
+describe('locale-independent ordering', () => {
+  it('orders components and dependency refs by code unit, not by the runtime locale', () => {
+    // ICU collation puts "_" before "-" and "." in every locale tested
+    // (C, en_US, da_DK, cs_CZ); code-unit order puts "-" < "." < "_".
+    const names = ['a_b', 'a.b', 'a-b'];
+    const merged = mergeSplitBoms(
+      [
+        splitBom(
+          'web-app',
+          '1.0.0',
+          names.map((n) => [n, '1.0.0']),
+          names.map((n) => `pkg:npm/${n}@1.0.0`),
+        ),
+      ],
+      'web-app',
+      [{ name: 'web-app', version: '1.0.0', workspaceDependencies: [] }],
+    );
+    expect((merged.components ?? []).map((c) => c.name)).toEqual(['a-b', 'a.b', 'a_b']);
+    expect((merged.dependencies ?? []).map((d) => d.ref)).toEqual([
+      'pkg:npm/a-b@1.0.0',
+      'pkg:npm/a.b@1.0.0',
+      'pkg:npm/a_b@1.0.0',
+      'pkg:npm/web-app@1.0.0',
+    ]);
   });
 });
 
