@@ -1,20 +1,20 @@
 # Recorded fallow output fixtures
 
-Real output of the pinned `fallow` binary (3.6.0, schema_version 7), recorded
-2026-07-18 from a throwaway single-package project planted with: two ~44-line
-identical functions (clone detection), `src/orphan.js` (unused file), two
+Real output of the pinned `fallow` binary (3.54.0; combined schema_version 16,
+dead-code schema_version 11), recorded 2026-12-08 from a throwaway
+single-package project planted with: two ~44-line identical functions (clone detection), `src/orphan.js` (unused file), two
 dead re-exports plus one dead local export in `src/index.js`, and an unused
 `ms` dependency. Absolute paths were not present in the raw output (fallow
 already emits repo-relative paths for the sections this plugin reads), so no
 path-scrubbing step was needed for this recording; if a future version leaks
 an absolute path, scrub it to `<fixture-project>` before committing.
 
-- `fallow-3.6.0-combined.json` — `fallow --format json --quiet --pretty`
+- `fallow-3.54.0-combined.json` — `fallow --format json --quiet --pretty`
   (nested `check`, `dupes` with `clone_groups`/`clone_families`/`stats`,
   `health.summary` with numeric metrics plus the string `coverage_model`).
   `--pretty` is required from fallow 3.6.0 onward (compact JSON is the new
   default; omit it on fallow < 3.6.0).
-- `fallow-3.6.0-dead-code.json` — `fallow dead-code --format json --quiet --pretty`
+- `fallow-3.54.0-dead-code.json` — `fallow dead-code --format json --quiet --pretty`
   (check-section fields at the TOP level; no `check` key).
 
 ## Exact project layout (reproduce this precisely — see "why" below)

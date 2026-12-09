@@ -6,14 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Rollup } from './types.js';
 
 vi.mock('./scan.js', () => ({ scan: vi.fn() }));
-vi.mock('./fallowBin.js', () => ({ fallowVersion: () => '3.6.0', fallowMcpBin: vi.fn() }));
+vi.mock('./fallowBin.js', () => ({ fallowVersion: () => '3.54.0', fallowMcpBin: vi.fn() }));
 import { scan } from './scan.js';
 import { cliMain } from './cliMain.js';
 import { writeReports } from './index.js';
 
 const rollup: Rollup = {
   generator: '@butshouldwe/fallow-rush',
-  fallowVersion: '3.6.0',
+  fallowVersion: '3.54.0',
   generatedAt: '2026-11-13T08:00:00Z',
   gitSha: 'a'.repeat(40),
   changedSince: null,

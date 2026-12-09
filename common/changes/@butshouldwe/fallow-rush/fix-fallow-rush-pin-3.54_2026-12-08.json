@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Pin Fallow 3.54.0 (was 3.6.0). 3.6.0 drops plugin entry points in repos with about 200 or more workspaces and then reports reachable files as unused, with no warning; 3.54.0 does not. Finding categories that Fallow reports and the plugin does not map are now read from Fallow's own summary, so categories added after the plugin was written (3.54.0 has nine, such as package_cycles and unlisted_binaries) appear under monorepo.unsupported instead of disappearing. A `--fail-on-findings` gate can now fail on them. Fallow 3.34.0 and later read a single `*` in a config glob as one path segment, so check root config globs that need to reach subfolders (use `**`).",
+      "type": "minor",
+      "packageName": "@butshouldwe/fallow-rush"
+    }
+  ],
+  "packageName": "@butshouldwe/fallow-rush",
+  "email": "chief@butshouldwe.com"
+}

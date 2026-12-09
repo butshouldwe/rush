@@ -5,7 +5,7 @@ codebase intelligence across a Rush monorepo with **per-project attribution**.
 Adds the `rush fallow-report` and `rush fallow-mcp` custom commands.
 
 The plugin is integration, not analysis: Fallow is the engine (pinned as a
-dependency, currently 3.6.0 - its bins are resolved from the plugin's own
+dependency, currently 3.54.0 - its bins are resolved from the plugin's own
 node_modules, never PATH), Rush's `rush.json` is the source of truth for what
 a "project" is, and the plugin's job is making findings land on the right
 project.
@@ -50,38 +50,40 @@ as shown in [HERMES-WIRING.md](./HERMES-WIRING.md).
 The plugin's Fallow is resolved from the plugin's own `node_modules` in the
 `rush-plugins` autoinstaller, never from `PATH` or from a project. A repo
 whose projects pin `fallow@^2` keeps running 2.x in its own scripts, and
-`rush fallow-report` runs the plugin's 3.6.0. Nothing is shared and neither
+`rush fallow-report` runs the plugin's 3.54.0. Nothing is shared and neither
 install changes the other. The two engines do read the same repository
 config, and they don't read it the same way:
 
 - **Counts aren't comparable.** Different engine versions report different
   totals on the same tree, so don't diff a 2.x baseline against a
   `fallow-report` rollup.
-- **Globs, when the pin moves.** From Fallow 3.34.0 a single `*` in a config
-  glob stays within one path segment; before that (2.x, and the 3.6.0 this
-  release pins) it crosses `/`. A root `.fallowrc.json` written for 2.x keeps
-  its meaning under 3.6.0 but can match fewer files once the plugin pins
-  3.34.0 or later. Writing `**` wherever a glob must reach a subfolder is
-  correct under every version.
-- **Large monorepos.** In a repo with 200 or more workspaces, Fallow before
-  3.42.0 can fail to compile its plugin entry globs (`error building NFA` on
-  stderr) and then report test files, pages and config files as unused
+- **Globs.** From Fallow 3.34.0 a single `*` in a config glob stays within
+  one path segment; before that (all of 2.x) it crosses `/`. A root
+  `.fallowrc.json` written for 2.x can match fewer files under the plugin's
+  3.54.0: `scripts/*.mjs` no longer reaches `scripts/nested/run.mjs`. Writing
+  `**` wherever a glob must reach a subfolder is correct under every version.
+  Earlier releases of this plugin pinned 3.6.0, which still had the 2.x
+  behavior.
+- **Large monorepos: why the pin is 3.54.0.** In a repo with 200 or more
+  workspaces, Fallow before 3.42.0 can fail to compile its plugin entry globs
+  (`error building NFA` on stderr) and then report test files, pages and
+  config files as unused
   ([fallow-rs/fallow#4387](https://github.com/fallow-rs/fallow/pull/4387)).
-  **The 3.6.0 this release pins is affected, and says nothing.** Measured
-  (Steve Dalonzo / Apple-silicon Mac / 2026-12-07 / a synthetic repo with
-  six framework plugins per workspace and one plugin-only entry file per
-  plugin, `fallow dead-code --format json`):
+  3.6.0, which earlier releases of this plugin pinned, was affected and said
+  nothing. A consumer whose own projects pin an older Fallow still is.
+  Measured (Steve Dalonzo / Apple-silicon Mac / 2026-12-07, 3.54.0 column
+  2026-12-08 / a synthetic repo with six framework plugins per workspace and
+  one plugin-only entry file per plugin, `fallow dead-code --format json`):
 
   | Workspaces | 3.6.0 unused files | 3.41.0 unused files | 3.54.0 unused files |
   | --- | --- | --- | --- |
-  | 5 | 0 | 0 | not run |
-  | 150 | 750, no warning | 750, `error building NFA` | not run |
+  | 5 | 0 | 0 | 0 |
+  | 150 | 750, no warning | 750, `error building NFA` | 0 |
   | 220 | 1,100, no warning | 1,100, `error building NFA` | 0 |
 
-  The threshold depends on how many plugin globs each workspace adds, so it
-  can sit below 200. Until the pin moves to 3.42.0 or later, don't trust
-  unused-file findings from `fallow-report` in a repo with more than about a
-  hundred workspaces.
+  Every file in the synthetic repo is reachable, so any nonzero count is
+  false. The threshold depends on how many plugin globs each workspace adds,
+  so it can sit below 200.
 
 Reports: `monorepo.{json,md}` plus `projects/<name>.{json,md}` - findings
 attributed to Rush projects, with Rush plumbing (`common/*`: generated

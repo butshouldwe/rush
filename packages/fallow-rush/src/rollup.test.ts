@@ -211,7 +211,7 @@ describe('buildRollup (the fixture acceptance shape)', () => {
 
   it('surfaces nonempty unmapped categories under monorepo.unsupported', () => {
     const unsupportedRollup = buildRollup({
-      fallowVersion: '3.6.0',
+      fallowVersion: '3.54.0',
       gitSha: 'a'.repeat(40),
       changedSince: null,
       projectsFilter: null,
@@ -226,5 +226,18 @@ describe('buildRollup (the fixture acceptance shape)', () => {
     expect(unsupportedRollup.monorepo.unsupported).toEqual([
       { category: 'policy_violations', count: 2 },
     ]);
+  });
+
+  it('surfaces a summary category the fixed list never named', () => {
+    const laterRollup = buildRollup({
+      fallowVersion: '3.54.0',
+      gitSha: 'a'.repeat(40),
+      changedSince: null,
+      projectsFilter: null,
+      projects,
+      rootPass: { ...emptyCheck(), summary: { total_issues: 3, unlisted_binaries: 3 } },
+      projectPasses: new Map(),
+    });
+    expect(laterRollup.monorepo.unsupported).toEqual([{ category: 'unlisted_binaries', count: 3 }]);
   });
 });

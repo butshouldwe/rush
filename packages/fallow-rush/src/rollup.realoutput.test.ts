@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { buildRollup } from './rollup.js';
+import { buildRollup, MAPPED_CHECK_CATEGORIES } from './rollup.js';
 import type { FallowCombinedOutput, RushProject } from './types.js';
 
 /**
- * Recorded output of the real pinned fallow 3.6.0 binary (see
+ * Recorded output of the real pinned fallow 3.54.0 binary (see
  * __fixtures__/README.md for regeneration). These tests pin the plugin to
  * fallow's *actual* JSON shapes — schema drift on a fallow upgrade must land
  * here first, not in production.
@@ -17,19 +17,20 @@ function load(name: string): FallowCombinedOutput {
   return JSON.parse(fs.readFileSync(path.join(fixturesDir, name), 'utf8')) as FallowCombinedOutput;
 }
 
-const combined = load('fallow-3.6.0-combined.json');
-const deadCode = load('fallow-3.6.0-dead-code.json');
+const combined = load('fallow-3.54.0-combined.json');
+const deadCode = load('fallow-3.54.0-dead-code.json');
 
 // The recorded project is single-package; attribute everything to one project.
 const projects: RushProject[] = [{ packageName: 'fixture-gen', projectFolder: 'src' }];
 
-describe('against recorded fallow 3.6.0 output', () => {
-  it('is schema_version 7 (bump = re-verify every shape in types.ts)', () => {
-    expect(combined.schema_version).toBe(7);
+describe('against recorded fallow 3.54.0 output', () => {
+  it('is combined schema_version 16, dead-code 11 (bump = re-verify every shape in types.ts)', () => {
+    expect(combined.schema_version).toBe(16);
+    expect(deadCode.schema_version).toBe(11);
   });
 
   const rollup = buildRollup({
-    fallowVersion: '3.6.0',
+    fallowVersion: '3.54.0',
     gitSha: 'b'.repeat(40),
     changedSince: null,
     projectsFilter: null,
@@ -68,5 +69,28 @@ describe('against recorded fallow 3.6.0 output', () => {
       .flatMap((p) => p.findings)
       .filter((f) => f.type === 'unused-dependency');
     expect(deps.some((f) => f.detail.includes('`ms`'))).toBe(true);
+  });
+
+  // Failure class: a category fallow added after this plugin was written
+  // must surface as unsupported, never vanish. Drive every real summary key
+  // to a nonzero count and require each unmapped one to come back.
+  it('reports every unmapped category in the real summary as unsupported', () => {
+    const summary = combined.check?.summary ?? {};
+    const tripped = Object.fromEntries(Object.keys(summary).map((key) => [key, 1]));
+    const unmapped = Object.keys(summary).filter(
+      (key) => key !== 'total_issues' && !MAPPED_CHECK_CATEGORIES.has(key),
+    );
+    expect(unmapped).toEqual(expect.arrayContaining(['unlisted_binaries', 'package_cycles']));
+    const tripRollup = buildRollup({
+      fallowVersion: '3.54.0',
+      gitSha: 'b'.repeat(40),
+      changedSince: null,
+      projectsFilter: null,
+      projects,
+      rootPass: { ...combined, check: { ...combined.check!, summary: tripped } },
+      projectPasses: new Map(),
+    });
+    const reported = tripRollup.monorepo.unsupported.map((entry) => entry.category);
+    expect(reported.toSorted()).toEqual(unmapped.toSorted());
   });
 });

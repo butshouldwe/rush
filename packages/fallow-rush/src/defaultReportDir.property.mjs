@@ -72,7 +72,7 @@ function tree(dir) {
 }
 const rollup = {
   generator: '@butshouldwe/fallow-rush',
-  fallowVersion: '3.6.0',
+  fallowVersion: '3.54.0',
   generatedAt: '2026-11-13T08:00:00Z',
   gitSha: 'a'.repeat(40),
   changedSince: null,
