@@ -12,18 +12,13 @@ import { contained, fail, parseJson, pointerParts, diagnostic } from './json.js'
 import { RigConfig } from '@rushstack/rig-package';
 import { removeValue } from './jsonc-edits.js';
 import { discoverSource, sourceParent } from './sources.js';
-import {
-  readRegistry,
-  readProjects,
-  domainNamed,
-  envelope,
-  resource,
-  packageReferenceName,
-} from './registry.js';
+import { domainNamed, envelope, resource, packageReferenceName } from './registry.js';
+import { loadWorkspace, type Workspace } from './workspace.js';
 import { evaluateCandidateTargets } from './candidates.js';
 import { affectedConsumers } from './affected.js';
 import { determinablyAbsent, observationFailure } from './declared.js';
 import { ConfigurationError, type ResolvedConfiguration, type Diagnostic } from './types.js';
+import { compareOrdinal } from './order.js';
 
 const identity = { project: Schema.NonEmptyString, domain: Schema.NonEmptyString };
 const editSchema = Schema.Union([
@@ -318,11 +313,10 @@ function unproven(project: string, domain: string, error: unknown): never {
 }
 /** Protect currently discoverable shared/rig inputs; v1 project edits cannot mutate them. */
 export function authoringScope(
-  root: string,
+  workspace: Workspace,
   targets: readonly Pick<EditTarget, 'project' | 'domain' | 'file' | 'after'>[],
 ): string {
-  const registry = readRegistry(root),
-    projects = readProjects(root);
+  const { root, registry, projects } = workspace;
   const edges: string[] = [];
   const reads = new ReadContext();
   for (const admission of Object.values(registry.validators ?? {})) {
@@ -365,7 +359,7 @@ export function authoringScope(
   }
   for (const target of targets) {
     if (target.after === null) continue;
-    const project = projects.find((item) => item.packageName === target.project);
+    const project = workspace.byName.get(target.project);
     if (!project) fail('UNKNOWN_PROJECT', `Unknown exact project ${target.project}`);
     reads.addCandidate(contained(root, project.projectFolder), target.file, target.after);
   }
@@ -455,6 +449,17 @@ export function authoringScope(
 }
 
 export async function previewEdits(root: string, request: EditRequest): Promise<EditPlan> {
+  return (await previewInWorkspace(root, request)).plan;
+}
+
+/**
+ * A preview and the workspace it was computed from. The workspace's metadata is among the
+ * plan's observed inputs, so a caller that asserts those inputs may keep using the workspace.
+ */
+export async function previewInWorkspace(
+  root: string,
+  request: EditRequest,
+): Promise<{ plan: EditPlan; workspace: Workspace }> {
   const decoded = Schema.decodeUnknownSync(editRequestSchema)(request, {
     onExcessProperty: 'error',
   });
@@ -462,17 +467,17 @@ export async function previewEdits(root: string, request: EditRequest): Promise<
     return fail('EDIT_LIMIT', 'Supply between 1 and 256 edits');
   const reads = new ReadContext(true);
   const repository = reads.realpath(root);
-  const registry = readRegistry(repository, reads),
-    projects = readProjects(repository, reads);
+  const workspace = loadWorkspace(repository, reads);
+  const { registry } = workspace;
   const groups = new Map<string, Edit[]>();
   for (const edit of decoded.edits) {
     const key = JSON.stringify([edit.project, edit.domain]);
     groups.set(key, [...(groups.get(key) ?? []), edit]);
   }
   const targets: EditTarget[] = [];
-  for (const [, edits] of [...groups].toSorted(([a], [b]) => a.localeCompare(b))) {
+  for (const [, edits] of [...groups].toSorted(([a], [b]) => compareOrdinal(a, b))) {
     const first = edits[0]!;
-    const project = projects.find((item) => item.packageName === first.project);
+    const project = workspace.byName.get(first.project);
     if (!project) return fail('UNKNOWN_PROJECT', `Unknown exact project ${first.project}`);
     const domain = domainNamed(registry, first.domain);
     const folder = contained(repository, project.projectFolder, reads);
@@ -494,24 +499,29 @@ export async function previewEdits(root: string, request: EditRequest): Promise<
       notes,
     });
   }
-  const sourceScopeFingerprint = authoringScope(repository, targets);
+  const sourceScopeFingerprint = authoringScope(workspace, targets);
   const documents = targets
     .filter((target) => target.after !== null)
     .map((target) => ({ project: target.project, domain: target.domain, contents: target.after! }));
-  const peers = await affectedConsumers(repository, registry, projects, targets);
-  const candidate = await evaluateCandidateTargets(repository, { documents }, [
-    ...targets.map((target) => ({
-      project: target.project,
-      domain: target.domain,
-      optional: target.after === null,
-    })),
-    ...peers.affected,
-  ]);
+  const peers = await affectedConsumers(workspace, targets);
+  const candidate = await evaluateCandidateTargets(
+    repository,
+    { documents },
+    [
+      ...targets.map((target) => ({
+        project: target.project,
+        domain: target.domain,
+        optional: target.after === null,
+      })),
+      ...peers.affected,
+    ],
+    workspace,
+  );
   const effective = candidate.results;
   const inputs = new Map<string, ObservedInput>();
   for (const input of [...reads.snapshot().inputs, ...candidate.inputs, ...peers.inputs])
     inputs.set(input.path, input);
-  const sorted = [...inputs.values()].toSorted((a, b) => a.path.localeCompare(b.path));
+  const sorted = [...inputs.values()].toSorted((a, b) => compareOrdinal(a.path, b.path));
   ReadContext.assertInputs(sorted);
   const inputFingerprint = hash(JSON.stringify(sorted));
   const unrelated = peers.unrelated;
@@ -525,7 +535,7 @@ export async function previewEdits(root: string, request: EditRequest): Promise<
       targets,
     }),
   );
-  return {
+  const plan: EditPlan = {
     planVersion: 1,
     planId,
     sourceScopeFingerprint,
@@ -541,4 +551,5 @@ export async function previewEdits(root: string, request: EditRequest): Promise<
       repositoryWide: false,
     },
   };
+  return { plan, workspace };
 }

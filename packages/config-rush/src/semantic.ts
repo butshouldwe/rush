@@ -5,6 +5,7 @@ import { Predicate, Schema } from 'effect';
 import { resource, registryFile } from './registry.js';
 import { inspectDeclaredPath } from './paths.js';
 import { diagnostic, fail } from './json.js';
+import { compareOrdinal } from './order.js';
 import {
   ConfigurationError,
   type Diagnostic,
@@ -110,7 +111,7 @@ export async function runSemanticValidators(
       const inspected: Record<string, ResolvedPath> = Object.create(null);
       inspecting = true;
       for (const [name, input] of Object.entries(admission.inputs).toSorted(([a], [b]) =>
-        a.localeCompare(b),
+        compareOrdinal(a, b),
       )) {
         inspected[name] = inspectDeclaredPath(
           root,

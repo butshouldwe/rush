@@ -2,6 +2,7 @@ import { ReadContext, liveReads, type FileInfo } from './read-context.js';
 import path from 'node:path';
 import { Predicate } from 'effect';
 import { fail, pointerParts } from './json.js';
+import { compareOrdinal } from './order.js';
 import type { Origin, PathBase, PathRule, ResolvedPath } from './types.js';
 
 const baseSchema = { enum: ['project', 'repository', 'source'] };
@@ -146,7 +147,7 @@ export function interpretPaths(
   reads: ReadContext = liveReads,
 ): Record<string, ResolvedPath> {
   const located: { location: string; rule: PathRule; entry: unknown }[] = [];
-  for (const [at, rule] of Object.entries(rules).toSorted(([a], [b]) => a.localeCompare(b))) {
+  for (const [at, rule] of Object.entries(rules).toSorted(([a], [b]) => compareOrdinal(a, b))) {
     let value: unknown = values;
     for (const part of pointerParts(at)) {
       if ((!Predicate.isObject(value) && !Array.isArray(value)) || !Object.hasOwn(value, part)) {

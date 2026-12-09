@@ -1,18 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { Effect, Schema, Exit, Cause, Predicate } from 'effect';
+import { Effect, Schema, Exit, Cause } from 'effect';
 import {
   editRequestSchema,
-  previewEdits,
+  previewInWorkspace,
   authoringScope,
   type EditPlan,
   type EditTarget,
 } from './edits.js';
 import { affectedConsumers } from './affected.js';
+import { planDrift } from './drift.js';
 import { ReadContext, type ObservedInput, type FileObservation } from './read-context.js';
 import { diagnostic, fail, readJson, contained } from './json.js';
 import { readRegistry, readProjects } from './registry.js';
+import type { Workspace } from './workspace.js';
 import { ConfigurationError, type Diagnostic } from './types.js';
 
 export interface TargetEffect {
@@ -161,18 +163,6 @@ function openOwnedFile(file: string): OwnedFile {
     throw error;
   }
 }
-/** Key-order-independent serialization, so a plan round-tripped through a normalizer still matches. */
-function canonical(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    Predicate.isObject(item) && !Array.isArray(item)
-      ? Object.fromEntries(
-          Object.keys(item)
-            .toSorted()
-            .map((k) => [k, Reflect.get(item, k)]),
-        )
-      : item,
-  );
-}
 function saveJournal(file: string, journal: Journal): void {
   const temporary = `${file}.${randomUUID()}.tmp`;
   const { fd, identity } = openOwnedFile(temporary);
@@ -297,28 +287,25 @@ function refreshOwned(inputs: ObservedInput[], changed: Set<string>): ObservedIn
     return canonical && input.kind === 'missing' ? { ...canonical, path: input.path } : input;
   });
 }
+/**
+ * Re-preview the saved request and require the identical plan. A fresh preview that fails is
+ * reported with its own diagnostics: a configuration error introduced since preview keeps its
+ * code, file and pointer (exit 2), and a concurrent change keeps INPUT_CHANGED (exit 3). Only a
+ * fresh preview that succeeds but differs is STALE_PREVIEW, naming what drifted.
+ *
+ * The fresh plan comes with the workspace it was computed from. The plan's inputs include that
+ * workspace's rush.json, registry and package.json observations, so the writer may keep using it
+ * for as long as it asserts those inputs before each write.
+ */
 async function revalidate(
   root: string,
   saved: ReturnType<typeof decodePlan>,
   submitted: EditPlan,
-): Promise<EditPlan> {
-  try {
-    const fresh = await previewEdits(root, saved.request);
-    if (
-      fresh.root !== saved.root ||
-      fresh.planId !== saved.planId ||
-      canonical({ ...fresh, unrelated: undefined }) !==
-        canonical({ ...submitted, unrelated: undefined })
-    )
-      return fail('STALE_PREVIEW', 'Preview no longer matches inputs or request; preview again');
-    return fresh;
-  } catch (error) {
-    if (diagnostic(error).diagnostics.some((item) => item.kind === 'execution')) throw error;
-    return fail(
-      'STALE_PREVIEW',
-      'Preview no longer matches valid current inputs; create a fresh preview',
-    );
-  }
+): Promise<{ plan: EditPlan; workspace: Workspace }> {
+  const fresh = await previewInWorkspace(root, saved.request);
+  const drift = planDrift(saved, submitted, fresh.plan);
+  if (drift) throw new ConfigurationError([drift]);
+  return fresh;
 }
 
 /** Cooperating writers serialize; external check-to-rename replacement remains a documented race. */
@@ -386,7 +373,7 @@ function requireJournalCapacity(storage: string): void {
 async function applyEdits(root: string, plan: EditPlan, signal: AbortSignal): Promise<ApplyResult> {
   checkInterrupted(signal);
   const saved = decodePlan(plan); // Other submitted summary/target fields never grant write authority.
-  const initial = await revalidate(root, saved, plan);
+  const { plan: initial } = await revalidate(root, saved, plan);
   checkInterrupted(signal);
   const operationId = randomUUID();
   const empty: EditEffects = { applied: [], failed: [], unattempted: [], unknown: [] };
@@ -433,7 +420,7 @@ async function applyEdits(root: string, plan: EditPlan, signal: AbortSignal): Pr
     fs.writeFileSync(lockFd, JSON.stringify({ operationId, ownerPid: process.pid }));
     fs.fsyncSync(lockFd);
     requireJournalCapacity(storage);
-    const fresh = await revalidate(repository, saved, plan);
+    const { plan: fresh, workspace } = await revalidate(repository, saved, plan);
     checkInterrupted(signal);
     let expected = fresh.inputs;
     const targets = fresh.targets.filter((target) => target.changed);
@@ -468,7 +455,7 @@ async function applyEdits(root: string, plan: EditPlan, signal: AbortSignal): Pr
           );
         throw error;
       }
-      if (authoringScope(repository, fresh.targets) !== fresh.sourceScopeFingerprint)
+      if (authoringScope(workspace, fresh.targets) !== fresh.sourceScopeFingerprint)
         return fail(
           'STALE_PREVIEW',
           'Shared-source relationships changed; preview again',
@@ -476,12 +463,7 @@ async function applyEdits(root: string, plan: EditPlan, signal: AbortSignal): Pr
         );
       // Recompute participation, not unrelated value hashes: a newly affected consumer invalidates this plan.
       // eslint-disable-next-line no-await-in-loop -- Recheck consumer participation between serial file commits.
-      const peers = await affectedConsumers(
-        repository,
-        readRegistry(repository),
-        readProjects(repository),
-        fresh.targets,
-      );
+      const peers = await affectedConsumers(workspace, fresh.targets);
       const expectedPeers = fresh.scope.evaluated.filter(
         (entry) =>
           !fresh.targets.some(

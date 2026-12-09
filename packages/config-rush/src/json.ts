@@ -10,16 +10,19 @@ export function fail(code: string, message: string, file?: string, at?: string):
   ]);
 }
 
-export function readJson(file: string, reads: ReadContext = liveReads): unknown {
-  let text: string;
+/** A configuration resource's text, read (and observed) through `reads`; absence is FILE_MISSING. */
+export function readResourceText(file: string, reads: ReadContext = liveReads): string {
   try {
-    text = reads.readText(file);
+    return reads.readText(file);
   } catch (error) {
     const code = error instanceof Error && 'code' in error ? String(error.code) : 'IO_ERROR';
     if (code === 'ENOENT') return fail('FILE_MISSING', 'Cannot read configuration resource', file);
     throw error;
   }
-  return parseJson(text, file);
+}
+
+export function readJson(file: string, reads: ReadContext = liveReads): unknown {
+  return parseJson(readResourceText(file, reads), file);
 }
 
 export function parseJson(text: string, file: string): unknown {

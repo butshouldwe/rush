@@ -154,6 +154,8 @@ console.log(result.values, result.provenance, result.suppressed);
 
 `get`, `discover`, `explain`, and `validate` have corresponding `getEffect`, `discoverEffect`, `explainEffect`, and `validateEffect` methods. Promise expected failures reject with `ConfigurationError`; Effect uses the same typed error channel. `explain` returns diagnostic data for invalid configuration, never a consumable partial value. `validate` aggregates independent project/domain failures. `get({optional:true,...})` returns `{absent:true,values:null,...}` only when registration permits absence; it cannot bypass requiredness.
 
+Every reported path is physical. Each operation resolves the client's root with `realpath` before it reads anything, so a repository reached through a symbolic link (on macOS, `/var/...` is `/private/var/...`) resolves `extends` and reports, plans and journals the same paths as one opened at its physical location. Retargeting the link between a preview and its apply changes the plan's root, which apply reports as stale. Every ordering that reaches output or a plan is ordinal (UTF-16 code units, the default order of `Array.prototype.sort`), never the process locale, so a plan previewed under one locale applies under any other.
+
 Native JS configurations must resolve this installed package from the autoinstaller context. A bare import from an unrelated project is not assumed to work. For a native config, use Node's `createRequire` anchored at the repository's `common/autoinstallers/rush-plugins/package.json`, resolve this package, then `import()` its resolved entry. Both CJS and ESM callers may use asynchronous import; synchronous CJS loading is not promised. Do not use NODE_PATH or source-checkout imports.
 
 ## Read-only candidate previews
@@ -194,6 +196,25 @@ No new CLI write command or automatic persistence is implied.
 
 The package tests consume emitted `dist` output. The installed-artifact harness invokes Rush and an independent consumer process; it does not import package source. Local offline integration uses explicitly supplied artifact mappings and a real package-manager install, not fabricated Rush completion flags. Full monorepo lockfile/gate verification is distinct from a focused package test run.
 
+## Performance
+
+Each invocation reads workspace metadata once: `rush.json`, every registered `package.json` and the registry. Every project/domain pair it resolves shares that snapshot and one cache of compiled schema validators, keyed by the path and content hash of each schema. Schema files are still read and observed for every pair, so what an operation observes does not depend on the cache. A recording read context (preview and apply) observes each ancestor chain once and re-observes every input when it takes its snapshot. Work therefore grows linearly with the number of projects. `tests/scale.test.mjs` pins this with filesystem-call budgets: each `package.json` is read once per validate or preview and twice per apply (one per revalidating preview), and quadrupling the projects at most quadruples the calls.
+
+`bench/workspace-bench.mjs` times the built CLI against a generated workspace. Each operation runs as a fresh process, as it does under Rush, so the numbers include Node start-up:
+
+```sh
+node bench/workspace-bench.mjs --projects 350 --domains 2 --runs 5
+node bench/workspace-bench.mjs --cli <other build>/cli.js --runs 1 --warmup 0
+```
+
+Each project has one document per domain that extends a project-local base. The script prints medians to stderr and one JSON report to stdout, with the load average before and after; a busy machine inflates every number. Measured on an 18-core Apple-silicon Mac with Node 24.22.2, 350 projects × 2 domains, at a 1-minute load average of 12 to 24 from unrelated work:
+
+| Operation | 0.2.1 (1 run) | This version (median of 5, two sessions) |
+| --- | --- | --- |
+| validate | 31.7 s | 0.81 s, 1.07 s |
+| preview | 198.6 s | 2.9 s, 3.5 s |
+| apply | 659.0 s | 6.5 s, 8.8 s |
+
 
 ## Safe project authoring
 
@@ -229,6 +250,8 @@ Every edit names an exact project and registered domain. Request version 1 suppo
 Pointers cannot address the entire envelope or escape `values`. A complete create is the way to supply new envelope metadata such as `extends`. Requests reject duplicate/ancestor-conflicting edits, unsafe paths and overlapping destinations before writes. Array indices are interpreted as indices only when traversing an actual array; multiple edits to one array must instead use an explicit whole-array value. Unrelated JSONC text/comments and the existing file's permission bits are preserved where not part of an edited range. Multiline edits infer indentation from structural JSONC tokens; ambiguous or unsupported indentation is refused, while exact scalar replacements preserve their original text surroundings.
 
 A batch is validated as complete candidates, not invalid intermediate states. `unrelated` reports separately evaluated configuration failures outside the repair selection without blocking an otherwise valid local repair. This is not a repository-wide success certificate: `scope.repositoryWide` remains false. An unrelated value-only correction does not invalidate the selected plan. Changes to relevant metadata, sources, schemas, validator packages, file identities or permissions do.
+
+Apply first previews the saved request again and requires the identical plan. If that fresh preview fails, apply reports its diagnostics as found: a configuration error introduced since preview keeps its own code, file and pointer and exits 2, and a concurrent change keeps `INPUT_CHANGED` and exits 3. Only a fresh preview that succeeds but differs is `STALE_PREVIEW` (exit 3). Its single diagnostic names the first drifted input by path and says what changed (for file content, both sha256 prefixes), and counts any other changed inputs. When no input drifted, it names the first planned target that no longer matches, or the shared-source, scope or effective-configuration difference.
 
 Authoring is confined to registered project-local destinations. It refuses discovered rig-package destinations and documents referenced by other registered consumers, including consumers named in the same request. Resolution and protection share source-selection and parent-resource helpers; scope traversal uses the full candidate read context and fails closed at its explicit depth bound. It does not edit policy, shared defaults, schema registrations or validator packages as an implicit repair. Discovery and safety are bounded by the registered Rush universe; external consumers are not inferred.
 

@@ -4,7 +4,8 @@ import { ConfigurationError } from './types.js';
 import { resolve } from './resolve.js';
 import { contained, diagnostic } from './json.js';
 import { observationFailure, registerDeclaredScope } from './declared.js';
-import type { Diagnostic, Query, Registry, Project } from './types.js';
+import type { Diagnostic, Query } from './types.js';
+import type { Workspace } from './workspace.js';
 
 interface ConsumerDiscovery {
   affected: Query[];
@@ -12,13 +13,16 @@ interface ConsumerDiscovery {
   inputs: ObservedInput[];
   guards: ObservedInput[];
 }
-/** Discover participation without requiring unrelated existing failures to be repaired. */
+/**
+ * Discover participation without requiring unrelated existing failures to be repaired. Every
+ * consumer resolves against the one workspace snapshot; each still gets its own read context,
+ * so its declared dependencies and discovery inputs remain its own.
+ */
 export async function affectedConsumers(
-  root: string,
-  registry: Registry,
-  projects: readonly Project[],
+  workspace: Workspace,
   targets: readonly { project: string; domain: string; file: string; changed: boolean }[],
 ): Promise<ConsumerDiscovery> {
+  const { root, registry, projects } = workspace;
   const affected: Query[] = [];
   const unrelated: { evaluated: { project: string; domain: string }[]; diagnostics: Diagnostic[] } =
     { evaluated: [], diagnostics: [] };
@@ -45,7 +49,7 @@ export async function affectedConsumers(
       let diagnostics: readonly Diagnostic[] = [];
       try {
         // eslint-disable-next-line no-await-in-loop -- Discover one consumer's declared scope at a time.
-        diagnostics = (await resolve(root, query, [], [], reads)).diagnostics ?? [];
+        diagnostics = (await resolve(workspace, query, [], [], reads)).diagnostics ?? [];
       } catch (error) {
         if (observationFailure(error)) throw error;
         diagnostics = diagnostic(error).diagnostics;
@@ -74,7 +78,8 @@ export async function affectedConsumers(
           unrelated.diagnostics.push({ ...item, project: query.project, domain: query.domain });
       }
     }
-  const inputs = [...guard.snapshot().inputs, ...discovery];
+  // Consumers share ancestors and repository files, so most of their observations repeat.
+  const inputs = ReadContext.distinct([...guard.snapshot().inputs, ...discovery]);
   ReadContext.assertInputs(inputs);
-  return { affected, unrelated, inputs: affectedInputs, guards: inputs };
+  return { affected, unrelated, inputs: ReadContext.distinct(affectedInputs), guards: inputs };
 }

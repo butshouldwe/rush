@@ -1,12 +1,12 @@
-import { afterEach, expect, test } from 'vitest';
+import { expect, test } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createClient } from '../dist/index.js';
 import { Effect, Exit, Cause } from 'effect';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { cli, doc, fixture, registry, saveRegistry } from './support.mjs';
 
 test.each([
   { allOf: [{ type: 'object', additionalProperties: true }] },
@@ -1174,10 +1174,12 @@ test.each(['unlink', 'close-and-unlink'])(
     });
     const input = path.join(f.root, 'plan.json'),
       hook = path.join(f.root, 'journal-errors.mjs');
+    // A token that cannot occur in a path, so the no-leak assertion below cannot misfire.
+    const payload = `payload-${randomUUID()}`;
     fs.writeFileSync(input, JSON.stringify(plan));
     fs.writeFileSync(
       hook,
-      `import fs from 'node:fs';const open=fs.openSync,sync=fs.fsyncSync,close=fs.closeSync,unlink=fs.unlinkSync;const journals=new Set();fs.openSync=(name,...args)=>{const fd=open(name,...args);if(String(name).includes('config-rush-authoring')&&String(name).endsWith('.tmp')&&args[0]==='wx')journals.add(fd);return fd;};fs.closeSync=(fd)=>{const owned=journals.delete(fd);const result=close(fd);if(owned&&${JSON.stringify(mode === 'close-and-unlink')})throw Object.assign(new Error('private close payload'),{code:'EIO'});return result;};fs.fsyncSync=(fd)=>{if(journals.has(fd))throw Object.assign(new Error('private payload'),{code:'EIO'});return sync(fd);};fs.unlinkSync=(file)=>{if(String(file).includes('config-rush-authoring')&&String(file).endsWith('.tmp'))throw Object.assign(new Error('private cleanup payload'),{code:'EACCES'});return unlink(file);};`,
+      `import fs from 'node:fs';const open=fs.openSync,sync=fs.fsyncSync,close=fs.closeSync,unlink=fs.unlinkSync;const journals=new Set();fs.openSync=(name,...args)=>{const fd=open(name,...args);if(String(name).includes('config-rush-authoring')&&String(name).endsWith('.tmp')&&args[0]==='wx')journals.add(fd);return fd;};fs.closeSync=(fd)=>{const owned=journals.delete(fd);const result=close(fd);if(owned&&${JSON.stringify(mode === 'close-and-unlink')})throw Object.assign(new Error(${JSON.stringify(`${payload} close`)}),{code:'EIO'});return result;};fs.fsyncSync=(fd)=>{if(journals.has(fd))throw Object.assign(new Error(${JSON.stringify(payload)}),{code:'EIO'});return sync(fd);};fs.unlinkSync=(file)=>{if(String(file).includes('config-rush-authoring')&&String(file).endsWith('.tmp'))throw Object.assign(new Error(${JSON.stringify(`${payload} cleanup`)}),{code:'EACCES'});return unlink(file);};`,
     );
     const child = spawnSync(
       process.execPath,
@@ -1214,7 +1216,7 @@ test.each(['unlink', 'close-and-unlink'])(
           expect.objectContaining({ code: 'JOURNAL_DESCRIPTOR_CLEANUP_FAILED' }),
         ]),
       );
-    expect(child.stdout).not.toContain('private');
+    expect(child.stdout).not.toContain(payload);
     expect(child.status).not.toBe(0);
     expect(
       (await f.client.get({ project: '@example/app', domain: 'tool' })).values.channel,
@@ -1636,8 +1638,14 @@ test('authoring applies a complete multi-target plan and advances its own precon
     'candidate',
     'candidate',
   ]);
+  // Re-applying fails as a fresh preview of the same creates would: the destinations now exist.
   await expect(f.client.applyEdits(plan)).rejects.toMatchObject({
-    diagnostics: [expect.objectContaining({ code: 'STALE_PREVIEW' })],
+    diagnostics: [
+      expect.objectContaining({
+        code: 'FILE_EXISTS',
+        file: path.join(f.root, 'apps/app/config/other.json'),
+      }),
+    ],
   });
 });
 
@@ -2245,6 +2253,16 @@ test('candidate previews validate unwritten documents at their real project path
   ).toBe(true);
 });
 
+const composedCandidates = (channel) => ({
+  documents: [
+    { project: '@example/app', domain: 'tool', contents: JSON.stringify(doc({ channel })) },
+    {
+      project: '@example/other',
+      domain: 'tool',
+      contents: JSON.stringify(doc({}, { extends: '../../app/config/tool.json' })),
+    },
+  ],
+});
 test('candidate sets compose together without writes and isolate concurrent previews', async () => {
   const f = fixture();
   f.put('rush.json', {
@@ -2255,19 +2273,9 @@ test('candidate sets compose together without writes and isolate concurrent prev
   });
   f.put('apps/other/package.json', { name: '@example/other' });
   const original = fs.readFileSync(path.join(f.root, 'apps/app/config/tool.json'));
-  const request = (channel) => ({
-    documents: [
-      { project: '@example/app', domain: 'tool', contents: JSON.stringify(doc({ channel })) },
-      {
-        project: '@example/other',
-        domain: 'tool',
-        contents: JSON.stringify(doc({}, { extends: '../../app/config/tool.json' })),
-      },
-    ],
-  });
   const [left, right] = await Promise.all([
-    f.client.previewCandidates(request('left')),
-    f.client.previewCandidates(request('right')),
+    f.client.previewCandidates(composedCandidates('left')),
+    f.client.previewCandidates(composedCandidates('right')),
   ]);
   expect(left.results.map((v) => v.values.channel)).toEqual(['left', 'left']);
   expect(right.results.map((v) => v.values.channel)).toEqual(['right', 'right']);
@@ -3282,7 +3290,6 @@ test('contract version tokens are validated without repairing leading zeroes', a
   });
 });
 
-const roots = [];
 /**
  * Make `target` unreadable and prove it. Permission tests must never pass vacuously: a
  * privileged process (root, CAP_DAC_OVERRIDE) ignores mode 0, so the fixture is checked
@@ -3304,84 +3311,12 @@ function denyAccess(target, mode = 0) {
     );
 }
 
-export function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'config-rush-test-'));
-  roots.push(root);
-  const put = (file, value) => {
-    const target = path.join(root, file);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, JSON.stringify(value));
-  };
-  put('rush.json', {
-    rushVersion: '5.177.2',
-    pnpmVersion: '10.24.0',
-    projects: [{ packageName: '@example/app', projectFolder: 'apps/app' }],
-  });
-  put('apps/app/package.json', { name: '@example/app', version: '1.0.0' });
-  put('schemas/fragment.json', {
-    type: 'object',
-    properties: {
-      channel: { type: ['string', 'null'] },
-      addons: { type: 'array', items: { type: 'string' } },
-      options: { type: 'object', additionalProperties: true },
-    },
-    additionalProperties: false,
-  });
-  put('schemas/effective.json', {
-    type: 'object',
-    properties: {
-      channel: { type: ['string', 'null'] },
-      addons: { type: 'array', items: { type: 'string' } },
-      options: { type: 'object', additionalProperties: true },
-    },
-    required: ['channel'],
-    additionalProperties: false,
-  });
-  put('common/config/rush-plugins/config-rush-plugin.json', {
-    formatVersion: 1,
-    domains: [
-      {
-        name: 'tool',
-        projectFile: 'config/tool.json',
-        versions: {
-          '1.0.0': { schema: 'schemas/effective.json', fragmentSchema: 'schemas/fragment.json' },
-        },
-      },
-    ],
-  });
-  put('apps/app/config/tool.json', {
-    formatVersion: 1,
-    domain: 'tool',
-    contractVersion: '1.0.0',
-    values: { channel: null },
-  });
-  return { root, put, client: createClient({ root }) };
-}
-afterEach(() => {
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
-});
-
 test('reads a registered project domain and preserves ordinary null', async () => {
   const { client } = fixture();
   const result = await client.get({ project: '@example/app', domain: 'tool' });
   expect(result.values).toEqual({ channel: null });
   expect(result.contractVersion).toBe('1.0.0');
 });
-
-function doc(values, extra = {}) {
-  return { formatVersion: 1, domain: 'tool', contractVersion: '1.0.0', values, ...extra };
-}
-function registry(f) {
-  return JSON.parse(
-    fs.readFileSync(
-      path.join(f.root, 'common/config/rush-plugins/config-rush-plugin.json'),
-      'utf8',
-    ),
-  );
-}
-function saveRegistry(f, r) {
-  f.put('common/config/rush-plugins/config-rush-plugin.json', r);
-}
 
 test('explicit inheritance replaces arrays/objects and attributes fields', async () => {
   const f = fixture();
@@ -4222,15 +4157,6 @@ test('creating the missing parent of another consumer is a shared-source edit', 
     diagnostics: [expect.objectContaining({ code: 'SHARED_SOURCE_EDIT' })],
   });
 });
-
-function cli(f, args, options = {}) {
-  const result = spawnSync(
-    process.execPath,
-    [path.resolve(import.meta.dirname, '../dist/cli.js'), ...args, '--json'],
-    { encoding: 'utf8', cwd: options.cwd ?? f.root, env: { ...process.env, ...options.env } },
-  );
-  return { status: result.status, envelope: JSON.parse(result.stdout), stderr: result.stderr };
-}
 
 test.each([
   ['suppress', ['--pointer', '/addons'], (edit) => edit.operation === 'suppress'],

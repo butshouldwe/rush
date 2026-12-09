@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { applyEditsEffect as managedApplyEdits, editStatus } from './authoring.js';
 export type {
@@ -12,7 +13,8 @@ export type { EditRequest, EditPlan, EditTarget } from './edits.js';
 import { previewCandidates } from './candidates.js';
 import { Effect, Schema } from 'effect';
 import { diagnostic, fail } from './json.js';
-import { readProjects, readRegistry } from './registry.js';
+import { compareOrdinal } from './order.js';
+import { loadWorkspace } from './workspace.js';
 import { resolve } from './resolve.js';
 import type { Explanation, Query, ValidationResult } from './types.js';
 export type { CandidateRequest, CandidatePreview } from './candidates.js';
@@ -58,15 +60,35 @@ export interface Selection {
   domains?: readonly string[];
 }
 
+/**
+ * The repository's physical path, so that one spelling is compared and reported everywhere.
+ * Sources, schemas and rig profiles are always reached through `realpath`; a lexical root
+ * reached through a symbolic link (macOS `/var` is `/private/var`) would not contain them.
+ * A root that does not exist has no physical form and is left as given, so the operation
+ * reports the missing repository files rather than failing here.
+ */
+function physicalRoot(root: string): string {
+  try {
+    return fs.realpathSync(root);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return root;
+    throw error;
+  }
+}
+
 /** A client is bound to one explicit repository; it does not change cwd or initialize Rush. */
 export function createClient(options: { root: string }) {
   const { root: suppliedRoot } = Schema.decodeUnknownSync(optionsSchema)(options, {
     onExcessProperty: 'error',
   });
-  const root = path.resolve(suppliedRoot);
+  const lexicalRoot = path.resolve(suppliedRoot);
+  // Resolved per operation, like every other input: retargeting a symbolic link between a
+  // preview and its apply changes the plan's root, which apply reports as stale.
+  const repository = () => physicalRoot(lexicalRoot);
   const getEffect = (query: Query) =>
     Effect.tryPromise({
-      try: () => resolve(root, decodeQuery(query, { onExcessProperty: 'error' })),
+      try: () =>
+        resolve(loadWorkspace(repository()), decodeQuery(query, { onExcessProperty: 'error' })),
       catch: diagnostic,
     });
   const explainEffect = (query: Query) =>
@@ -76,7 +98,7 @@ export function createClient(options: { root: string }) {
         const sources: string[] = [];
         const evaluated: Explanation['evaluated'] = [];
         try {
-          const resolved = await resolve(root, decoded, sources, evaluated);
+          const resolved = await resolve(loadWorkspace(repository()), decoded, sources, evaluated);
           return {
             project: decoded.project,
             domain: decoded.domain,
@@ -104,19 +126,22 @@ export function createClient(options: { root: string }) {
     });
   const discoverEffect = () =>
     Effect.try({
-      try: () => ({
-        projects: readProjects(root)
-          .map((p) => ({ name: p.packageName, folder: p.projectFolder }))
-          .toSorted((a, b) => a.name.localeCompare(b.name)),
-        domains: readRegistry(root)
-          .domains.map((d) => ({
-            name: d.name,
-            projectFile: d.projectFile,
-            required: d.required ?? false,
-            versions: Object.keys(d.versions).toSorted(),
-          }))
-          .toSorted((a, b) => a.name.localeCompare(b.name)),
-      }),
+      try: () => {
+        const { projects, registry } = loadWorkspace(repository());
+        return {
+          projects: projects
+            .map((p) => ({ name: p.packageName, folder: p.projectFolder }))
+            .toSorted((a, b) => compareOrdinal(a.name, b.name)),
+          domains: registry.domains
+            .map((d) => ({
+              name: d.name,
+              projectFile: d.projectFile,
+              required: d.required ?? false,
+              versions: Object.keys(d.versions).toSorted(),
+            }))
+            .toSorted((a, b) => compareOrdinal(a.name, b.name)),
+        };
+      },
       catch: diagnostic,
     });
   const validateEffect = (selection: Selection = {}) =>
@@ -125,12 +150,10 @@ export function createClient(options: { root: string }) {
         const selected = Schema.decodeUnknownSync(selectionSchema)(selection, {
           onExcessProperty: 'error',
         });
-        const projects = readProjects(root)
-          .map((p) => p.packageName)
-          .toSorted();
-        const domains = readRegistry(root)
-          .domains.map((d) => d.name)
-          .toSorted();
+        // One workspace for the whole selection: every pair shares its metadata and validators.
+        const workspace = loadWorkspace(repository());
+        const projects = workspace.projects.map((p) => p.packageName).toSorted();
+        const domains = workspace.registry.domains.map((d) => d.name).toSorted();
         for (const p of selected.projects ?? [])
           if (!projects.includes(p)) fail('UNKNOWN_PROJECT', `Unknown exact project ${p}`);
         for (const d of selected.domains ?? [])
@@ -150,7 +173,7 @@ export function createClient(options: { root: string }) {
             result.evaluated.push({ project, domain });
             try {
               // eslint-disable-next-line no-await-in-loop -- Bound workspace IO; keep target evaluation serial and ordered.
-              const value = await resolve(root, { project, domain, optional: true });
+              const value = await resolve(workspace, { project, domain, optional: true });
               errors.push(...(value.diagnostics ?? []));
               checks.push(...(value.checks ?? []));
             } catch (error) {
@@ -168,12 +191,18 @@ export function createClient(options: { root: string }) {
       catch: diagnostic,
     });
   const previewCandidatesEffect = (request: import('./candidates.js').CandidateRequest) =>
-    Effect.tryPromise({ try: () => previewCandidates(root, request), catch: diagnostic });
+    Effect.tryPromise({
+      try: () => previewCandidates(repository(), request),
+      catch: diagnostic,
+    });
   const previewEditsEffect = (request: EditRequest) =>
-    Effect.tryPromise({ try: () => previewEdits(root, request), catch: diagnostic });
-  const applyEditsEffect = (plan: EditPlan) => managedApplyEdits(root, plan);
+    Effect.tryPromise({ try: () => previewEdits(repository(), request), catch: diagnostic });
+  const applyEditsEffect = (plan: EditPlan) =>
+    Effect.try({ try: repository, catch: diagnostic }).pipe(
+      Effect.flatMap((root) => managedApplyEdits(root, plan)),
+    );
   const editStatusEffect = (operationId: string) =>
-    Effect.tryPromise({ try: () => editStatus(root, operationId), catch: diagnostic });
+    Effect.tryPromise({ try: () => editStatus(repository(), operationId), catch: diagnostic });
   return {
     applyEditsEffect,
     applyEdits: (plan: EditPlan) => Effect.runPromise(applyEditsEffect(plan)),

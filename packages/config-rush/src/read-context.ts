@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { ConfigurationError } from './types.js';
+import { compareOrdinal } from './order.js';
 
 export interface FileInfo {
   isFile(): boolean;
@@ -26,6 +27,9 @@ export type ObservedInput =
 export type FileObservation = Extract<ObservedInput, { kind: 'file' }>;
 const signature = (input: ObservedInput): string =>
   JSON.stringify(input, Object.keys(input).toSorted());
+/** Whether two observations of a path record the same filesystem state. */
+export const sameObservation = (a: ObservedInput, b: ObservedInput): boolean =>
+  signature(a) === signature(b);
 const digest = (bytes: string | Buffer): string => createHash('sha256').update(bytes).digest('hex');
 const missing = (error: unknown): boolean =>
   error instanceof Error && 'code' in error && error.code === 'ENOENT';
@@ -86,6 +90,8 @@ function virtualInfo(directory: boolean): FileInfo {
 export class ReadContext {
   private readonly candidates = new Map<string, string>();
   private readonly observed = new Map<string, ObservedInput>();
+  /** Paths whose whole ancestor chain this context has observed. */
+  private readonly walked = new Set<string>();
   private readonly directories = new Set<string>();
   private readonly fileSizes = new Map<string, number>();
   private observedBytes = 0;
@@ -164,15 +170,24 @@ export class ReadContext {
     this.observed.set(absolute, value);
   }
 
+  /**
+   * Observes `file` and every ancestor. A chain this context already walked is not observed
+   * again: re-observing it would only re-check paths that `snapshot()` (and every caller's
+   * `assertInputs`) re-observes anyway, and an operation that resolves every project would
+   * otherwise repeat the walk for each path below the repository root.
+   */
   observePath(file: string): void {
     if (!this.recording) return;
     let cursor = path.resolve(file);
-    for (;;) {
+    const visited: string[] = [];
+    while (!this.walked.has(cursor)) {
       this.observe(cursor);
+      visited.push(cursor);
       const parent = path.dirname(cursor);
       if (parent === cursor) break;
       cursor = parent;
     }
+    for (const entry of visited) this.walked.add(entry);
   }
 
   dependOn(file: string): void {
@@ -400,6 +415,18 @@ export class ReadContext {
       return reader.observed.get(input.path)!;
     });
   }
+  /**
+   * Drops exact repeats, keeping first occurrences in order. Differing observations of one path
+   * are all kept, so asserting the result checks exactly what asserting the input would.
+   */
+  static distinct(inputs: Iterable<ObservedInput>): ObservedInput[] {
+    const seen = new Map<string, ObservedInput>();
+    for (const input of inputs) {
+      const key = signature(input);
+      if (!seen.has(key)) seen.set(key, input);
+    }
+    return [...seen.values()];
+  }
   static assertInputs(
     inputs: readonly ObservedInput[],
     ignoredPaths: readonly string[] = [],
@@ -412,7 +439,7 @@ export class ReadContext {
   }
   snapshot(): { inputs: ObservedInput[]; inputFingerprint: string } {
     for (const file of this.observed.keys()) this.observe(file);
-    const inputs = [...this.observed.values()].toSorted((a, b) => a.path.localeCompare(b.path));
+    const inputs = [...this.observed.values()].toSorted((a, b) => compareOrdinal(a.path, b.path));
     return { inputs, inputFingerprint: digest(JSON.stringify(inputs)) };
   }
 }

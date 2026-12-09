@@ -4,15 +4,8 @@ import { Predicate } from 'effect';
 import { interpretPaths } from './paths.js';
 import { runSemanticValidators, skippedValidators } from './semantic.js';
 import { contained, fail, pointer, pointerParts } from './json.js';
-import {
-  checked,
-  domainNamed,
-  envelope,
-  readProjects,
-  readRegistry,
-  validators,
-  type Resource,
-} from './registry.js';
+import { checked, domainNamed, envelope, validators, type Resource } from './registry.js';
+import type { Workspace } from './workspace.js';
 import type { Origin, Query, ResolvedConfiguration, VersionContract } from './types.js';
 
 interface State {
@@ -124,15 +117,15 @@ function mergeRules(contract: VersionContract): void {
 }
 
 export async function resolve(
-  root: string,
+  workspace: Workspace,
   query: Query,
   sources: string[] = [],
   evaluated: { project: string; domain: string }[] = [],
   reads: ReadContext = liveReads,
 ): Promise<ResolvedConfiguration> {
-  const registry = readRegistry(root, reads);
+  const { root, registry } = workspace;
   const domain = domainNamed(registry, query.domain);
-  const project = readProjects(root, reads).find((p) => p.packageName === query.project);
+  const project = workspace.byName.get(query.project);
   if (!project)
     return fail(
       'UNKNOWN_PROJECT',
@@ -165,7 +158,7 @@ export async function resolve(
     );
   try {
     mergeRules(contract);
-    const validate = validators(root, registry, contract, reads);
+    const validate = validators(root, registry, contract, reads, workspace.validators);
     const active = new Set<string>();
     function load(current: Resource): State {
       if (active.has(current.file))
