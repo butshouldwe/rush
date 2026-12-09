@@ -34,6 +34,24 @@ _Avoid_: sync, clone (of state)
 The seed's inverse — deleting a removed worktree's `~/.claude.json` entry.
 _Avoid_: cleanup (ambiguous with git worktree prune)
 
+**Base**:
+The commit a new branch starts from: by default the upstream remote's
+default branch, fetched first. Recorded in git config as
+`branch.<name>.worktreeBase` / `worktreeBaseOid`. Creation-only.
+_Avoid_: start point (that is the `--start-point` flag, a local commit),
+upstream (a tracking relationship, which a new branch deliberately lacks)
+
+**Merge target**:
+The ref a branch must be proven contained in before remove deletes it: the
+`--merged-into` ref, else the recorded base, else the default base.
+_Avoid_: merge base (git's common-ancestor term)
+
+**Proof ladder**:
+Remove's containment proof, cheapest rung first: ancestry, tree equality
+with the target or its first-parent history, then a no-op `merge-tree`.
+Unproven means refuse.
+_Avoid_: merged check (says nothing about squash merges)
+
 **Converge**:
 Re-running create (or remove) against an already-existing (or
 already-absent) target to repair/complete it rather than refuse. The

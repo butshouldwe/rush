@@ -7,7 +7,7 @@ import { UsageError } from './stages.js';
 
 let tmp: string;
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-options-'));
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-options-')));
 });
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -25,6 +25,26 @@ describe('loadPluginOptions', () => {
     expect(loadPluginOptions(tmp)).toEqual({
       layout: 'sibling',
       claude: { seedKeys: [], copySettingsLocal: false },
+      base: { fetch: true, fetchMaxAgeSeconds: 600, fetchTimeoutSeconds: 10 },
+    });
+  });
+
+  it('reads the base policy', () => {
+    writeOptions(
+      JSON.stringify({
+        base: {
+          ref: 'upstream/develop',
+          fetch: false,
+          fetchMaxAgeSeconds: 0,
+          fetchTimeoutSeconds: 30,
+        },
+      }),
+    );
+    expect(loadPluginOptions(tmp).base).toEqual({
+      ref: 'upstream/develop',
+      fetch: false,
+      fetchMaxAgeSeconds: 0,
+      fetchTimeoutSeconds: 30,
     });
   });
 
@@ -68,6 +88,25 @@ describe('loadPluginOptions', () => {
       'a non-boolean copySettingsLocal',
       '{"claude":{"copySettingsLocal":"yes"}}',
       /expected true or false/,
+    ],
+    ['an unknown base key', '{"base":{"remote":"origin"}}', /unknown key "remote"/],
+    ['a non-object base', '{"base":"origin/main"}', /base: expected an object/],
+    ['an empty base ref', '{"base":{"ref":""}}', /base\.ref: expected a non-empty/],
+    ['a non-boolean base fetch', '{"base":{"fetch":"no"}}', /base\.fetch: expected true or false/],
+    [
+      'a negative fetchMaxAgeSeconds',
+      '{"base":{"fetchMaxAgeSeconds":-1}}',
+      /fetchMaxAgeSeconds: expected a whole number/,
+    ],
+    [
+      'a zero fetchTimeoutSeconds',
+      '{"base":{"fetchTimeoutSeconds":0}}',
+      /fetchTimeoutSeconds: expected a whole number from 1/,
+    ],
+    [
+      'a fractional fetchTimeoutSeconds',
+      '{"base":{"fetchTimeoutSeconds":1.5}}',
+      /fetchTimeoutSeconds: expected a whole number/,
     ],
   ])('refuses %s with a usage error', (_label, contents, message) => {
     writeOptions(contents);

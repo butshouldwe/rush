@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SEEDABLE_KEYS } from './claudeState.js';
 import { createWorktree, formatReport, type ProcessRunner } from './worktree.js';
 import { PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
-import { UsageError } from './stages.js';
+import { runProcess, UsageError } from './stages.js';
 
 /** Opt in to every agent-state copy, as a repo's options file can. */
 const ALL_CLAUDE_STATE = { seedKeys: [...SEEDABLE_KEYS], copySettingsLocal: true };
@@ -44,10 +44,21 @@ function commitFile(name: string, contents: string, message: string): string {
   return gitOid('HEAD');
 }
 
+/** git with a throwaway identity, output trimmed. */
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
 let tmp: string;
 let repo: string;
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-create-'));
+  // Physical path: on macOS os.tmpdir() sits behind the /var -> /private/var
+  // symlink, and the code under test canonicalizes every path it derives.
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-create-')));
   repo = path.join(tmp, 'myrepo');
   fs.mkdirSync(repo);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
@@ -202,8 +213,8 @@ describe('createWorktree (real git, no install)', () => {
     expect(result.ok).toBe(true);
     expect(result.worktreePath).toBe(path.join(tmp, '.worktrees', 'myrepo', 'feat/x'));
     expect(fs.existsSync(path.join(result.worktreePath, 'rush.json'))).toBe(true);
-    expect(result.stages.map((s) => s.name)).toEqual(['git-worktree-add']);
-    expect(result.stages[0]!.ms).toBeGreaterThan(0);
+    expect(result.stages.map((s) => s.name)).toEqual(['resolve-base', 'git-worktree-add']);
+    expect(result.stages[1]!.ms).toBeGreaterThan(0);
     const report = formatReport(result);
     expect(report).toContain('✓ worktree feat/x');
     expect(report).toMatch(/git-worktree-add\s+\d+ms/);
@@ -357,6 +368,205 @@ describe('createWorktree (real git, no install)', () => {
   });
 });
 
+// Failure class: the source checkout lags its remote by days, and a new
+// worktree silently starts from that stale HEAD.
+describe('createWorktree (base: the freshly fetched remote default)', () => {
+  let writer: string;
+  function advanceRemote(name: string): string {
+    fs.writeFileSync(path.join(writer, name), name);
+    gitIn(writer, 'add', name);
+    gitIn(writer, 'commit', '-qm', name);
+    gitIn(writer, 'push', '-q', 'origin', 'main');
+    return gitIn(writer, 'rev-parse', 'HEAD');
+  }
+  function configGet(key: string): string | undefined {
+    try {
+      return gitIn(repo, 'config', '--local', '--get', key);
+    } catch {
+      return undefined;
+    }
+  }
+  /** Always fetch: the freshness window is exercised in base.test.ts. */
+  function writeBaseOptions(base: Record<string, unknown>): void {
+    const file = path.join(repo, PLUGIN_OPTIONS_FILE);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ base: { fetchMaxAgeSeconds: 0, ...base } }));
+  }
+
+  beforeEach(() => {
+    const remote = path.join(tmp, 'remote.git');
+    gitIn(tmp, 'clone', '-q', '--bare', repo, remote);
+    gitIn(repo, 'remote', 'add', 'origin', remote);
+    gitIn(repo, 'fetch', '-q', 'origin');
+    gitIn(repo, 'remote', 'set-head', 'origin', 'main');
+    writer = path.join(tmp, 'writer');
+    gitIn(tmp, 'clone', '-q', remote, writer);
+    writeBaseOptions({});
+  });
+
+  it('bases a new branch on the fetched origin/main, not the stale source HEAD', () => {
+    const sourceHead = gitOid('HEAD');
+    const ahead = advanceRemote('upstream.txt');
+
+    const result = createWorktree(repo, {
+      branch: 'feat/fresh',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(gitOid('refs/heads/feat/fresh')).toBe(ahead);
+    expect(gitOid('HEAD')).toBe(sourceHead); // the source checkout is untouched
+    expect(result.stages.map((s) => s.name)).toEqual(['resolve-base', 'git-worktree-add']);
+    expect(result.stages[0]!.detail).toContain('origin/main');
+    expect(result.base).toMatchObject({ ref: 'origin/main', oid: ahead, fetch: 'fetched' });
+    // No upstream is configured for the new branch: it must not track main.
+    expect(configGet('branch.feat/fresh.remote')).toBeUndefined();
+  });
+
+  it('records the base in git config for remove, rebase and list tools', () => {
+    const ahead = advanceRemote('upstream.txt');
+
+    createWorktree(repo, { branch: 'feat/recorded', install: false, warmClaude: false });
+
+    expect(configGet('branch.feat/recorded.worktreeBase')).toBe('origin/main');
+    expect(configGet('branch.feat/recorded.worktreeBaseOid')).toBe(ahead);
+  });
+
+  it('--base HEAD reproduces the 0.3 behaviour: source HEAD, no fetch', () => {
+    const sourceHead = commitFile('local.txt', 'local', 'local work');
+    advanceRemote('upstream.txt');
+    const calls: string[][] = [];
+    const exec: ProcessRunner = (bin, args, cwd, options) => {
+      calls.push(args);
+      return runProcess(bin, args, cwd, options);
+    };
+
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/head', base: 'HEAD', install: false, warmClaude: false },
+      exec,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(gitOid('refs/heads/feat/head')).toBe(sourceHead);
+    expect(calls.filter((args) => args[0] === 'fetch')).toEqual([]);
+    expect(configGet('branch.feat/head.worktreeBase')).toBe('HEAD');
+  });
+
+  // Failure class: remove proves against the recorded base, so recording a
+  // fixed commit would make every later merge look unproven.
+  it('records only the commit for a fixed start point, so remove keeps its default target', () => {
+    const fixed = gitOid('HEAD');
+
+    createWorktree(repo, {
+      branch: 'feat/fixed',
+      startPoint: fixed,
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(configGet('branch.feat/fixed.worktreeBase')).toBeUndefined();
+    expect(configGet('branch.feat/fixed.worktreeBaseOid')).toBe(fixed);
+  });
+
+  it('records a branch start point as the base', () => {
+    createWorktree(repo, {
+      branch: 'feat/from-tracking',
+      startPoint: 'origin/main',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(configGet('branch.feat/from-tracking.worktreeBase')).toBe('origin/main');
+  });
+
+  it('the options file can restore the 0.3 behaviour for every create', () => {
+    const sourceHead = commitFile('local.txt', 'local', 'local work');
+    writeBaseOptions({ ref: 'HEAD' });
+
+    createWorktree(repo, { branch: 'feat/opt-head', install: false, warmClaude: false });
+
+    expect(gitOid('refs/heads/feat/opt-head')).toBe(sourceHead);
+  });
+
+  it('a failed fetch warns and uses the last-known origin/main, never the local HEAD', () => {
+    const lastKnown = gitOid('refs/remotes/origin/main');
+    commitFile('local.txt', 'local', 'local work'); // HEAD moves past origin/main
+    gitIn(repo, 'remote', 'set-url', 'origin', path.join(tmp, 'missing.git'));
+
+    const result = createWorktree(repo, {
+      branch: 'feat/unreachable',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(gitOid('refs/heads/feat/unreachable')).toBe(lastKnown);
+    expect(result.stages[0]!.detail).toMatch(/warning: fetch failed/);
+  });
+
+  it('--offline uses the last-known remote ref without fetching', () => {
+    const lastKnown = gitOid('refs/remotes/origin/main');
+    advanceRemote('unseen.txt');
+
+    const result = createWorktree(repo, {
+      branch: 'feat/offline',
+      offline: true,
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(gitOid('refs/heads/feat/offline')).toBe(lastKnown);
+    expect(result.base?.fetch).toBe('offline');
+  });
+
+  it('never fetches when converging an existing worktree, and says --base was not reapplied', () => {
+    createWorktree(repo, { branch: 'feat/again', install: false, warmClaude: false });
+    advanceRemote('later.txt');
+    const calls: string[][] = [];
+    const exec: ProcessRunner = (bin, args, cwd, options) => {
+      calls.push(args);
+      return runProcess(bin, args, cwd, options);
+    };
+
+    const second = createWorktree(
+      repo,
+      { branch: 'feat/again', base: 'origin/main', install: false, warmClaude: false },
+      exec,
+    );
+
+    expect(second.converged).toBe(true);
+    expect(calls.filter((args) => args[0] === 'fetch')).toEqual([]);
+    expect(second.stages[0]!.detail).toContain('--base is creation-only');
+  });
+
+  it('rejects --base together with --start-point before touching anything', () => {
+    expect(() =>
+      createWorktree(repo, {
+        branch: 'feat/both',
+        base: 'origin/main',
+        startPoint: 'HEAD',
+        install: false,
+        warmClaude: false,
+      }),
+    ).toThrow(UsageError);
+    expect(fs.existsSync(path.join(tmp, '.worktrees', 'myrepo', 'feat/both'))).toBe(false);
+  });
+
+  it('an unresolvable --base is a usage error before any branch or directory exists', () => {
+    expect(() =>
+      createWorktree(repo, {
+        branch: 'feat/bad-base',
+        base: 'no-such-ref',
+        install: false,
+        warmClaude: false,
+      }),
+    ).toThrow(UsageError);
+    expect(fs.existsSync(path.join(tmp, '.worktrees', 'myrepo', 'feat/bad-base'))).toBe(false);
+  });
+});
+
 describe('createWorktree (injected runner for the install stage)', () => {
   it('links store+cache then runs install-run-rush.js when present', () => {
     const calls: Array<{ bin: string; args: string[]; cwd: string }> = [];
@@ -377,6 +587,7 @@ describe('createWorktree (injected runner for the install stage)', () => {
     const result = createWorktree(repo, { branch: 'feat/install', warmClaude: false }, exec);
     expect(result.ok).toBe(true);
     expect(result.stages.map((s) => s.name)).toEqual([
+      'resolve-base',
       'git-worktree-add',
       'share-store-and-cache',
       'rush-install',
@@ -389,7 +600,9 @@ describe('createWorktree (injected runner for the install stage)', () => {
       expect(fs.realpathSync(link)).toBe(fs.realpathSync(path.join(repo, 'common', 'temp', rel)));
     }
 
-    const install = calls.find((c) => c.bin === 'node');
+    // The running node binary, never a bare `node` looked up on PATH: a
+    // version-manager shim can vanish or resolve to another Node mid-session.
+    const install = calls.find((c) => c.bin === process.execPath);
     expect(install?.args[0]).toContain('install-run-rush.js');
     expect(install?.args).toContain('install');
     expect(install?.cwd).toBe(result.worktreePath);
@@ -432,7 +645,7 @@ describe('createWorktree (injected runner for the install stage)', () => {
     expect(rushCall?.args).toEqual(['install', '--bypass-policy']);
     expect(rushCall?.cwd).toBe(result.worktreePath);
     // and install-run-rush.js (the node fallback) was never invoked
-    expect(calls.some((c) => c.bin === 'node')).toBe(false);
+    expect(calls.some((c) => c.bin === process.execPath || c.bin === 'node')).toBe(false);
   });
 });
 
@@ -625,6 +838,7 @@ describe('createWorktree (hardening semantics, injected runner)', () => {
     );
     expect(result.ok).toBe(false); // install did fail
     expect(result.stages.map((s) => s.name)).toEqual([
+      'resolve-base',
       'git-worktree-add',
       'claude-bootstrap',
       'rush-install',

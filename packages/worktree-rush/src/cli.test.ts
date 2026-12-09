@@ -58,6 +58,8 @@ describe('cli contract (in-process, no build required)', () => {
       '--branch',
       '--from',
       '--start-point',
+      '--base',
+      '--offline',
       '--merged-into',
       '--no-install',
       '--no-share-store',
@@ -138,8 +140,39 @@ describe('cli contract (in-process, no build required)', () => {
       (parameter) => parameter.longName === '--merged-into',
     )?.description;
 
-    expect(stdout).toContain('prove ancestry or exact tree equivalence before removal');
-    expect(rushDescription).toContain('prove ancestry or exact tree equivalence before removal');
+    const contract = 'ancestry, tree equality, or a no-op merge';
+    expect(stdout).toContain(contract);
+    expect(rushDescription).toContain(contract);
+  });
+
+  it('--base takes one non-empty value, is create-only, and excludes --start-point', () => {
+    expect(runCliInProcess(['create', 'x', '--base']).status).toBe(2);
+    expect(runCliInProcess(['create', 'x', '--base=']).status).toBe(2);
+    const duplicate = runCliInProcess(['create', 'x', '--base', 'HEAD', '--base', 'main']);
+    expect(duplicate.status).toBe(2);
+    expect(duplicate.stderr).toContain('only once');
+    const removeOnly = runCliInProcess(['remove', 'x', '--base', 'HEAD']);
+    expect(removeOnly.status).toBe(2);
+    expect(removeOnly.stderr).toContain('valid only for create');
+    const both = runCliInProcess(['create', 'x', '--base', 'HEAD', '--start-point', 'HEAD']);
+    expect(both.status).toBe(2);
+    expect(both.stderr).toContain('mutually exclusive');
+  });
+
+  it('standalone and Rush help describe the same base and offline contract', () => {
+    const { stdout } = runCliInProcess(['--help']);
+    const commandLine = JSON.parse(
+      fs.readFileSync(path.join(pkgDir, 'command-line.json'), 'utf8'),
+    ) as {
+      parameters: Array<{ longName: string; description: string; associatedCommands: string[] }>;
+    };
+    const base = commandLine.parameters.find((p) => p.longName === '--base');
+    const offline = commandLine.parameters.find((p) => p.longName === '--offline');
+
+    expect(stdout).toContain("the upstream remote's default branch, fetched first");
+    expect(base?.description).toContain("the upstream remote's default branch, fetched first");
+    expect(base?.associatedCommands).toEqual(['worktree-create']);
+    expect(offline?.associatedCommands).toEqual(['worktree-create', 'worktree-remove']);
   });
 
   it('standalone and Rush help describe the same creation-only start-point contract', () => {
@@ -158,7 +191,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('an invalid start point exits 2 without creating a branch or directory', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-'));
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -190,7 +223,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('creates a worktree end-to-end (positional form, no install, json report)', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-'));
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -219,7 +252,7 @@ describe('cli contract (in-process, no build required)', () => {
   // NOT a worktree — which must map to exit 1 (a stage failure), not exit 2
   // (usage).
   it('a stage failure exits 1, not 2', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-'));
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -240,7 +273,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('a duplicate create converges and exits 0', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-'));
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -261,7 +294,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('remove is the symmetric inverse (worktree gone, branch gone, exit 0; re-run still 0)', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-'));
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -292,7 +325,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('invalid removal targets exit 2 without mutating worktree or branch', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-'));
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -351,7 +384,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('JSON removal reports the proof and resolved target OID', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-'));
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);

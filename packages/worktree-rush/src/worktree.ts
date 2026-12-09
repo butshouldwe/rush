@@ -6,7 +6,24 @@ import {
   type CopyResult,
   type SeedResult,
 } from './claudeState.js';
-import { resolveCommitOid, validateBranchName, worktreePathFor } from './gitWorktree.js';
+import {
+  basePolicyFrom,
+  parseBaseSpec,
+  recordBase,
+  resolveBase,
+  type BaseResolution,
+  type BaseSpec,
+  type ResolvedBase,
+} from './base.js';
+import {
+  GIT_RETRY_ATTEMPTS,
+  GIT_RETRY_DELAY_MS,
+  isLockContention,
+  resolveCommitOid,
+  sleepMs,
+  validateBranchName,
+  worktreePathFor,
+} from './gitWorktree.js';
 import {
   loadPluginOptions,
   PLUGIN_OPTIONS_FILE,
@@ -31,9 +48,18 @@ export interface CreateOptions {
   branch: string;
   /** Source checkout to inherit from. Default: the repo the command runs in. */
   from?: string;
-  /** Local commit-ish used only when creating a missing branch. Existing
-   * branches/worktrees are never moved, reset, or rebased. */
+  /** Local commit-ish used only when creating a missing branch, as given and
+   * never fetched. Existing branches/worktrees are never moved, reset, or
+   * rebased. Mutually exclusive with `base`. */
   startPoint?: string;
+  /** Ref a missing branch starts from. `HEAD` is the source checkout's HEAD;
+   * a remote-tracking ref (`origin/main`) or bare remote name (`origin`) is
+   * fetched first; any other ref is resolved locally. Default: `base.ref` in
+   * the options file, else the upstream remote's default branch, fetched
+   * first. Creation-only, like `startPoint`. */
+  base?: string;
+  /** Never fetch: use remote-tracking refs as they are. */
+  offline?: boolean;
   install?: boolean;
   warmClaude?: boolean;
   /** Link the source's pnpm store + build cache into the worktree (B0-verified:
@@ -64,6 +90,13 @@ export interface CreateResult {
   converged: boolean;
   claudeSeed?: SeedResult;
   settingsCopy?: CopyResult;
+  /** What a newly created branch was based on, and which input chose it.
+   * Absent when no branch was created (converge, or an existing branch). */
+  base?: CreatedBase;
+}
+
+export interface CreatedBase extends ResolvedBase {
+  selectedBy: 'start-point' | 'base' | 'options-file' | 'default';
 }
 
 /** Normalize a user-supplied source path: relative spellings, trailing
@@ -208,23 +241,12 @@ function checkIgnored(from: string, worktreePath: string, exec: ProcessRunner): 
   };
 }
 
-/** Parallel creates (Fleet) can transiently collide on git's own repo-level
- * locks (packed-refs.lock, config.lock). That contention is retriable by
- * definition — the holder finishes in milliseconds. */
-const GIT_RETRY_ATTEMPTS = 3;
-const GIT_RETRY_DELAY_MS = 150;
-
-function isLockContention(stderr: string): boolean {
-  return /\.lock['"]?[:.]?\s|File exists|another git process/i.test(stderr);
-}
-
-function sleepMs(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
 /**
  * The whole point of this plugin, in order (RUSH-WORKTREE-PRD §3.1, amended
  * by the 2026-07-23 hardening decisions):
+ *  0. resolve the base, new branches only: the upstream remote's default
+ *     branch, fetched first, unless --base, --start-point or base.ref says
+ *     otherwise (see base.ts).
  *  1. git worktree add at the canonical path — or CONVERGE: an existing
  *     same-branch worktree is repaired/completed, never refused, so a re-run
  *     after any mid-flight failure is the whole recovery story.
@@ -241,6 +263,9 @@ export function createWorktree(
   exec: ProcessRunner = runProcess,
 ): CreateResult {
   validateBranchName(options.branch);
+  if (options.startPoint !== undefined && options.base !== undefined) {
+    throw new UsageError('--base and --start-point are mutually exclusive');
+  }
   // Resolve the effective source through canonicalSource + mainRootOf so a
   // relative/trailing-slash/symlinked `--from` — or a `--from <a linked
   // worktree>` — cannot derive a wrong path or seed from a key that has no
@@ -282,31 +307,78 @@ export function createWorktree(
     !pathExists &&
     exec('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${options.branch}`], from)
       .status === 0;
-  let creationOid = resolvedStartPoint;
-  if (!pathExists && !branchExists && creationOid === undefined) {
-    const head = resolveCommitOid(from, 'HEAD', exec);
-    if (!head.ok) {
-      stage('git-worktree-add', () => ({
-        detail: `${from} has no commits (unborn HEAD) — commit once before creating worktrees`,
-        ok: false,
-      }));
+  const creating = !pathExists && !branchExists;
+
+  // Checked before the base is resolved, so this refusal never costs a fetch.
+  if (!pathExists && layout === 'in-repo') {
+    const ignored = checkIgnored(from, worktreePath, exec);
+    if (!ignored.ok) {
+      stage('git-worktree-add', () => ignored);
       return result;
     }
-    creationOid = head.oid;
   }
+
+  // Only a branch that does not exist yet needs a base, so only then is
+  // anything fetched: converging never touches the network.
+  if (creating) {
+    if (resolvedStartPoint !== undefined) {
+      const startPoint = options.startPoint!;
+      result.base = {
+        ref: startPoint,
+        oid: resolvedStartPoint,
+        fetch: 'none',
+        detail: `--start-point ${startPoint} @ ${resolvedStartPoint} (local ref, not fetched)`,
+        selectedBy: 'start-point',
+      };
+      const detail = result.base.detail;
+      stage('resolve-base', () => ({ detail, ok: true }));
+    } else {
+      const raw = options.base ?? pluginOptions.base.ref;
+      const spec: BaseSpec = raw === undefined ? { kind: 'auto' } : parseBaseSpec(raw);
+      const selectedBy: CreatedBase['selectedBy'] =
+        options.base !== undefined
+          ? 'base'
+          : pluginOptions.base.ref !== undefined
+            ? 'options-file'
+            : 'default';
+      let resolution: BaseResolution | undefined;
+      const resolved = stage('resolve-base', () => {
+        resolution = resolveBase(
+          from,
+          spec,
+          basePolicyFrom(pluginOptions.base, options.offline),
+          exec,
+        );
+        return resolution.ok
+          ? { detail: resolution.base.detail, ok: true }
+          : { detail: resolution.detail, ok: false };
+      });
+      if (!resolved || resolution === undefined || !resolution.ok) {
+        // A named ref that does not exist is the caller's mistake (exit 2),
+        // reported before any branch or directory exists.
+        if (resolution !== undefined && !resolution.ok && resolution.usage) {
+          throw new UsageError(resolution.detail);
+        }
+        return result;
+      }
+      result.base = { ...resolution.base, selectedBy };
+    }
+  }
+  const creationOid = result.base?.oid;
+  const creationOnly = [
+    options.startPoint !== undefined ? '--start-point' : undefined,
+    options.base !== undefined ? '--base' : undefined,
+  ].filter((flag) => flag !== undefined);
+  const notReapplied = creationOnly.map(
+    (flag) => ` · ${flag} is creation-only and was not reapplied`,
+  );
 
   const created = stage('git-worktree-add', () => {
     if (pathExists) {
       const outcome = classifyExisting(from, worktreePath, options.branch, exec);
       result.converged = outcome.ok;
-      if (outcome.ok && options.startPoint !== undefined) {
-        outcome.detail += ' · --start-point is creation-only and was not reapplied';
-      }
+      if (outcome.ok) outcome.detail += notReapplied.join('');
       return outcome;
-    }
-    if (layout === 'in-repo') {
-      const ignored = checkIgnored(from, worktreePath, exec);
-      if (!ignored.ok) return ignored;
     }
     // A worktree dir deleted by hand (rm -rf, no `git worktree remove`)
     // stays registered and blocks re-adding — prune is cheap and always safe.
@@ -326,13 +398,17 @@ export function createWorktree(
     }
     if (r.error) return { detail: String(r.error.message), ok: false };
     if (r.status !== 0) return { detail: (r.stderr || r.stdout).trim().slice(0, 400), ok: false };
-    const detail =
-      branchExists && options.startPoint !== undefined
-        ? `${worktreePath} · --start-point is creation-only and was not reapplied`
-        : !branchExists && options.startPoint !== undefined
-          ? `${worktreePath} · --start-point "${options.startPoint}" resolved to ${creationOid}`
-          : worktreePath;
-    return { detail, ok: true };
+    if (branchExists) return { detail: `${worktreePath}${notReapplied.join('')}`, ok: true };
+    // The new branch is NOT set to track its base (the OID, not the ref, was
+    // passed), so `git push` never targets the default branch. The base goes
+    // in git config instead, where remove and other tools can read it.
+    const recorded = recordBase(from, options.branch, result.base!, exec);
+    return {
+      detail: recorded.ok
+        ? `${worktreePath} · based on ${result.base!.ref} @ ${creationOid}`
+        : `${worktreePath} · warning: base not recorded in git config (${recorded.detail})`,
+      ok: true,
+    };
   });
   if (!created) return result;
 
@@ -385,8 +461,11 @@ export function createWorktree(
       const installRunRush = path.join(worktreePath, 'common', 'scripts', 'install-run-rush.js');
       const filters = (options.to ?? []).flatMap((project) => ['--to', project]);
       const args = ['install', '--bypass-policy', ...filters];
+      // process.execPath, not `node`: the running binary is the one Node the
+      // caller chose, while a PATH lookup can hit a version-manager shim
+      // that has vanished or points elsewhere mid-session.
       const r = fs.existsSync(installRunRush)
-        ? exec('node', [installRunRush, ...args], worktreePath)
+        ? exec(process.execPath, [installRunRush, ...args], worktreePath)
         : exec('rush', args, worktreePath);
       if (r.error) return { detail: String(r.error.message), ok: false };
       if (r.status !== 0) {

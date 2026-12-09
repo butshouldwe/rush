@@ -32,9 +32,28 @@ export interface ClaudeBootstrapOptions {
   copySettingsLocal: boolean;
 }
 
+/** Which ref new branches start from and removal proves against, and how it
+ * is fetched. */
+export interface BaseOptions {
+  /** `HEAD` (the source checkout's HEAD, never fetched), a remote-tracking
+   * ref such as `origin/main` (fetched first), a bare remote name (its
+   * default branch), or any local ref. Absent: the upstream remote's default
+   * branch. */
+  ref?: string;
+  /** Fetch remote-tracking refs before using them. `--offline` turns this
+   * off for one run. */
+  fetch: boolean;
+  /** Skip the fetch when that branch tip was fetched this recently. 0 always
+   * fetches. */
+  fetchMaxAgeSeconds: number;
+  /** Give up on a fetch after this long and use the last-known ref. */
+  fetchTimeoutSeconds: number;
+}
+
 export interface PluginOptions {
   layout: Layout;
   claude: ClaudeBootstrapOptions;
+  base: BaseOptions;
   /** The options file that was read, or undefined when none exists. */
   source?: string;
 }
@@ -45,7 +64,61 @@ export const NO_CLAUDE_STATE: ClaudeBootstrapOptions = Object.freeze({
 }) as ClaudeBootstrapOptions;
 
 export function defaultPluginOptions(): PluginOptions {
-  return { layout: 'sibling', claude: { seedKeys: [], copySettingsLocal: false } };
+  return {
+    layout: 'sibling',
+    claude: { seedKeys: [], copySettingsLocal: false },
+    base: { fetch: true, fetchMaxAgeSeconds: 600, fetchTimeoutSeconds: 10 },
+  };
+}
+
+/** The longest fetch timeout accepted: a create that waits longer than this
+ * on the network is better off failing over to the last-known ref. */
+const MAX_FETCH_TIMEOUT_SECONDS = 600;
+
+function parseWholeSeconds(value: unknown, where: string, min: number, max?: number): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < min ||
+    (max !== undefined && value > max)
+  ) {
+    const range = max === undefined ? `${min} or more` : `from ${min} to ${max}`;
+    throw new UsageError(`${where}: expected a whole number ${range} (seconds)`);
+  }
+  return value;
+}
+
+function parseBaseOptions(raw: unknown, where: string): BaseOptions {
+  const base = defaultPluginOptions().base;
+  if (!isRecord(raw)) throw new UsageError(`${where}: expected an object`);
+  rejectUnknownKeys(raw, ['ref', 'fetch', 'fetchMaxAgeSeconds', 'fetchTimeoutSeconds'], where);
+  if (raw.ref !== undefined) {
+    if (typeof raw.ref !== 'string' || raw.ref.length === 0 || raw.ref.startsWith('-')) {
+      throw new UsageError(`${where}.ref: expected a non-empty ref name`);
+    }
+    base.ref = raw.ref;
+  }
+  if (raw.fetch !== undefined) {
+    if (typeof raw.fetch !== 'boolean')
+      throw new UsageError(`${where}.fetch: expected true or false`);
+    base.fetch = raw.fetch;
+  }
+  if (raw.fetchMaxAgeSeconds !== undefined) {
+    base.fetchMaxAgeSeconds = parseWholeSeconds(
+      raw.fetchMaxAgeSeconds,
+      `${where}.fetchMaxAgeSeconds`,
+      0,
+    );
+  }
+  if (raw.fetchTimeoutSeconds !== undefined) {
+    base.fetchTimeoutSeconds = parseWholeSeconds(
+      raw.fetchTimeoutSeconds,
+      `${where}.fetchTimeoutSeconds`,
+      1,
+      MAX_FETCH_TIMEOUT_SECONDS,
+    );
+  }
+  return base;
 }
 
 export function parseLayout(raw: string, where: string): Layout {
@@ -74,7 +147,8 @@ function rejectUnknownKeys(
 export function parsePluginOptions(raw: unknown, where: string): PluginOptions {
   const options = defaultPluginOptions();
   if (!isRecord(raw)) throw new UsageError(`${where}: expected a JSON object`);
-  rejectUnknownKeys(raw, ['$schema', 'layout', 'claude'], where);
+  rejectUnknownKeys(raw, ['$schema', 'layout', 'claude', 'base'], where);
+  if (raw.base !== undefined) options.base = parseBaseOptions(raw.base, `${where} → base`);
   if (raw.layout !== undefined) {
     if (typeof raw.layout !== 'string') throw new UsageError(`${where}: layout must be a string`);
     options.layout = parseLayout(raw.layout, where);

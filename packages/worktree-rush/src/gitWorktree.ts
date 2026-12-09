@@ -1,6 +1,21 @@
 import path from 'node:path';
 import { UsageError, type ProcessRunner } from './stages.js';
 
+/** Parallel creates can transiently collide on git's own repo-level locks
+ * (packed-refs.lock, config.lock, a remote-tracking ref's lock during
+ * fetch). That contention is retriable by definition: the holder finishes in
+ * milliseconds. */
+export const GIT_RETRY_ATTEMPTS = 3;
+export const GIT_RETRY_DELAY_MS = 150;
+
+export function isLockContention(stderr: string): boolean {
+  return /\.lock['"]?[:.]?\s|File exists|another git process|cannot lock ref/i.test(stderr);
+}
+
+export function sleepMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 export type CommitResolution =
   | { ok: true; oid: string }
   | { ok: false; detail: string; error?: Error };

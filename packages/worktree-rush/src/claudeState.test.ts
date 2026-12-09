@@ -1,12 +1,13 @@
 import fs from 'node:fs';
-import { cleanupFailedSettingsCopy } from '../src/claudeState.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  cleanupFailedSettingsCopy,
   copySettingsLocal,
   pruneClaudeProjectEntry,
   seedClaudeProjectEntry,
+  settingsStagingName,
   type SeedResult,
   SEEDABLE_KEYS,
 } from './claudeState.js';
@@ -14,7 +15,7 @@ import {
 let tmp: string;
 let claudeJson: string;
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-claude-'));
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-claude-')));
   claudeJson = path.join(tmp, 'claude.json');
 });
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -428,149 +429,154 @@ describe('copySettingsLocal', () => {
   });
 });
 
-const swappedFlag = { value: false };
+/** A staging file exactly as copySettingsLocal creates one. */
+function makeStaged(dir: string): { staged: string; identity: { dev: number; ino: number } } {
+  const staged = path.join(dir, settingsStagingName());
+  const fd = fs.openSync(staged, 'wx');
+  const st = fs.fstatSync(fd);
+  fs.closeSync(fd);
+  return { staged, identity: { dev: st.dev, ino: st.ino } };
+}
 
-describe('cleanupFailedSettingsCopy (Lyra P2: swapped-directory cleanup race)', () => {
-  it('removes the created file when the path is intact', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-cleanup-'));
-    const dir = path.join(root, '.claude');
-    await fs.promises.mkdir(dir);
+async function realTmp(prefix: string): Promise<string> {
+  return fs.realpathSync(await fs.promises.mkdtemp(path.join(os.tmpdir(), prefix)));
+}
+
+async function makeClaudeDir(): Promise<string> {
+  const dir = path.join(await realTmp('settings-cleanup-'), '.claude');
+  await fs.promises.mkdir(dir);
+  return dir;
+}
+
+// Failure class: a copy that dies mid-write leaves a truncated
+// settings.local.json behind, and every later converge reports "already has"
+// and never repairs it. The published name must only ever hold a complete
+// copy, and cleanup must work on every platform without faking one.
+describe('cleanupFailedSettingsCopy (swapped-directory cleanup race)', () => {
+  it('removes our staging file when the path is intact', async () => {
+    const dir = await makeClaudeDir();
+    const { staged, identity } = makeStaged(dir);
+    cleanupFailedSettingsCopy(dir, staged, identity);
+    expect(fs.existsSync(staged)).toBe(false);
+  });
+
+  it('never removes the published settings.local.json, even with a matching identity', async () => {
+    const dir = await makeClaudeDir();
     const target = path.join(dir, 'settings.local.json');
     const fd = fs.openSync(target, 'wx');
     const st = fs.fstatSync(fd);
     fs.closeSync(fd);
     cleanupFailedSettingsCopy(dir, target, { dev: st.dev, ino: st.ino });
-    expect(fs.existsSync(target)).toBe(false);
+    expect(fs.existsSync(target)).toBe(true);
   });
 
   it('never removes through a swapped .claude symlink (external file survives)', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-cleanup-'));
-    const external = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-external-'));
-    const externalFile = path.join(external, 'settings.local.json');
+    const root = await realTmp('settings-cleanup-');
+    const external = await realTmp('settings-external-');
+    const name = settingsStagingName();
+    const externalFile = path.join(external, name);
     await fs.promises.writeFile(externalFile, 'external\n');
     const linkDir = path.join(root, '.claude');
     await fs.promises.symlink(external, linkDir, 'dir');
-    cleanupFailedSettingsCopy(linkDir, path.join(linkDir, 'settings.local.json'), {
-      dev: 1,
-      ino: 1,
-    });
+    cleanupFailedSettingsCopy(linkDir, path.join(linkDir, name), { dev: 1, ino: 1 });
     expect(await fs.promises.readFile(externalFile, 'utf8')).toBe('external\n');
   });
 
   it('skips removal when the entry is no longer our inode', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-cleanup-'));
-    const dir = path.join(root, '.claude');
-    await fs.promises.mkdir(dir);
-    const target = path.join(dir, 'settings.local.json');
-    await fs.promises.writeFile(target, 'someone else\n');
-    cleanupFailedSettingsCopy(dir, target, { dev: 0, ino: 0 });
-    expect(fs.existsSync(target)).toBe(true);
+    const dir = await makeClaudeDir();
+    const staged = path.join(dir, settingsStagingName());
+    await fs.promises.writeFile(staged, 'someone else\n');
+    cleanupFailedSettingsCopy(dir, staged, { dev: 0, ino: 0 });
+    expect(fs.existsSync(staged)).toBe(true);
   });
 
-  it('cannot be redirected by a real-directory replacement after validation', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-cleanup-'));
-    const dir = path.join(root, '.claude');
-    await fs.promises.mkdir(dir);
-    const target = path.join(dir, 'settings.local.json');
-    const fd = fs.openSync(target, 'wx');
-    const st = fs.fstatSync(fd);
-    fs.closeSync(fd);
-    const replacement = path.join(root, '.claude-replacement');
-    await fs.promises.mkdir(replacement);
-    await fs.promises.writeFile(path.join(replacement, 'settings.local.json'), 'replacement\n');
-    const realOpen = fs.openSync.bind(fs);
-    const spy = vi
-      .spyOn(fs, 'openSync')
-      .mockImplementation((p: fs.PathLike, ...rest: unknown[]) => {
-        if (String(p) === dir && !swappedFlag.value) {
-          swappedFlag.value = true;
-          fs.rmSync(dir, { recursive: true, force: true });
-          fs.renameSync(replacement, dir);
-        }
-        return (realOpen as (a: fs.PathLike, ...b: unknown[]) => number)(p, ...rest);
-      });
-    try {
-      cleanupFailedSettingsCopy(dir, target, { dev: st.dev, ino: st.ino });
-    } finally {
-      spy.mockRestore();
-    }
-    expect(await fs.promises.readFile(target, 'utf8')).toBe('replacement\n');
-  });
-
-  it('fails closed instead of removing through a mutable parent (non-fd platforms)', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-cleanup-'));
-    const dir = path.join(root, '.claude');
-    await fs.promises.mkdir(dir);
-    const target = path.join(dir, 'settings.local.json');
-    const fd = fs.openSync(target, 'wx');
-    const st = fs.fstatSync(fd);
-    fs.closeSync(fd);
-    const real = process.platform;
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    try {
-      cleanupFailedSettingsCopy(dir, target, { dev: st.dev, ino: st.ino });
-    } finally {
-      Object.defineProperty(process, 'platform', { value: real, configurable: true });
-    }
-    // Fail closed: the entry stays put; nothing is removed via a mutable parent.
-    expect(fs.existsSync(target)).toBe(true);
-  });
-
-  it('uses the fd-relative unlink on darwin (/dev/fd)', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-cleanup-'));
-    const dir = path.join(root, '.claude');
-    await fs.promises.mkdir(dir);
-    const target = path.join(dir, 'settings.local.json');
-    const fd = fs.openSync(target, 'wx');
-    const st = fs.fstatSync(fd);
-    fs.closeSync(fd);
-    const real = process.platform;
-    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-    try {
-      cleanupFailedSettingsCopy(dir, target, { dev: st.dev, ino: st.ino });
-    } finally {
-      Object.defineProperty(process, 'platform', { value: real, configurable: true });
-    }
-    expect(fs.existsSync(target)).toBe(false);
-  });
-
-  it('cannot be redirected by a swap after the lstat checks (descriptor-pinned removal)', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-cleanup-'));
-    const dir = path.join(root, '.claude');
-    await fs.promises.mkdir(dir);
-    const target = path.join(dir, 'settings.local.json');
-    const fd = fs.openSync(target, 'wx');
-    const st = fs.fstatSync(fd);
-    fs.closeSync(fd);
-    const external = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-external-'));
+  it('a swap after the checks can only redirect removal to the staging name', async () => {
+    const dir = await makeClaudeDir();
+    const { staged, identity } = makeStaged(dir);
+    const external = await realTmp('settings-external-');
     const externalFile = path.join(external, 'settings.local.json');
     await fs.promises.writeFile(externalFile, 'external\n');
 
-    // Perform the swap INSIDE the check-to-use interval: after the file's
-    // lstat has been taken but before the removal call.
+    // Swap INSIDE the check-to-use interval: after the staging file's lstat,
+    // before the removal call.
     const realLstat = fs.lstatSync.bind(fs);
     let swapped = false;
-    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation((p: fs.PathLike) => {
+    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation(((p: fs.PathLike) => {
       const out = realLstat(p as string);
-      if (!swapped && String(p).endsWith('/settings.local.json')) {
+      if (!swapped && String(p) === staged) {
         swapped = true;
         fs.rmSync(dir, { recursive: true, force: true });
         fs.symlinkSync(external, dir, 'dir');
       }
       return out;
-    });
-    cleanupFailedSettingsCopy(dir, target, { dev: st.dev, ino: st.ino });
-    spy.mockRestore();
+    }) as typeof fs.lstatSync);
+    try {
+      cleanupFailedSettingsCopy(dir, staged, identity);
+    } finally {
+      spy.mockRestore();
+    }
     expect(await fs.promises.readFile(externalFile, 'utf8')).toBe('external\n');
+    expect(fs.readdirSync(external)).toEqual(['settings.local.json']);
+  });
+});
+
+describe('copySettingsLocal (atomic publish)', () => {
+  const SOURCE_SETTINGS = '{"permissions":{"allow":[]}}\n';
+
+  async function makeRepoAndWorktree(): Promise<{ sourceRepo: string; worktree: string }> {
+    const sourceRepo = await realTmp('settings-source-');
+    await fs.promises.mkdir(path.join(sourceRepo, '.claude'));
+    await fs.promises.writeFile(
+      path.join(sourceRepo, '.claude', 'settings.local.json'),
+      SOURCE_SETTINGS,
+    );
+    return { sourceRepo, worktree: await realTmp('settings-wt-') };
+  }
+
+  it('a mid-copy failure leaves no settings.local.json, so a converge re-run copies it', async () => {
+    const { sourceRepo, worktree } = await makeRepoAndWorktree();
+    const spy = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw new Error('simulated ENOSPC');
+    });
+    try {
+      expect(() => copySettingsLocal(sourceRepo, worktree)).toThrow(/simulated ENOSPC/);
+    } finally {
+      spy.mockRestore();
+    }
+    // nothing half-written under the published name, and no staging litter
+    expect(fs.readdirSync(path.join(worktree, '.claude'))).toEqual([]);
+
+    expect(copySettingsLocal(sourceRepo, worktree).action).toBe('copied');
+    expect(fs.readFileSync(path.join(worktree, '.claude', 'settings.local.json'), 'utf8')).toBe(
+      SOURCE_SETTINGS,
+    );
+    expect(fs.readdirSync(path.join(worktree, '.claude'))).toEqual(['settings.local.json']);
   });
 
-  it('copySettingsLocal: a mid-copy directory swap never deletes the external target', async () => {
-    const sourceRepo = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-source-'));
-    await fs.promises.mkdir(path.join(sourceRepo, '.claude'));
-    await fs.promises.writeFile(path.join(sourceRepo, '.claude', 'settings.local.json'), '{}\n');
-    const worktree = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-wt-'));
+  it('never clobbers a settings.local.json that appears during the copy', async () => {
+    const { sourceRepo, worktree } = await makeRepoAndWorktree();
+    const target = path.join(worktree, '.claude', 'settings.local.json');
+    const realWrite = fs.writeFileSync.bind(fs);
+    const spy = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(((
+      file: fs.PathOrFileDescriptor,
+      data: string | NodeJS.ArrayBufferView,
+    ) => {
+      realWrite(file, data);
+      realWrite(target, '{"written":"concurrently"}'); // another writer wins the name
+    }) as typeof fs.writeFileSync);
+    try {
+      expect(() => copySettingsLocal(sourceRepo, worktree)).toThrow(/appeared during/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(target, 'utf8')).toBe('{"written":"concurrently"}');
+    expect(fs.readdirSync(path.join(worktree, '.claude'))).toEqual(['settings.local.json']);
+  });
+
+  it('a mid-copy directory swap never deletes the external target', async () => {
+    const { sourceRepo, worktree } = await makeRepoAndWorktree();
     const claudeDir = path.join(worktree, '.claude');
-    const external = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'settings-external-'));
+    const external = await realTmp('settings-external-');
     const externalFile = path.join(external, 'settings.local.json');
     await fs.promises.writeFile(externalFile, 'external\n');
     const spy = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
@@ -578,8 +584,11 @@ describe('cleanupFailedSettingsCopy (Lyra P2: swapped-directory cleanup race)', 
       fs.symlinkSync(external, claudeDir, 'dir');
       throw new Error('injected mid-copy failure');
     });
-    expect(() => copySettingsLocal(sourceRepo, worktree)).toThrow(/injected/);
-    spy.mockRestore();
+    try {
+      expect(() => copySettingsLocal(sourceRepo, worktree)).toThrow(/injected/);
+    } finally {
+      spy.mockRestore();
+    }
     expect(await fs.promises.readFile(externalFile, 'utf8')).toBe('external\n');
   });
 });

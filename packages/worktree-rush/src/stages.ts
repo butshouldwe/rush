@@ -4,6 +4,16 @@ import { spawnSync } from 'node:child_process';
  * runtime failure (1). Same sentinel pattern as the sibling plugins. */
 export class UsageError extends Error {}
 
+/** Per-call process settings. Both are optional, so a runner that ignores
+ * them (most test doubles) stays valid. */
+export interface RunOptions {
+  /** Kill the process (SIGTERM, so git can release its lock files) after this
+   * many milliseconds; the result then carries an `ETIMEDOUT` error. */
+  timeoutMs?: number;
+  /** Variables layered over the current environment for this call only. */
+  env?: Record<string, string>;
+}
+
 /** Injectable process runner (defaults to spawnSync); unit tests drive the
  * orchestration without spawning git or rush. Same seam pattern as the
  * sibling plugins. */
@@ -11,6 +21,7 @@ export type ProcessRunner = (
   bin: string,
   args: string[],
   cwd: string,
+  options?: RunOptions,
 ) => { status: number | null; stdout: string; stderr: string; error?: Error };
 
 /** Quote one argument for the Windows shell-mode spawn path. Policy is
@@ -25,20 +36,29 @@ export function windowsQuote(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
 }
 
-export function runProcess(bin: string, args: string[], cwd: string): ReturnType<ProcessRunner> {
+export function runProcess(
+  bin: string,
+  args: string[],
+  cwd: string,
+  options: RunOptions = {},
+): ReturnType<ProcessRunner> {
   // On Windows, `rush` (and other npm bins) are .cmd shims that Node refuses
   // to spawn without a shell (EINVAL, since the .bat/.cmd hardening). git and
   // node are real executables and never need this. Args are pre-quoted
   // because shell-mode join does no escaping of its own.
-  const useShell = process.platform === 'win32' && bin !== 'git' && bin !== 'node';
+  // process.execPath is the running node, so it is exempt too.
+  const useShell =
+    process.platform === 'win32' && bin !== 'git' && bin !== 'node' && bin !== process.execPath;
+  const common = {
+    cwd,
+    encoding: 'utf8' as const,
+    maxBuffer: 64 * 1024 * 1024,
+    ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+    ...(options.env === undefined ? {} : { env: { ...process.env, ...options.env } }),
+  };
   const result = useShell
-    ? spawnSync(windowsQuote(bin), args.map(windowsQuote), {
-        cwd,
-        encoding: 'utf8',
-        maxBuffer: 64 * 1024 * 1024,
-        shell: true,
-      })
-    : spawnSync(bin, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    ? spawnSync(windowsQuote(bin), args.map(windowsQuote), { ...common, shell: true })
+    : spawnSync(bin, args, common);
   return {
     status: result.status,
     stdout: result.stdout ?? '',

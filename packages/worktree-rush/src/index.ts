@@ -3,6 +3,7 @@ export {
   formatReport,
   type CreateOptions,
   type CreateResult,
+  type CreatedBase,
   type Stage,
   type ProcessRunner,
 } from './worktree.js';
@@ -10,9 +11,27 @@ export {
   removeWorktree,
   formatRemoveReport,
   type RemoveOptions,
+  type MergeTarget,
   type RemovalProof,
   type RemoveResult,
 } from './remove.js';
+export {
+  resolveBase,
+  parseBaseSpec,
+  BASE_CONFIG_KEY,
+  BASE_OID_CONFIG_KEY,
+  type BaseSpec,
+  type BasePolicy,
+  type BaseResolution,
+  type FetchOutcome,
+  type ResolvedBase,
+} from './base.js';
+export {
+  proveContained,
+  TREE_HISTORY_DEPTH,
+  type ContainmentProof,
+  type ProofTier,
+} from './proof.js';
 export {
   seedClaudeProjectEntry,
   pruneClaudeProjectEntry,
@@ -32,6 +51,7 @@ export {
   LAYOUTS,
   type Layout,
   type PluginOptions,
+  type BaseOptions,
   type ClaudeBootstrapOptions,
 } from './pluginOptions.js';
 export { findRepoRoot, type RepoRoot } from './rushRepo.js';

@@ -31,7 +31,7 @@ definitions reference):
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@butshouldwe/worktree-rush": "^0.2.0"
+    "@butshouldwe/worktree-rush": "^0.4.0"
   }
 }
 ```
@@ -60,6 +60,7 @@ Optional. One plain-JSON file (no comments) at
 ```json
 {
   "layout": "in-repo",
+  "base": { "ref": "origin/main", "fetchMaxAgeSeconds": 600 },
   "claude": {
     "seedKeys": ["hasTrustDialogAccepted", "enabledMcpjsonServers"],
     "copySettingsLocal": false
@@ -70,6 +71,10 @@ Optional. One plain-JSON file (no comments) at
 | Key | Values | Default |
 | --- | --- | --- |
 | `layout` | `sibling`: `<parent-of-repo>/.worktrees/<repo>/<branch>` · `in-repo`: `<repo>/.worktrees/<branch>` | `sibling` |
+| `base.ref` | the base for new branches and the default removal target: a remote (`origin`, meaning its default branch), a remote-tracking ref (`origin/main`), `HEAD`, or any local ref | unset: the upstream remote's default branch |
+| `base.fetch` | `true` / `false`: fetch a remote-tracking base before using it | `true` |
+| `base.fetchMaxAgeSeconds` | skip the fetch when that exact branch tip was fetched this recently; `0` always fetches | `600` |
+| `base.fetchTimeoutSeconds` | `1`–`600`: give up on a fetch and use the last-known ref, with a warning | `10` |
 | `claude.seedKeys` | any of the five keys in [What gets copied](#what-gets-copied) | `[]`: nothing |
 | `claude.copySettingsLocal` | `true` / `false` | `false` |
 
@@ -94,52 +99,78 @@ refuses before it changes anything.
 ## Use
 
 ```bash
-rush worktree-create --branch feat/my-feature
-rush worktree-create --branch feat/current --start-point origin/main
+rush worktree-create --branch feat/my-feature              # based on the freshly fetched origin/main
+rush worktree-create --branch feat/local --base HEAD       # based on the source checkout's HEAD (0.3 behaviour)
+rush worktree-create --branch feat/plane --offline         # last-known origin/main, no network
+rush worktree-create --branch feat/pinned --start-point <commit>
 rush worktree-create --branch feat/big --to @my/app        # filtered install (repeatable; npm package names only, else exit 2)
 rush worktree-create --branch fix/x --no-install           # git + state bootstrap only
 rush worktree-create --branch feat/y --from /path/to/other-checkout
 worktree-rush create feat/my-feature                       # standalone form (positional)
 
-rush worktree-remove --branch feat/my-feature              # the symmetric inverse
-worktree-rush remove feat/my-feature --merged-into <merge-commit>
+rush worktree-remove --branch feat/my-feature              # proves against the fetched base, squash merges included
+worktree-rush remove feat/my-feature --merged-into release/1.x
 worktree-rush remove feat/my-feature --force               # proof/dirty bypass; identity stays bound
 ```
 
+**The base.** A new branch starts from the upstream remote's default branch,
+fetched first: the current branch's upstream remote, else `origin`, else the
+only remote, and that remote's `HEAD` (set it with `git remote set-head
+origin --auto` if it is missing). A source checkout that lags its remote by
+days therefore no longer seeds every worktree with stale code. The fetch
+names one branch (`git fetch origin refs/heads/main`), never prompts for
+credentials, is skipped when `FETCH_HEAD` shows that exact tip was fetched in
+the last `base.fetchMaxAgeSeconds`, and gives up after
+`base.fetchTimeoutSeconds`. A fetch that fails or times out falls back to the
+last-known `origin/main` with a warning in the report, never silently to the
+local `HEAD`. A repository with no remote uses its `HEAD`, and the report says
+so. `--base <ref>` or `base.ref` picks another base; `--base HEAD` restores the
+0.3 behaviour; `--offline` never fetches.
+
+The new branch is created from the resolved commit ID, so it does **not**
+track the base, and pushing it never aims at the default branch. The base is
+recorded in git config instead, as `branch.<name>.worktreeBase` (the ref, when
+it is `HEAD` or a branch) and `branch.<name>.worktreeBaseOid` (the commit),
+where `worktree-remove` and rebase or listing tools can read it.
+
 `--start-point <ref>` resolves a commit from the existing local Git object
-database and uses it only when creating a new local branch. It never fetches.
-An existing branch or same-branch worktree converges in place and is never
-reset, rebased, or moved; the report says the creation-only start point was
-not reapplied. Invalid, ambiguous, and non-commit refs fail before a branch or
-worktree directory is created. Without the flag, a new branch still starts at
-the source checkout's current `HEAD`.
+database and uses it only when creating a new local branch. It never fetches
+and excludes `--base`. Both are creation-only: an existing branch or
+same-branch worktree converges in place and is never reset, rebased, moved or
+fetched for; the report says the flag was not reapplied. Invalid, ambiguous,
+and non-commit refs fail with exit 2 before a branch or worktree directory is
+created.
 
 The worktree lands at the configured layout's path:
 `<parent-of-repo>/.worktrees/<repo>/<branch>` by default, outside the repo,
 or `<repo>/.worktrees/<branch>` with `layout: "in-repo"`. Stages, each
 timed and reported:
 
-1. **git-worktree-add** — resolves the new branch's commit to a full object ID,
-   then runs `git worktree add <path> -b <branch> <oid>` (an existing
+1. **resolve-base** — new branches only: resolves the base to one commit,
+   fetching first as described above. The detail names the ref, the commit
+   and whether it was fetched, fresh, offline, or a warning fallback.
+2. **git-worktree-add** — runs `git worktree add <path> -b <branch> <oid>`
+   and records the base in git config (an existing
    branch is checked out instead of `-b`-created; stale worktree
    registrations are pruned first; transient git lock contention from
    parallel creates is retried).
-2. **claude-bootstrap** — copies only what the options file opts in to (see
+3. **claude-bootstrap** — copies only what the options file opts in to (see
    [What gets copied](#what-gets-copied)). With no opt-in it copies nothing
    and says so. `--no-warm-claude` skips the stage even when the file opts
    in. Runs *before* dependency work: a failed install never strands a
    worktree without agent state. A machine with no Claude state skips
    gracefully.
-3. **share-store-and-cache** — symlinks the source checkout's pnpm store and
+4. **share-store-and-cache** — symlinks the source checkout's pnpm store and
    Rush build cache into the worktree (`--no-share-store` opts out). Rush's
    build cache is content-keyed, so a fresh worktree on a new branch restores
    the source checkout's builds directly — measured on a 188-project
    monorepo: cold 9.5s → 0.7s all-from-cache. Sharing is an optimization,
    never a gate: if linking fails (see Windows notes) the install just runs
    cold, with a legible warning.
-4. **rush-install** — dependency materialization via the repo's own
-   `install-run-rush.js` (`--no-install` skips; `--to <project>` narrows the
-   install to a project's dependency graph while the checkout stays full).
+5. **rush-install** — dependency materialization via the repo's own
+   `install-run-rush.js`, run with the same Node binary as worktree-rush
+   (`--no-install` skips; `--to <project>` narrows the install to a
+   project's dependency graph while the checkout stays full).
 
 ### What gets copied
 
@@ -183,14 +214,28 @@ still fails hard and legibly.
 `worktree-remove` is converge-flavored too: removing an already-absent
 worktree or branch is success. Before changing anything, it refuses a dirty
 worktree or one checked out on a different branch, binds the worktree's actual
-`HEAD` to the removal, and proves the requested branch against the target (the
-source checkout's current `HEAD` when no target is supplied). A detached
-worktree `HEAD` must also be contained in that target. With `--merged-into
-<ref>`, exact tree equivalence is also accepted for the requested branch,
-safely recognizing an ordinary squash merge. The target is resolved only from
-the local object database—there is no fetch, remote deletion, or merge
-inference. Prefer the exact squash commit OID: a later moving ref intentionally
-refuses once its tree changes. `--force` bypasses merge proof, detached-HEAD
+`HEAD` to the removal, and proves the requested branch is contained in the
+merge target. The target is `--merged-into <ref>`, else the base recorded at
+create, else `base.ref`, else the upstream remote's default branch; a
+remote-tracking target is fetched first, under the same policy as create
+(`--offline` never fetches). A detached worktree `HEAD` must also be
+contained in that target. The proof is a ladder, cheapest rung first:
+
+1. **ancestry**: the branch tip is an ancestor of the target.
+2. **tree-equivalent**: the branch tip's exact tree is the target's, or that
+   of a commit in the target's last 1,000 first-parent commits. This is an
+   up-to-date branch squash-merged, then buried under later work.
+3. **merge-tree-noop**: `git merge-tree --write-tree <target> <branch>`
+   merges cleanly into exactly the target's tree, so merging the branch would
+   change nothing. This catches a squash merge of a branch that was behind
+   when it merged. The merge writes its objects to a scratch object
+   directory that is deleted afterwards, so proofs leave nothing in the
+   repository.
+
+Anything else is unproven, and removal refuses with the reason; nothing
+changes. Every rung shows the target's content already holds the branch's,
+not that it still does after later reverts, so an unproven branch is the
+conservative answer. `--force` bypasses merge proof, detached-HEAD
 containment, and dirty-tree protection with an explicit warning, but not the
 different-branch refusal or the stage-time `HEAD` identity recheck; it is
 mutually exclusive with `--merged-into`. Branch deletion is compare-and-delete
@@ -200,10 +245,11 @@ the ref is restored at the exact OID via compare-and-create
 (never overwriting a branch recreated by another actor) and the removal
 refuses. Successful
 removal deletes the
-worktree and branch, prunes the seeded `~/.claude.json` entry, and runs
-`git worktree prune`; JSON reports `removalProof` (`ancestry`,
-`tree-equivalent`, `forced`, or `not-needed`) and the resolved target OID when
-applicable.
+worktree and branch, prunes the seeded `~/.claude.json` entry and the
+recorded base, and runs `git worktree prune`; JSON reports `removalProof`
+(`ancestry`, `tree-equivalent`, `merge-tree-noop`, `forced`, or
+`not-needed`), `mergeTarget` (ref, commit, fetch outcome and where the target
+came from) and the resolved target OID when applicable.
 
 ### Exit codes and machine consumption
 
@@ -282,7 +328,9 @@ Best-effort, honestly labeled:
 
 ## Requirements
 
-Node ≥ 22 · git ≥ 2.30 (the floor CI exercises; older may work). Works in
+Node ≥ 22 · git ≥ 2.30 (older may work). The merge-tree-noop proof needs a
+git whose `merge-tree` supports `--write-tree`; without it, proofs fall back
+to ancestry and tree equality, and the refusal says so. Works in
 any git repository — Rush-specific stages activate when `rush.json` is at
 the git toplevel. Claude-state copying happens only when the options file
 opts in and `~/.claude.json` exists. Every agent, Cursor included, gets

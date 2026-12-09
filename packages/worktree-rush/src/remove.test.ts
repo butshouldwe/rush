@@ -30,10 +30,19 @@ function branchExists(branch: string): boolean {
   );
 }
 
+/** git with a throwaway identity, output trimmed. */
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
 let tmp: string;
 let repo: string;
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-remove-'));
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-remove-')));
   repo = path.join(tmp, 'myrepo');
   fs.mkdirSync(repo);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
@@ -554,13 +563,14 @@ describe('removeWorktree (real git)', () => {
     expect(refused.ok).toBe(false);
     expect(refused.removalProof).toBeUndefined();
     expect(refused.stages).toHaveLength(1);
-    expect(refused.stages[0]!.detail).toContain('neither an ancestor nor tree-equivalent');
+    expect(refused.stages[0]!.detail).toContain('unproven');
+    expect(refused.stages[0]!.detail).toContain('not an ancestor');
     expect(fs.existsSync(created.worktreePath)).toBe(true);
     expect(branchExists('feat/mismatch')).toBe(true);
     expect(fs.readFileSync(claudeJson, 'utf8')).toBe(stateBefore);
   });
 
-  it('accepts the exact squash commit after an advanced main ref conservatively refuses', () => {
+  it('proves an up-to-date squash merge after main advances, through first-parent history', () => {
     const created = createWorktree(repo, {
       branch: 'feat/exact-squash',
       install: false,
@@ -574,23 +584,19 @@ describe('removeWorktree (real git)', () => {
       { cwd: repo },
     );
     const exactSquashOid = gitOid();
-    commitFile(repo, 'later.txt', 'later mainline work', 'later mainline work');
+    const advanced = commitFile(repo, 'later.txt', 'later mainline work', 'later mainline work');
 
-    const advancedRef = removeWorktree(repo, {
+    // Before the ladder, an advanced main refused here and only the exact
+    // squash OID proved it. The squash's tree is still in main's history.
+    const removed = removeWorktree(repo, {
       branch: 'feat/exact-squash',
       mergedInto: 'main',
     });
-    expect(advancedRef.ok).toBe(false);
-    expect(fs.existsSync(created.worktreePath)).toBe(true);
-    expect(branchExists('feat/exact-squash')).toBe(true);
-
-    const exact = removeWorktree(repo, {
-      branch: 'feat/exact-squash',
-      mergedInto: exactSquashOid,
-    });
-    expect(exact.ok).toBe(true);
-    expect(exact.removalProof).toBe('tree-equivalent');
-    expect(exact.resolvedTargetOid).toBe(exactSquashOid);
+    expect(removed.ok).toBe(true);
+    expect(removed.removalProof).toBe('tree-equivalent');
+    expect(removed.resolvedTargetOid).toBe(advanced);
+    expect(removed.stages[0]!.detail).toContain(exactSquashOid);
+    expect(branchExists('feat/exact-squash')).toBe(false);
   });
 
   it('reports a resolved target with not-needed proof for already-absent state', () => {
@@ -607,6 +613,121 @@ describe('removeWorktree (real git)', () => {
 
   it('rejects invalid branch names before touching anything', () => {
     expect(() => removeWorktree(repo, { branch: '../evil' })).toThrow(/traversal|not a valid/);
+  });
+});
+
+// Failure class: in a squash-merging repo the branch is never an ancestor of
+// the default branch, and the source checkout lags the remote, so a proof
+// against the local HEAD never succeeds without --force.
+describe('removeWorktree (remote-aware target, squash merges)', () => {
+  let writer: string;
+  function configGet(key: string): string | undefined {
+    try {
+      return gitIn(repo, 'config', '--local', '--get', key);
+    } catch {
+      return undefined;
+    }
+  }
+  /** Squash-merge the pushed branch on the remote from a second clone, the
+   * way a hosted "squash and merge" button does, after main has moved on,
+   * then land unrelated work on top. The source checkout sees none of it. */
+  function squashOnRemote(branch: string): void {
+    gitIn(repo, 'push', '-q', 'origin', branch);
+    gitIn(writer, 'pull', '-q', '--ff-only');
+    commitFile(writer, 'mainline.txt', 'mainline moved on', 'mainline moved on');
+    gitIn(writer, 'fetch', '-q', 'origin', branch);
+    gitIn(writer, 'merge', '--squash', '-q', `origin/${branch}`);
+    gitIn(writer, 'commit', '-qm', `squash ${branch}`);
+    commitFile(writer, 'later.txt', 'later', 'unrelated later work');
+    gitIn(writer, 'push', '-q', 'origin', 'main');
+  }
+
+  beforeEach(() => {
+    const remote = path.join(tmp, 'remote.git');
+    gitIn(tmp, 'clone', '-q', '--bare', repo, remote);
+    gitIn(repo, 'remote', 'add', 'origin', remote);
+    gitIn(repo, 'fetch', '-q', 'origin');
+    gitIn(repo, 'remote', 'set-head', 'origin', 'main');
+    writer = path.join(tmp, 'writer');
+    gitIn(tmp, 'clone', '-q', remote, writer);
+    const options = path.join(
+      repo,
+      'common',
+      'config',
+      'rush-plugins',
+      'worktree-rush-plugin.json',
+    );
+    fs.mkdirSync(path.dirname(options), { recursive: true });
+    fs.writeFileSync(options, JSON.stringify({ base: { fetchMaxAgeSeconds: 0 } }));
+  });
+
+  it('proves a branch squash-merged on the remote without --merged-into or --force', () => {
+    const created = createWorktree(repo, { branch: 'feat/sq', install: false, warmClaude: false });
+    commitFile(created.worktreePath, 'feature.txt', 'feature', 'feature work');
+    squashOnRemote('feat/sq');
+
+    const removed = removeWorktree(repo, { branch: 'feat/sq' });
+
+    expect(removed.ok).toBe(true);
+    expect(removed.removalProof).toBe('merge-tree-noop');
+    expect(removed.resolvedTargetOid).toBe(gitIn(writer, 'rev-parse', 'HEAD'));
+    expect(removed.mergeTarget).toMatchObject({ ref: 'origin/main', fetch: 'fetched' });
+    expect(fs.existsSync(created.worktreePath)).toBe(false);
+    expect(branchExists('feat/sq')).toBe(false);
+    // the base record goes with the branch
+    expect(configGet('branch.feat/sq.worktreeBase')).toBeUndefined();
+    expect(configGet('branch.feat/sq.worktreeBaseOid')).toBeUndefined();
+  });
+
+  it('--offline proves against the last-known ref, so an unseen squash stays unproven', () => {
+    const created = createWorktree(repo, { branch: 'feat/off', install: false, warmClaude: false });
+    commitFile(created.worktreePath, 'feature.txt', 'feature', 'feature work');
+    squashOnRemote('feat/off');
+
+    const refused = removeWorktree(repo, { branch: 'feat/off', offline: true });
+
+    expect(refused.ok).toBe(false);
+    expect(refused.stages[0]!.detail).toContain('unproven');
+    expect(refused.stages[0]!.detail).toContain('--force');
+    expect(fs.existsSync(created.worktreePath)).toBe(true);
+    expect(branchExists('feat/off')).toBe(true);
+    expect(configGet('branch.feat/off.worktreeBase')).toBe('origin/main');
+  });
+
+  it('prefers the base recorded at create over the remote default', () => {
+    const created = createWorktree(repo, {
+      branch: 'feat/local-base',
+      base: 'main',
+      install: false,
+      warmClaude: false,
+    });
+    commitFile(created.worktreePath, 'feature.txt', 'feature', 'feature work');
+    // merged into the LOCAL main only; origin/main never sees it
+    gitIn(repo, 'merge', '-q', '--no-ff', '-m', 'merge locally', 'feat/local-base');
+
+    const removed = removeWorktree(repo, { branch: 'feat/local-base' });
+
+    expect(removed.ok).toBe(true);
+    expect(removed.removalProof).toBe('ancestry');
+    expect(removed.mergeTarget).toMatchObject({ ref: 'main', selectedBy: 'recorded-base' });
+  });
+
+  it('keeps refusing a branch with work the target does not contain', () => {
+    const created = createWorktree(repo, {
+      branch: 'feat/live',
+      install: false,
+      warmClaude: false,
+    });
+    commitFile(created.worktreePath, 'feature.txt', 'feature', 'feature work');
+    squashOnRemote('feat/live');
+    commitFile(created.worktreePath, 'more.txt', 'more', 'work after the squash');
+
+    const refused = removeWorktree(repo, { branch: 'feat/live' });
+
+    expect(refused.ok).toBe(false);
+    expect(refused.removalProof).toBeUndefined();
+    expect(fs.existsSync(created.worktreePath)).toBe(true);
+    expect(branchExists('feat/live')).toBe(true);
   });
 });
 
