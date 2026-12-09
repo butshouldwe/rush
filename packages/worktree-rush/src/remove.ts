@@ -7,7 +7,9 @@ import {
   resolveTreeOid,
   validateBranchName,
   worktreePathFor,
+  worktreesRootFor,
 } from './gitWorktree.js';
+import { loadPluginOptions, type Layout } from './pluginOptions.js';
 import { mainRootOf } from './rushRepo.js';
 import {
   formatStageReport,
@@ -161,11 +163,15 @@ export interface RemoveOptions {
   mergedInto?: string;
   /** Override the ~/.claude.json location (tests). */
   claudeJsonPath?: string;
+  /** Worktree layout. Default: the repo's plugin options file, else
+   * `sibling`. Must match the layout the worktree was created with. */
+  layout?: Layout;
 }
 
 export interface RemoveResult {
   worktreePath: string;
   branch: string;
+  layout: Layout;
   stages: Stage[];
   ok: boolean;
   removalProof?: RemovalProof;
@@ -196,11 +202,12 @@ export function removeWorktree(
     throw new UsageError('--merged-into and --force are mutually exclusive');
   }
   const from = mainRootOf(canonicalSource(options.from ?? sourceRoot));
-  const worktreePath = worktreePathFor(from, options.branch);
+  const layout = options.layout ?? loadPluginOptions(from).layout;
+  const worktreePath = worktreePathFor(from, options.branch, layout);
   const stages: Stage[] = [];
   const stage = makeStageRunner(stages);
 
-  const result: RemoveResult = { worktreePath, branch: options.branch, stages, ok: false };
+  const result: RemoveResult = { worktreePath, branch: options.branch, layout, stages, ok: false };
 
   // An explicit target is always resolved before even the read-only worktree
   // and branch probes. Invalid/ambiguous/non-commit input is a usage error and
@@ -465,9 +472,9 @@ export function removeWorktree(
     result.claudePrune = pruneClaudeProjectEntry(worktreePath, options.claudeJsonPath);
     exec('git', ['worktree', 'prune'], from);
     // Nested branch names (feat/x) leave empty parent dirs behind — sweep
-    // them up to (but not including) .worktrees/<repo>. rmdirSync only ever
-    // removes EMPTY directories, so this can't eat a sibling worktree.
-    const stopAt = path.dirname(worktreePathFor(from, 'x'));
+    // them up to (but not including) the layout's worktrees root. rmdirSync
+    // only ever removes EMPTY directories, so this can't eat a sibling worktree.
+    const stopAt = worktreesRootFor(from, layout);
     let dir = path.dirname(worktreePath);
     while (dir.startsWith(stopAt) && dir !== stopAt) {
       try {

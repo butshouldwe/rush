@@ -74,6 +74,12 @@ describe('cli contract (in-process, no build required)', () => {
     expect(stderr).toContain('branch name is required');
   });
 
+  it('an unknown --layout exits 2 and names the choices', () => {
+    const { status, stderr } = runCliInProcess(['create', 'x', '--layout', 'nested']);
+    expect(status).toBe(2);
+    expect(stderr).toContain('layout must be one of sibling, in-repo');
+  });
+
   it('unknown flags exit 2', () => {
     expect(runCliInProcess(['create', 'x', '--nope']).status).toBe(2);
   });

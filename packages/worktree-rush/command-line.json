@@ -5,7 +5,7 @@
       "commandKind": "global",
       "name": "worktree-create",
       "summary": "Create (or converge) a git worktree with dependencies materialized and agent state bootstrapped",
-      "description": "Creates a worktree at the family convention path (../.worktrees/<repo>/<branch>), materializes dependencies (rush install, sharing the source checkout's pnpm store and build cache), and seeds agent state (Claude trust/permissions/MCP approvals, .claude/settings.local.json) so the first session in the worktree starts with zero interactive prompts. Re-running against an existing same-branch worktree converges it (repairs/completes the bootstrap) instead of refusing. Reports per-stage timings. Rush global commands take no positional arguments, so the branch is passed via --branch (standalone `worktree-rush create <branch>` accepts a positional). This plugin must be installed in an autoinstaller named \"rush-plugins\".",
+      "description": "Creates a worktree (default layout: <parent-of-repo>/.worktrees/<repo>/<branch>; --layout in-repo or the plugin options file selects <repo>/.worktrees/<branch>), materializes dependencies (rush install, sharing the source checkout's pnpm store and build cache), and copies agent state only where common/config/rush-plugins/worktree-rush-plugin.json opts in (Claude trust/permissions/MCP approvals by key, .claude/settings.local.json). Re-running against an existing same-branch worktree converges it (repairs/completes the bootstrap) instead of refusing. Reports per-stage timings. Rush global commands take no positional arguments, so the branch is passed via --branch (standalone `worktree-rush create <branch>` accepts a positional). This plugin must be installed in an autoinstaller named \"rush-plugins\".",
       "safeForSimultaneousRushProcesses": true,
       "autoinstallerName": "rush-plugins",
       "shellCommand": "worktree-rush create"
@@ -14,7 +14,7 @@
       "commandKind": "global",
       "name": "worktree-remove",
       "summary": "Remove a worktree created by worktree-create, including its seeded agent state",
-      "description": "The symmetric inverse of worktree-create: performs a read-only dirty-tree and merge-proof preflight, removes the worktree at the family convention path, deletes the authorized branch, prunes the seeded ~/.claude.json project entry, and runs `git worktree prune`. --merged-into accepts ancestry or exact tree equivalence for squash merges; --force bypasses proof and is mutually exclusive with it. Already-absent worktrees/branches are success, not errors. Rush global commands take no positional arguments, so the branch is passed via --branch (standalone `worktree-rush remove <branch>` accepts a positional).",
+      "description": "The symmetric inverse of worktree-create: performs a read-only dirty-tree and merge-proof preflight, removes the worktree at its layout path, deletes the authorized branch, prunes the seeded ~/.claude.json project entry, and runs `git worktree prune`. --merged-into accepts ancestry or exact tree equivalence for squash merges; --force bypasses proof and is mutually exclusive with it. Already-absent worktrees/branches are success, not errors. Rush global commands take no positional arguments, so the branch is passed via --branch (standalone `worktree-rush remove <branch>` accepts a positional).",
       "safeForSimultaneousRushProcesses": true,
       "autoinstallerName": "rush-plugins",
       "shellCommand": "worktree-rush remove"
@@ -59,7 +59,7 @@
     {
       "parameterKind": "flag",
       "longName": "--no-warm-claude",
-      "description": "Skip the agent-state bootstrap (trust/permissions/MCP seeding and settings.local.json copy).",
+      "description": "Skip the agent-state bootstrap even when the plugin options file opts in to it.",
       "associatedCommands": ["worktree-create"]
     },
     {
@@ -80,6 +80,22 @@
       "argumentName": "REF",
       "description": "Resolve this local commit and prove ancestry or exact tree equivalence before removal. No fetch or remote inference is performed; mutually exclusive with --force.",
       "associatedCommands": ["worktree-remove"]
+    },
+    {
+      "parameterKind": "choice",
+      "longName": "--layout",
+      "description": "Worktree layout: sibling (<parent-of-repo>/.worktrees/<repo>/<branch>) or in-repo (<repo>/.worktrees/<branch>). Overrides \"layout\" in common/config/rush-plugins/worktree-rush-plugin.json; remove must use the layout create used.",
+      "alternatives": [
+        {
+          "name": "sibling",
+          "description": "Outside the checkout: <parent-of-repo>/.worktrees/<repo>/<branch>."
+        },
+        {
+          "name": "in-repo",
+          "description": "Inside the checkout: <repo>/.worktrees/<branch>. Needs .worktrees/ gitignored."
+        }
+      ],
+      "associatedCommands": ["worktree-create", "worktree-remove"]
     },
     {
       "parameterKind": "flag",

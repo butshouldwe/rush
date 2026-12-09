@@ -5,17 +5,24 @@ import path from 'node:path';
 
 /**
  * The machine-level, path-keyed state that gates a zero-prompt first session
- * (WORKTREE-INHERITANCE.md class 3). These are the only keys the seed copies:
- * trust, tool permissions, and MCP approvals. Everything else in a project
- * entry (history, caches, counters) is session state that must start fresh.
+ * (WORKTREE-INHERITANCE.md class 3). These are the only keys the seed CAN
+ * copy: trust, tool permissions, and MCP approvals. Nothing is copied unless
+ * the repo opts in key by key (`claude.seedKeys` in the plugin options file).
+ * Everything else in a project entry (history, caches, counters) is session
+ * state that must start fresh and is never copied.
  */
-export const SEEDED_KEYS = [
+export const SEEDABLE_KEYS = [
   'hasTrustDialogAccepted',
   'allowedTools',
   'enabledMcpjsonServers',
   'disabledMcpjsonServers',
   'hasClaudeMdExternalIncludesApproved',
 ] as const;
+export type SeedableKey = (typeof SEEDABLE_KEYS)[number];
+
+/** @deprecated Renamed to `SEEDABLE_KEYS`: the list is what may be copied, not
+ * what is copied. Kept for API compatibility. */
+export const SEEDED_KEYS = SEEDABLE_KEYS;
 
 export interface SeedResult {
   action: 'seeded' | 'skipped';
@@ -249,7 +256,16 @@ export function seedClaudeProjectEntry(
   sourceRepoPath: string,
   worktreePath: string,
   claudeJsonPath: string = defaultClaudeJsonPath(),
+  keys: readonly SeedableKey[] = [],
 ): SeedResult {
+  const allowed = SEEDABLE_KEYS.filter((key) => keys.includes(key));
+  if (allowed.length === 0) {
+    return {
+      action: 'skipped',
+      detail: 'no ~/.claude.json keys opted in (claude.seedKeys) — nothing copied',
+      seededKeys: [],
+    };
+  }
   if (!fs.existsSync(claudeJsonPath)) {
     return {
       action: 'skipped',
@@ -298,7 +314,7 @@ export function seedClaudeProjectEntry(
   // entry, not the concurrently-written target, so there is nothing to gain
   // by re-reading them.
   const patch: Record<string, unknown> = {};
-  for (const key of SEEDED_KEYS) {
+  for (const key of allowed) {
     if (source[key] === undefined) continue;
     patch[key] = structuredClone(source[key]);
   }
@@ -318,7 +334,7 @@ export function seedClaudeProjectEntry(
     const projects = (fresh.parsed.projects ??= {});
     const target = (projects[worktreePath] ??= {});
     const seededKeys: string[] = [];
-    for (const key of SEEDED_KEYS) {
+    for (const key of allowed) {
       if (!(key in patch)) continue;
       target[key] = patch[key];
       seededKeys.push(key);

@@ -6,8 +6,9 @@ import {
   copySettingsLocal,
   defaultClaudeJsonPath,
   seedClaudeProjectEntry,
-  SEEDED_KEYS,
+  type SeedableKey,
 } from './claudeState.js';
+import { loadPluginOptions } from './pluginOptions.js';
 import { isAuthenticatedLinkedWorktree } from './worktreeRegistration.js';
 
 export { isAuthenticatedLinkedWorktree as isLinkedWorktreeOf } from './worktreeRegistration.js';
@@ -54,6 +55,39 @@ export function sourceRootForWorktree(
   return null;
 }
 
+/** The in-repo reading of the same cwd: for `<repo>/.worktrees/<branch...>`
+ * the source checkout is `<repo>`. Same shallowest-`.git` rule as above. */
+export function inRepoSourceRootForWorktree(
+  cwd: string,
+): { sourceRoot: string; worktreeRoot: string } | null {
+  const parts = path.resolve(cwd).split(/[\\/]/);
+  const index = parts.indexOf('.worktrees');
+  if (index <= 0 || index + 1 >= parts.length) return null;
+  let sourceRoot = parts.slice(0, index).join(path.sep) || path.sep;
+  if (/^[A-Za-z]:$/.test(sourceRoot)) sourceRoot += path.sep;
+  for (let depth = index + 2; depth <= parts.length; depth += 1) {
+    const candidate = parts.slice(0, depth).join(path.sep);
+    if (fs.existsSync(path.join(candidate, '.git'))) {
+      return { sourceRoot, worktreeRoot: candidate };
+    }
+  }
+  return null;
+}
+
+/** Locate the worktree under either layout. A cwd is ambiguous on its face
+ * (`/a/.worktrees/b/c` reads as in-repo `/a` or sibling `/a/b`), so a
+ * candidate counts only once git's two-way registration authenticates it. */
+export function locateWorktree(cwd: string): { sourceRoot: string; worktreeRoot: string } | null {
+  for (const candidate of [sourceRootForWorktree(cwd), inRepoSourceRootForWorktree(cwd)]) {
+    if (!candidate) continue;
+    if (!fs.existsSync(path.join(candidate.sourceRoot, '.git'))) continue;
+    if (isAuthenticatedLinkedWorktree(candidate.sourceRoot, candidate.worktreeRoot)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 interface ProjectsFile {
   projects?: Record<string, Record<string, unknown>>;
 }
@@ -62,7 +96,12 @@ interface ProjectsFile {
  * source entry against the target. Keying off a single flag (the old
  * behavior) re-ran the full read-modify-rename of ~/.claude.json on EVERY
  * session start whenever the source lacked that one key. */
-function needsSeed(parsed: ProjectsFile, sourceRoot: string, worktreeRoot: string): boolean {
+function needsSeed(
+  parsed: ProjectsFile,
+  sourceRoot: string,
+  worktreeRoot: string,
+  keys: readonly SeedableKey[],
+): boolean {
   let source = parsed.projects?.[sourceRoot];
   if (!source) {
     try {
@@ -73,7 +112,7 @@ function needsSeed(parsed: ProjectsFile, sourceRoot: string, worktreeRoot: strin
   }
   if (!source) return false; // nothing to seed from
   const target = parsed.projects?.[worktreeRoot];
-  for (const key of SEEDED_KEYS) {
+  for (const key of keys) {
     if (source[key] === undefined) continue;
     if (target === undefined) return true;
     if (JSON.stringify(target[key]) !== JSON.stringify(source[key])) return true;
@@ -82,11 +121,17 @@ function needsSeed(parsed: ProjectsFile, sourceRoot: string, worktreeRoot: strin
 }
 
 export function selfHeal(cwd: string, claudeJsonPath: string = defaultClaudeJsonPath()): string {
-  const located = sourceRootForWorktree(cwd);
+  const located = locateWorktree(cwd);
   if (!located) return '';
   const { sourceRoot, worktreeRoot } = located;
-  if (!fs.existsSync(path.join(sourceRoot, '.git'))) return '';
-  if (!isAuthenticatedLinkedWorktree(sourceRoot, worktreeRoot)) return '';
+  let claude;
+  try {
+    claude = loadPluginOptions(sourceRoot).claude;
+  } catch (err) {
+    return `worktree-rush self-heal skipped: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  // Same opt-in as worktree-create: nothing is copied unless the repo asks.
+  if (claude.seedKeys.length === 0 && !claude.copySettingsLocal) return '';
 
   let parsed: ProjectsFile;
   try {
@@ -96,9 +141,14 @@ export function selfHeal(cwd: string, claudeJsonPath: string = defaultClaudeJson
   }
 
   const parts: string[] = [];
-  if (needsSeed(parsed, sourceRoot, worktreeRoot)) {
+  if (claude.seedKeys.length > 0 && needsSeed(parsed, sourceRoot, worktreeRoot, claude.seedKeys)) {
     try {
-      const seed = seedClaudeProjectEntry(sourceRoot, worktreeRoot, claudeJsonPath);
+      const seed = seedClaudeProjectEntry(
+        sourceRoot,
+        worktreeRoot,
+        claudeJsonPath,
+        claude.seedKeys,
+      );
       parts.push(`~/.claude.json ${seed.action}`);
     } catch (err) {
       parts.push(
@@ -106,11 +156,15 @@ export function selfHeal(cwd: string, claudeJsonPath: string = defaultClaudeJson
       );
     }
   }
-  try {
-    const copy = copySettingsLocal(sourceRoot, worktreeRoot);
-    if (copy.action === 'copied') parts.push(`settings.local ${copy.action}`);
-  } catch (err) {
-    parts.push(`settings.local copy failed (${err instanceof Error ? err.message : String(err)})`);
+  if (claude.copySettingsLocal) {
+    try {
+      const copy = copySettingsLocal(sourceRoot, worktreeRoot);
+      if (copy.action === 'copied') parts.push(`settings.local ${copy.action}`);
+    } catch (err) {
+      parts.push(
+        `settings.local copy failed (${err instanceof Error ? err.message : String(err)})`,
+      );
+    }
   }
   if (parts.length === 0) return ''; // nothing needed — stay silent
   return `worktree-rush self-heal: ${parts.join('; ')}. Prefer \`rush worktree-create\` next time — it bootstraps eagerly at creation.`;

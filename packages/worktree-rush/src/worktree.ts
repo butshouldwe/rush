@@ -7,6 +7,12 @@ import {
   type SeedResult,
 } from './claudeState.js';
 import { resolveCommitOid, validateBranchName, worktreePathFor } from './gitWorktree.js';
+import {
+  loadPluginOptions,
+  PLUGIN_OPTIONS_FILE,
+  type ClaudeBootstrapOptions,
+  type Layout,
+} from './pluginOptions.js';
 import { mainRootOf } from './rushRepo.js';
 import { isAuthenticatedLinkedWorktree } from './worktreeRegistration.js';
 import {
@@ -39,11 +45,18 @@ export interface CreateOptions {
   to?: string[];
   /** Override the ~/.claude.json location (tests). */
   claudeJsonPath?: string;
+  /** Worktree layout. Default: the repo's plugin options file, else
+   * `sibling`. */
+  layout?: Layout;
+  /** What the claude-bootstrap stage may copy. Default: the repo's plugin
+   * options file, else nothing. */
+  claude?: ClaudeBootstrapOptions;
 }
 
 export interface CreateResult {
   worktreePath: string;
   branch: string;
+  layout: Layout;
   stages: Stage[];
   ok: boolean;
   /** True when the worktree already existed and this run repaired/completed
@@ -174,6 +187,27 @@ function classifyExisting(
   return { detail: `${worktreePath} already exists on ${branch} — converging`, ok: true };
 }
 
+/** The in-repo layout puts the worktree inside the source checkout. Unless the
+ * repo ignores it, every worktree shows up in the source's `git status` and a
+ * stray `git add -A` records it as an embedded repository. Refuse before any
+ * mutation and say how to fix it. */
+function checkIgnored(from: string, worktreePath: string, exec: ProcessRunner): StageOutcome {
+  const relative = path.relative(from, worktreePath);
+  const r = exec('git', ['check-ignore', '-q', '--', relative], from);
+  if (r.error) return { detail: String(r.error.message), ok: false };
+  if (r.status === 0) return { detail: 'ignored', ok: true };
+  if (r.status === 1) {
+    return {
+      detail: `layout "in-repo" needs ${relative.split(path.sep)[0]}/ ignored by ${from} — add ".worktrees/" to its .gitignore`,
+      ok: false,
+    };
+  }
+  return {
+    detail: (r.stderr || r.stdout).trim().slice(0, 400) || 'git check-ignore failed',
+    ok: false,
+  };
+}
+
 /** Parallel creates (Fleet) can transiently collide on git's own repo-level
  * locks (packed-refs.lock, config.lock). That contention is retriable by
  * definition — the holder finishes in milliseconds. */
@@ -212,13 +246,19 @@ export function createWorktree(
   // worktree>` — cannot derive a wrong path or seed from a key that has no
   // entry. Idempotent on an already-canonical main checkout.
   const from = mainRootOf(canonicalSource(options.from ?? sourceRoot));
-  const worktreePath = worktreePathFor(from, options.branch);
+  // Read before any mutation: a malformed options file is a usage error, and
+  // the layout decides the path everything else derives from.
+  const pluginOptions = loadPluginOptions(from);
+  const layout = options.layout ?? pluginOptions.layout;
+  const claude = options.claude ?? pluginOptions.claude;
+  const worktreePath = worktreePathFor(from, options.branch, layout);
   const stages: Stage[] = [];
   const stage = makeStageRunner(stages);
 
   const result: CreateResult = {
     worktreePath,
     branch: options.branch,
+    layout,
     stages,
     ok: false,
     converged: false,
@@ -264,6 +304,10 @@ export function createWorktree(
       }
       return outcome;
     }
+    if (layout === 'in-repo') {
+      const ignored = checkIgnored(from, worktreePath, exec);
+      if (!ignored.ok) return ignored;
+    }
     // A worktree dir deleted by hand (rm -rf, no `git worktree remove`)
     // stays registered and blocks re-adding — prune is cheap and always safe.
     exec('git', ['worktree', 'prune'], from);
@@ -297,8 +341,23 @@ export function createWorktree(
   // trust/permissions — a session has to be able to start and diagnose.
   if (options.warmClaude !== false) {
     stage('claude-bootstrap', () => {
-      result.settingsCopy = copySettingsLocal(from, worktreePath);
-      result.claudeSeed = seedClaudeProjectEntry(from, worktreePath, options.claudeJsonPath);
+      if (!claude.copySettingsLocal && claude.seedKeys.length === 0) {
+        result.settingsCopy = { action: 'skipped', detail: 'not opted in' };
+        result.claudeSeed = { action: 'skipped', detail: 'not opted in', seededKeys: [] };
+        return {
+          detail: `not opted in, nothing copied (opt in with "claude" in ${PLUGIN_OPTIONS_FILE})`,
+          ok: true,
+        };
+      }
+      result.settingsCopy = claude.copySettingsLocal
+        ? copySettingsLocal(from, worktreePath)
+        : { action: 'skipped', detail: 'not opted in (claude.copySettingsLocal)' };
+      result.claudeSeed = seedClaudeProjectEntry(
+        from,
+        worktreePath,
+        options.claudeJsonPath,
+        claude.seedKeys,
+      );
       const parts = [
         `settings.local: ${result.settingsCopy.action}`,
         `~/.claude.json: ${result.claudeSeed.action}`,

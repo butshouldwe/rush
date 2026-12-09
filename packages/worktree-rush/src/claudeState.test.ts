@@ -8,6 +8,7 @@ import {
   pruneClaudeProjectEntry,
   seedClaudeProjectEntry,
   type SeedResult,
+  SEEDABLE_KEYS,
 } from './claudeState.js';
 
 let tmp: string;
@@ -41,7 +42,7 @@ describe('seedClaudeProjectEntry', () => {
       },
       otherTopLevel: { keep: 'me' },
     });
-    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
     expect(result.action).toBe('seeded');
     expect(result.seededKeys).toEqual([
       'hasTrustDialogAccepted',
@@ -72,7 +73,7 @@ describe('seedClaudeProjectEntry', () => {
         [TARGET]: { somePriorState: 'kept', hasTrustDialogAccepted: false },
       },
     });
-    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
     expect(result.action).toBe('seeded');
     const parsed = JSON.parse(fs.readFileSync(claudeJson, 'utf8'));
     expect(parsed.projects[TARGET].somePriorState).toBe('kept');
@@ -81,16 +82,18 @@ describe('seedClaudeProjectEntry', () => {
 
   it('skips with guidance when the source path has no entry', () => {
     writeClaudeJson({ projects: {} });
-    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
     expect(result.action).toBe('skipped');
     expect(result.detail).toContain(SOURCE);
     expect(result.detail).toContain('open a session there once');
   });
 
   it('skips when the file is missing, and refuses to touch invalid JSON', () => {
-    expect(seedClaudeProjectEntry(SOURCE, TARGET, claudeJson).action).toBe('skipped');
+    expect(seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS).action).toBe(
+      'skipped',
+    );
     fs.writeFileSync(claudeJson, '{ definitely not json');
-    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
     expect(result.action).toBe('skipped');
     expect(result.detail).toContain('refusing');
     expect(fs.readFileSync(claudeJson, 'utf8')).toBe('{ definitely not json');
@@ -98,7 +101,7 @@ describe('seedClaudeProjectEntry', () => {
 
   it('skips seeding keys the source does not have (no undefined pollution)', () => {
     writeClaudeJson({ projects: { [SOURCE]: { hasTrustDialogAccepted: true } } });
-    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
     expect(result.seededKeys).toEqual(['hasTrustDialogAccepted']);
     const parsed = JSON.parse(fs.readFileSync(claudeJson, 'utf8'));
     expect('allowedTools' in parsed.projects[TARGET]).toBe(false);
@@ -106,7 +109,7 @@ describe('seedClaudeProjectEntry', () => {
 
   it('leaves no *.worktree-rush.*.tmp sibling behind after a successful write (atomic write contract)', () => {
     writeClaudeJson({ projects: { [SOURCE]: { hasTrustDialogAccepted: true } } });
-    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
     expect(result.action).toBe('seeded');
     const siblings = fs.readdirSync(tmp);
     const leftoverTmpFiles = siblings.filter((name) => /\.worktree-rush\.\d+\.tmp$/.test(name));
@@ -150,7 +153,7 @@ describe('seedClaudeProjectEntry', () => {
     }) as typeof fs.readFileSync);
 
     try {
-      const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+      const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
       expect(result.action).toBe('seeded');
     } finally {
       spy.mockRestore();
@@ -187,7 +190,7 @@ describe('seedClaudeProjectEntry', () => {
 
     let result: SeedResult;
     try {
-      result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+      result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
     } finally {
       spy.mockRestore();
     }
@@ -215,7 +218,12 @@ describe('seedClaudeProjectEntry (hardening pass)', () => {
     const linkRepo = path.join(tmp, 'linked-repo');
     fs.symlinkSync(realRepo, linkRepo, 'dir');
     writeClaudeJson({ projects: { [realRepo]: { hasTrustDialogAccepted: true } } });
-    const viaLink = seedClaudeProjectEntry(`${linkRepo}${path.sep}`, TARGET, claudeJson);
+    const viaLink = seedClaudeProjectEntry(
+      `${linkRepo}${path.sep}`,
+      TARGET,
+      claudeJson,
+      SEEDABLE_KEYS,
+    );
     expect(viaLink.action).toBe('seeded');
     const parsed = JSON.parse(fs.readFileSync(claudeJson, 'utf8'));
     expect(parsed.projects[TARGET].hasTrustDialogAccepted).toBe(true);
@@ -224,7 +232,7 @@ describe('seedClaudeProjectEntry (hardening pass)', () => {
   it('preserves a restrictive file mode across the atomic rewrite', () => {
     writeClaudeJson({ projects: { [SOURCE]: { hasTrustDialogAccepted: true } } });
     fs.chmodSync(claudeJson, 0o600);
-    expect(seedClaudeProjectEntry(SOURCE, TARGET, claudeJson).action).toBe('seeded');
+    expect(seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS).action).toBe('seeded');
     expect(fs.statSync(claudeJson).mode & 0o777).toBe(0o600);
   });
 
@@ -240,7 +248,9 @@ describe('seedClaudeProjectEntry (hardening pass)', () => {
       realRenameSync(oldPath, newPath);
     });
     try {
-      expect(() => seedClaudeProjectEntry(SOURCE, TARGET, claudeJson)).toThrow('EACCES');
+      expect(() => seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS)).toThrow(
+        'EACCES',
+      );
     } finally {
       spy.mockRestore();
     }
@@ -253,7 +263,7 @@ describe('seedClaudeProjectEntry (hardening pass)', () => {
     const lockDir = `${claudeJson}.worktree-rush.lock`;
     writeLockOwner(lockDir, 99_999_999, 'dead-owner');
 
-    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
     expect(result.action).toBe('seeded');
     expect(fs.existsSync(lockDir)).toBe(false);
   });
@@ -272,7 +282,7 @@ describe('seedClaudeProjectEntry (hardening pass)', () => {
 
     let result: SeedResult;
     try {
-      result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+      result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
     } finally {
       clock.mockRestore();
     }
@@ -288,7 +298,7 @@ describe('seedClaudeProjectEntry (hardening pass)', () => {
     const lockDir = `${claudeJson}.worktree-rush.lock`;
     fs.mkdirSync(lockDir); // crashed between directory creation and owner record
 
-    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
 
     expect(result.action).toBe('seeded');
     expect(JSON.parse(fs.readFileSync(claudeJson, 'utf8')).projects[TARGET]).toBeDefined();
@@ -301,7 +311,7 @@ describe('seedClaudeProjectEntry (hardening pass)', () => {
     const staging = `${lockDir}.staging.999999999-deadbeef`;
     fs.mkdirSync(staging);
 
-    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson);
+    const result = seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS);
 
     expect(result.action).toBe('seeded');
     expect(fs.existsSync(staging)).toBe(false);
@@ -321,7 +331,9 @@ describe('seedClaudeProjectEntry (hardening pass)', () => {
     });
 
     try {
-      expect(seedClaudeProjectEntry(SOURCE, TARGET, claudeJson).action).toBe('seeded');
+      expect(seedClaudeProjectEntry(SOURCE, TARGET, claudeJson, SEEDABLE_KEYS).action).toBe(
+        'seeded',
+      );
     } finally {
       rename.mockRestore();
     }

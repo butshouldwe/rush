@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { isLinkedWorktreeOf, selfHeal, sourceRootForWorktree } from './hook.js';
+import { SEEDABLE_KEYS } from './claudeState.js';
+import { isLinkedWorktreeOf, locateWorktree, selfHeal, sourceRootForWorktree } from './hook.js';
+import { PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
 
 let tmp: string;
 beforeEach(() => {
@@ -25,7 +27,19 @@ function makeRepoWithWorktree(): { source: string; worktree: string } {
   const worktree = path.join(tmp, '.worktrees', 'myrepo', 'feat', 'z');
   fs.mkdirSync(path.dirname(worktree), { recursive: true });
   execFileSync('git', ['worktree', 'add', worktree, '-b', 'feat/z'], { cwd: source });
+  optIn(source);
   return { source, worktree };
+}
+
+/** The hook copies nothing unless the source repo opts in. Most tests here
+ * exercise the copy itself, so they opt in to everything. */
+function optIn(
+  source: string,
+  claude: unknown = { seedKeys: [...SEEDABLE_KEYS], copySettingsLocal: true },
+): void {
+  const file = path.join(source, PLUGIN_OPTIONS_FILE);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ claude }));
 }
 
 describe('sourceRootForWorktree', () => {
@@ -201,5 +215,70 @@ describe('selfHeal', () => {
     const claudeJson = path.join(tmp, 'claude.json');
     fs.writeFileSync(claudeJson, JSON.stringify({ projects: {} }));
     expect(selfHeal(worktree, claudeJson)).toBe('');
+  });
+});
+
+// Failure class: the hook copies approvals the repo never opted in to, or
+// cannot find an in-repo worktree and so never heals it.
+describe('selfHeal opt-in and layouts', () => {
+  function plantSourceEntry(source: string): string {
+    const claudeJson = path.join(tmp, 'claude.json');
+    fs.writeFileSync(
+      claudeJson,
+      JSON.stringify({
+        projects: { [source]: { hasTrustDialogAccepted: true, allowedTools: ['Read'] } },
+      }),
+    );
+    return claudeJson;
+  }
+
+  it('stays silent and copies nothing when the source repo has not opted in', () => {
+    const { source, worktree } = makeRepoWithWorktree();
+    fs.rmSync(path.join(source, PLUGIN_OPTIONS_FILE));
+    fs.mkdirSync(path.join(source, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(source, '.claude', 'settings.local.json'), '{}');
+    const claudeJson = plantSourceEntry(source);
+    const before = fs.readFileSync(claudeJson);
+    expect(selfHeal(worktree, claudeJson)).toBe('');
+    expect(fs.readFileSync(claudeJson).equals(before)).toBe(true);
+    expect(fs.existsSync(path.join(worktree, '.claude', 'settings.local.json'))).toBe(false);
+  });
+
+  it('seeds only the opted-in keys', () => {
+    const { source, worktree } = makeRepoWithWorktree();
+    optIn(source, { seedKeys: ['allowedTools'] });
+    const claudeJson = plantSourceEntry(source);
+    expect(selfHeal(worktree, claudeJson)).toContain('~/.claude.json seeded');
+    const entry = JSON.parse(fs.readFileSync(claudeJson, 'utf8')).projects[worktree];
+    expect(entry).toEqual({ allowedTools: ['Read'] });
+  });
+
+  it('locates and heals an in-repo worktree (<repo>/.worktrees/<branch>)', () => {
+    const source = path.join(tmp, 'inrepo');
+    fs.mkdirSync(source);
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: source });
+    fs.writeFileSync(path.join(source, '.gitignore'), '.worktrees/\n');
+    execFileSync('git', ['add', '-A'], { cwd: source });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
+      cwd: source,
+    });
+    const worktree = path.join(source, '.worktrees', 'feat', 'q');
+    execFileSync('git', ['worktree', 'add', worktree, '-b', 'feat/q'], { cwd: source });
+    optIn(source);
+    const deep = path.join(worktree, 'src');
+    fs.mkdirSync(deep);
+    expect(locateWorktree(deep)).toEqual({ sourceRoot: source, worktreeRoot: worktree });
+    const claudeJson = plantSourceEntry(source);
+    expect(selfHeal(worktree, claudeJson)).toContain('~/.claude.json seeded');
+    expect(JSON.parse(fs.readFileSync(claudeJson, 'utf8')).projects[worktree]).toEqual({
+      hasTrustDialogAccepted: true,
+      allowedTools: ['Read'],
+    });
+  });
+
+  it('reports a malformed options file instead of guessing', () => {
+    const { source, worktree } = makeRepoWithWorktree();
+    fs.writeFileSync(path.join(source, PLUGIN_OPTIONS_FILE), '{"claude": {"seedKeys": ["x"]}}');
+    expect(selfHeal(worktree, plantSourceEntry(source))).toContain('self-heal skipped');
   });
 });

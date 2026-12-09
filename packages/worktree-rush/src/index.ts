@@ -18,9 +18,20 @@ export {
   pruneClaudeProjectEntry,
   copySettingsLocal,
   defaultClaudeJsonPath,
+  SEEDABLE_KEYS,
+  type SeedableKey,
   type SeedResult,
   type PruneResult,
   type CopyResult,
 } from './claudeState.js';
-export { worktreePathFor, validateBranchName } from './gitWorktree.js';
+export { worktreePathFor, worktreesRootFor, validateBranchName } from './gitWorktree.js';
+export {
+  loadPluginOptions,
+  parsePluginOptions,
+  PLUGIN_OPTIONS_FILE,
+  LAYOUTS,
+  type Layout,
+  type PluginOptions,
+  type ClaudeBootstrapOptions,
+} from './pluginOptions.js';
 export { findRepoRoot, type RepoRoot } from './rushRepo.js';

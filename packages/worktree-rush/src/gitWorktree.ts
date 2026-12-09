@@ -91,13 +91,31 @@ export function resolveTreeOid(
 }
 
 /**
- * Worktrees live OUTSIDE the repo at
- * `<parent-of-repo>/.worktrees/<repo-name>/<branch>`, independent of the host.
+ * Where a branch's worktree lives:
+ *  - `sibling` (default): OUTSIDE the repo at
+ *    `<parent-of-repo>/.worktrees/<repo-name>/<branch>`.
+ *  - `in-repo`: inside the checkout at `<repo>/.worktrees/<branch>`.
  */
-export function worktreePathFor(repoRoot: string, branch: string): string {
+export function worktreePathFor(
+  repoRoot: string,
+  branch: string,
+  layout: 'sibling' | 'in-repo' = 'sibling',
+): string {
+  if (layout === 'in-repo') return path.join(repoRoot, '.worktrees', branch);
   const repoName = path.basename(repoRoot);
   const parent = path.dirname(repoRoot);
   return path.join(parent, '.worktrees', repoName, branch);
+}
+
+/** The directory every worktree of this layout lives under: the boundary the
+ * remove sweep must never cross. */
+export function worktreesRootFor(
+  repoRoot: string,
+  layout: 'sibling' | 'in-repo' = 'sibling',
+): string {
+  return layout === 'in-repo'
+    ? path.join(repoRoot, '.worktrees')
+    : path.join(path.dirname(repoRoot), '.worktrees', path.basename(repoRoot));
 }
 
 /** Windows-reserved device names are uncreatable/aliased as path segments on

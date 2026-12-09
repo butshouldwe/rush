@@ -3,7 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SEEDABLE_KEYS } from './claudeState.js';
 import { createWorktree, formatReport, type ProcessRunner } from './worktree.js';
+import { PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
+import { UsageError } from './stages.js';
+
+/** Opt in to every agent-state copy, as a repo's options file can. */
+const ALL_CLAUDE_STATE = { seedKeys: [...SEEDABLE_KEYS], copySettingsLocal: true };
 
 /** Real-git passthrough for injected runners that must not throw on the
  * orchestrator's probe calls (`rev-parse --verify --quiet` exits nonzero by
@@ -220,6 +226,7 @@ describe('createWorktree (real git, no install)', () => {
       branch: 'feat/y',
       install: false,
       claudeJsonPath: claudeJson,
+      claude: ALL_CLAUDE_STATE,
     });
     expect(result.ok).toBe(true);
     expect(result.claudeSeed?.action).toBe('seeded');
@@ -257,6 +264,7 @@ describe('createWorktree (real git, no install)', () => {
       branch: 'feat/heal',
       install: false,
       claudeJsonPath: claudeJson,
+      claude: ALL_CLAUDE_STATE,
     });
     expect(second.ok).toBe(true);
     expect(second.converged).toBe(true);
@@ -289,7 +297,7 @@ describe('createWorktree (real git, no install)', () => {
 
     const result = createWorktree(
       repo,
-      { branch, install: false, claudeJsonPath: claudeJson },
+      { branch, install: false, claudeJsonPath: claudeJson, claude: ALL_CLAUDE_STATE },
       exec,
     );
 
@@ -607,7 +615,12 @@ describe('createWorktree (hardening semantics, injected runner)', () => {
     };
     const result = createWorktree(
       repo,
-      { branch: 'feat/order', shareStore: false, claudeJsonPath: claudeJson },
+      {
+        branch: 'feat/order',
+        shareStore: false,
+        claudeJsonPath: claudeJson,
+        claude: ALL_CLAUDE_STATE,
+      },
       exec,
     );
     expect(result.ok).toBe(false); // install did fail
@@ -711,7 +724,11 @@ describe('createWorktree (non-Rush git repo — most of the family)', () => {
       JSON.stringify({ projects: { [plain]: { hasTrustDialogAccepted: true } } }),
     );
 
-    const result = createWorktree(plain, { branch: 'feat/plain', claudeJsonPath: claudeJson });
+    const result = createWorktree(plain, {
+      branch: 'feat/plain',
+      claudeJsonPath: claudeJson,
+      claude: ALL_CLAUDE_STATE,
+    });
     expect(result.ok).toBe(true);
     const install = result.stages.find((s) => s.name === 'rush-install');
     expect(install?.ok).toBe(true);
@@ -751,6 +768,7 @@ describe('createWorktree --from a linked worktree (P1: mainRootOf remap must app
       from: linked,
       install: false,
       claudeJsonPath: claudeJson,
+      claude: ALL_CLAUDE_STATE,
     });
     expect(result.ok).toBe(true);
     // NOT nested: must be <tmp>/.worktrees/mainrepo/feat/b, never .../feat-a/.worktrees/...
@@ -760,5 +778,185 @@ describe('createWorktree --from a linked worktree (P1: mainRootOf remap must app
     expect(result.claudeSeed?.action).toBe('seeded');
     const parsed = JSON.parse(fs.readFileSync(claudeJson, 'utf8'));
     expect(parsed.projects[result.worktreePath].hasTrustDialogAccepted).toBe(true);
+  });
+});
+
+function writeOptions(root: string, options: unknown): void {
+  const file = path.join(root, PLUGIN_OPTIONS_FILE);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(options));
+}
+
+function ignoreWorktrees(): void {
+  commitFile('.gitignore', '.worktrees/\n', 'ignore worktrees');
+}
+
+// Failure class: agent approvals copied into a new path the user never
+// approved. Copying is opt-in, key by key, and nothing else may travel.
+describe('claude-bootstrap is opt-in', () => {
+  function plantClaudeState(): string {
+    fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, '.claude', 'settings.local.json'),
+      '{"permissions":{"allow":["Bash(x)"]}}',
+    );
+    const claudeJson = path.join(tmp, 'claude.json');
+    fs.writeFileSync(
+      claudeJson,
+      JSON.stringify({
+        projects: {
+          [fs.realpathSync(repo)]: {
+            hasTrustDialogAccepted: true,
+            allowedTools: ['Bash(rm -rf *)'],
+            enabledMcpjsonServers: ['everything'],
+          },
+        },
+      }),
+    );
+    return claudeJson;
+  }
+
+  it('copies nothing and leaves ~/.claude.json byte-identical without an options file', () => {
+    const claudeJson = plantClaudeState();
+    const before = fs.readFileSync(claudeJson);
+    const result = createWorktree(repo, {
+      branch: 'feat/no-opt-in',
+      install: false,
+      claudeJsonPath: claudeJson,
+    });
+    expect(result.ok).toBe(true);
+    const stage = result.stages.find((s) => s.name === 'claude-bootstrap');
+    expect(stage?.detail).toContain('not opted in, nothing copied');
+    expect(stage?.detail).toContain(PLUGIN_OPTIONS_FILE);
+    expect(result.claudeSeed?.action).toBe('skipped');
+    expect(result.settingsCopy?.action).toBe('skipped');
+    expect(fs.readFileSync(claudeJson).equals(before)).toBe(true);
+    expect(fs.existsSync(path.join(result.worktreePath, '.claude', 'settings.local.json'))).toBe(
+      false,
+    );
+  });
+
+  it('copies exactly the allowlisted keys, and settings.local only when asked', () => {
+    const claudeJson = plantClaudeState();
+    writeOptions(repo, { claude: { seedKeys: ['hasTrustDialogAccepted'] } });
+    const result = createWorktree(repo, {
+      branch: 'feat/trust-only',
+      install: false,
+      claudeJsonPath: claudeJson,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.claudeSeed?.seededKeys).toEqual(['hasTrustDialogAccepted']);
+    const entry = JSON.parse(fs.readFileSync(claudeJson, 'utf8')).projects[result.worktreePath];
+    expect(entry).toEqual({ hasTrustDialogAccepted: true });
+    expect(fs.existsSync(path.join(result.worktreePath, '.claude', 'settings.local.json'))).toBe(
+      false,
+    );
+  });
+
+  it('--no-warm-claude wins over an options file that opts in', () => {
+    const claudeJson = plantClaudeState();
+    writeOptions(repo, { claude: { seedKeys: [...SEEDABLE_KEYS], copySettingsLocal: true } });
+    const before = fs.readFileSync(claudeJson);
+    const result = createWorktree(repo, {
+      branch: 'feat/suppressed',
+      install: false,
+      warmClaude: false,
+      claudeJsonPath: claudeJson,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.stages.map((s) => s.name)).not.toContain('claude-bootstrap');
+    expect(fs.readFileSync(claudeJson).equals(before)).toBe(true);
+  });
+
+  it('a malformed options file stops the create before anything changes', () => {
+    writeOptions(repo, { claude: { seedKeys: ['everything'] } });
+    expect(() => createWorktree(repo, { branch: 'feat/bad-options', install: false })).toThrow(
+      UsageError,
+    );
+    expect(fs.existsSync(path.join(tmp, '.worktrees'))).toBe(false);
+    expect(
+      execFileSync('git', ['branch', '--list', 'feat/bad-options'], {
+        cwd: repo,
+        encoding: 'utf8',
+      }),
+    ).toBe('');
+  });
+});
+
+// Failure class: a worktree at the wrong depth. Tooling that links into
+// node_modules with relative paths only works at the depth it was built for.
+describe('layout', () => {
+  it('in-repo puts the worktree at <repo>/.worktrees/<branch> and leaves the source clean', () => {
+    ignoreWorktrees();
+    const result = createWorktree(repo, {
+      branch: 'feat/inside',
+      install: false,
+      layout: 'in-repo',
+    });
+    expect(result.ok).toBe(true);
+    expect(result.layout).toBe('in-repo');
+    expect(result.worktreePath).toBe(
+      path.join(fs.realpathSync(repo), '.worktrees', 'feat', 'inside'),
+    );
+    expect(fs.existsSync(path.join(result.worktreePath, '.git'))).toBe(true);
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' })).toBe(
+      '',
+    );
+  });
+
+  it('reads the layout from the options file when no flag is given', () => {
+    ignoreWorktrees();
+    writeOptions(repo, { layout: 'in-repo' });
+    commitFile(
+      PLUGIN_OPTIONS_FILE,
+      fs.readFileSync(path.join(repo, PLUGIN_OPTIONS_FILE), 'utf8'),
+      'opts',
+    );
+    const result = createWorktree(repo, { branch: 'feat/from-file', install: false });
+    expect(result.ok).toBe(true);
+    expect(result.worktreePath).toBe(
+      path.join(fs.realpathSync(repo), '.worktrees', 'feat', 'from-file'),
+    );
+  });
+
+  it('an explicit layout overrides the options file', () => {
+    writeOptions(repo, { layout: 'in-repo' });
+    const result = createWorktree(repo, {
+      branch: 'feat/override',
+      install: false,
+      layout: 'sibling',
+    });
+    expect(result.ok).toBe(true);
+    expect(result.worktreePath).toBe(
+      path.join(path.dirname(fs.realpathSync(repo)), '.worktrees', 'myrepo', 'feat', 'override'),
+    );
+  });
+
+  it('in-repo refuses, before any mutation, when the repo does not ignore .worktrees/', () => {
+    const result = createWorktree(repo, {
+      branch: 'feat/unignored',
+      install: false,
+      layout: 'in-repo',
+    });
+    expect(result.ok).toBe(false);
+    expect(result.stages.map((s) => s.name)).toEqual(['git-worktree-add']);
+    expect(result.stages[0]!.detail).toContain('add ".worktrees/" to its .gitignore');
+    expect(fs.existsSync(path.join(repo, '.worktrees'))).toBe(false);
+    expect(
+      execFileSync('git', ['branch', '--list', 'feat/unignored'], { cwd: repo, encoding: 'utf8' }),
+    ).toBe('');
+  });
+
+  it('resolves to the main checkout when run from inside an in-repo worktree', () => {
+    ignoreWorktrees();
+    const first = createWorktree(repo, { branch: 'feat/a', install: false, layout: 'in-repo' });
+    expect(first.ok).toBe(true);
+    const second = createWorktree(first.worktreePath, {
+      branch: 'feat/b',
+      install: false,
+      layout: 'in-repo',
+    });
+    expect(second.ok).toBe(true);
+    expect(second.worktreePath).toBe(path.join(fs.realpathSync(repo), '.worktrees', 'feat', 'b'));
   });
 });
