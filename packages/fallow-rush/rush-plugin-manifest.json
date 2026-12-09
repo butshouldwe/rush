@@ -3,7 +3,7 @@
   "plugins": [
     {
       "pluginName": "fallow-rush-plugin",
-      "description": "Adds `rush fallow` (project-attributed Fallow scan) and `rush fallow-mcp` (Fallow's bundled MCP server).",
+      "description": "Adds `rush fallow-report` (project-attributed Fallow scan) and `rush fallow-mcp` (Fallow's bundled MCP server).",
       "commandLineJsonFilePath": "command-line.json"
     }
   ]

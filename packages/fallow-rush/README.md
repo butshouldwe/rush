@@ -2,7 +2,7 @@
 
 A [Rush](https://rushjs.io) plugin that runs [Fallow](https://www.npmjs.com/package/fallow)
 codebase intelligence across a Rush monorepo with **per-project attribution**.
-Adds the `rush fallow` and `rush fallow-mcp` custom commands.
+Adds the `rush fallow-report` and `rush fallow-mcp` custom commands.
 
 The plugin is integration, not analysis: Fallow is the engine (pinned as a
 dependency, currently 3.6.0 - its bins are resolved from the plugin's own
@@ -20,13 +20,68 @@ then `rush update-autoinstaller --name rush-plugins` and one `rush update`.
 ## Use
 
 ```bash
-rush fallow                          # full two-pass scan, reports written
-rush fallow --project web-app       # narrow to named project(s)
-rush fallow --changed-since main    # PR mode: only files changed since ref
-rush fallow --fail-on-findings      # CI gate: exit 3 when findings exist
-rush fallow --json                  # rollup JSON on stdout
-rush fallow --out reports/fallow    # override report dir (default common/temp/fallow-rush)
+rush fallow-report                          # full two-pass scan, reports written
+rush fallow-report --project web-app        # narrow to named project(s)
+rush fallow-report --changed-since main     # PR mode: only files changed since ref
+rush fallow-report --fail-on-findings       # CI gate: exit 3 when findings exist
+rush fallow-report --json                   # rollup JSON on stdout
+rush fallow-report --out reports/fallow     # override report dir (default common/temp/fallow-rush)
 ```
+
+### Command names (why not `rush fallow`)
+
+Until 0.2.0 the scan command was `rush fallow`. Rush refuses to load a repo
+whose command-line definitions declare one name twice, and a repo that already
+runs Fallow per project tends to have a phased command called `fallow` of its
+own (the first adopter, a 350-project monorepo, does). The plugin can't win
+that collision without making the consumer rename their command, so it takes
+the descriptive name instead. `fallow-report` says what it does: it writes a
+report and changes no code.
+
+`rush fallow-mcp` keeps its name. It is only a Rush command name. It does not
+put a `fallow-mcp` binary on anyone's `PATH`, so a consumer whose agent
+configs already run `fallow-mcp` from `PATH` (often from a project-level
+`fallow` devDependency) keeps running that binary. The two can be different
+Fallow versions. To get the plugin's pinned server, exec the autoinstaller bin
+as shown in [HERMES-WIRING.md](./HERMES-WIRING.md).
+
+### Living beside a repo that pins another Fallow
+
+The plugin's Fallow is resolved from the plugin's own `node_modules` in the
+`rush-plugins` autoinstaller, never from `PATH` or from a project. A repo
+whose projects pin `fallow@^2` keeps running 2.x in its own scripts, and
+`rush fallow-report` runs the plugin's 3.6.0. Nothing is shared and neither
+install changes the other. The two engines do read the same repository
+config, and they don't read it the same way:
+
+- **Counts aren't comparable.** Different engine versions report different
+  totals on the same tree, so don't diff a 2.x baseline against a
+  `fallow-report` rollup.
+- **Globs, when the pin moves.** From Fallow 3.34.0 a single `*` in a config
+  glob stays within one path segment; before that (2.x, and the 3.6.0 this
+  release pins) it crosses `/`. A root `.fallowrc.json` written for 2.x keeps
+  its meaning under 3.6.0 but can match fewer files once the plugin pins
+  3.34.0 or later. Writing `**` wherever a glob must reach a subfolder is
+  correct under every version.
+- **Large monorepos.** In a repo with 200 or more workspaces, Fallow before
+  3.42.0 can fail to compile its plugin entry globs (`error building NFA` on
+  stderr) and then report test files, pages and config files as unused
+  ([fallow-rs/fallow#4387](https://github.com/fallow-rs/fallow/pull/4387)).
+  **The 3.6.0 this release pins is affected, and says nothing.** Measured
+  (Steve Dalonzo / Apple-silicon Mac / 2026-12-07 / a synthetic repo with
+  six framework plugins per workspace and one plugin-only entry file per
+  plugin, `fallow dead-code --format json`):
+
+  | Workspaces | 3.6.0 unused files | 3.41.0 unused files | 3.54.0 unused files |
+  | --- | --- | --- | --- |
+  | 5 | 0 | 0 | not run |
+  | 150 | 750, no warning | 750, `error building NFA` | not run |
+  | 220 | 1,100, no warning | 1,100, `error building NFA` | 0 |
+
+  The threshold depends on how many plugin globs each workspace adds, so it
+  can sit below 200. Until the pin moves to 3.42.0 or later, don't trust
+  unused-file findings from `fallow-report` in a repo with more than about a
+  hundred workspaces.
 
 Reports: `monorepo.{json,md}` plus `projects/<name>.{json,md}` - findings
 attributed to Rush projects, with Rush plumbing (`common/*`: generated
@@ -60,7 +115,7 @@ Semantics worth knowing:
   alias, kept for one release - passing both errors). All report files are
   written atomically through exclusive, unpredictable temp files (temp +
   rename), while a report-directory lock serializes writers; Rush also holds
-  its repository lock for `rush fallow`.
+  its repository lock for `rush fallow-report`.
 - **Default path safety**: without `--out` or `--report`, a symlink at the
   Rush root, `common`, `common/temp`, or `common/temp/fallow-rush` refuses
   with exit 1 before scanning or writing. This includes dangling links and
@@ -68,7 +123,7 @@ Semantics worth knowing:
   `writeReports` applies the same check to a conventional default path unless
   `explicitOut` is true; other API destinations remain caller-selected.
   This protects against checkout content, not concurrent directory swaps.
-- **Machine consumption**: `rush fallow --json` is polluted by Rush's own
+- **Machine consumption**: `rush fallow-report --json` is polluted by Rush's own
   stdout banner. Pipe-friendly options: exec the autoinstaller bin directly
   (`common/autoinstallers/rush-plugins/node_modules/.bin/fallow-rush --json`)
   or read `<report-dir>/monorepo.json`.

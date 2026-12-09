@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Rename the scan command from `rush fallow` to `rush fallow-report`, so the plugin loads in repos that already define a `fallow` command (Rush refuses duplicate command names). `rush fallow-mcp` keeps its name. Breaking: update any script or CI step that runs `rush fallow`. The README now explains how the pinned Fallow 3.6.0 relates to projects that pin Fallow 2.x, and records that 3.6.0 drops plugin entry points in large monorepos.",
+      "type": "minor",
+      "packageName": "@butshouldwe/fallow-rush"
+    }
+  ],
+  "packageName": "@butshouldwe/fallow-rush",
+  "email": "chief@butshouldwe.com"
+}
