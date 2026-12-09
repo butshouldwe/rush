@@ -1,8 +1,12 @@
 import path from 'node:path';
+import { checkCategories, PROJECT_PASS_CATEGORIES } from './categories.js';
+import { FallowRushError } from './errors.js';
 import type {
   FallowCheckSection,
   FallowCombinedOutput,
+  FallowDeadCodeOutput,
   Finding,
+  PassAccounting,
   ProjectRollup,
   Rollup,
   RushProject,
@@ -36,39 +40,9 @@ function normalizePath(filePath: string): string {
   return filePath.replaceAll('\\', '/');
 }
 
-const UNSUPPORTED_CHECK_CATEGORIES = [
-  'private_type_leaks',
-  'unused_enum_members',
-  'unused_store_members',
-  'unprovided_injects',
-  'unrendered_components',
-  'unused_component_props',
-  'unused_component_emits',
-  'unused_component_inputs',
-  'unused_component_outputs',
-  'unused_svelte_events',
-  'unused_server_actions',
-  'unused_load_data_keys',
-  'type_only_dependencies',
-  'test_only_dependencies',
-  're_export_cycles',
-  'boundary_coverage_violations',
-  'boundary_call_violations',
-  'policy_violations',
-  'stale_suppressions',
-  'unused_catalog_entries',
-  'empty_catalog_groups',
-  'unresolved_catalog_references',
-  'unused_dependency_overrides',
-  'misconfigured_dependency_overrides',
-  'invalid_client_exports',
-  'mixed_client_server_barrels',
-  'misplaced_directives',
-  'route_collisions',
-  'dynamic_segment_name_conflicts',
-] as const;
-
-/** Check categories `findingsFromCheck` turns into attributed findings. */
+/** Check categories `findingsFromCheck` turns into attributed findings.
+ * Every other category in {@link checkCategories} is unsupported: counted
+ * and listed in `monorepo.unsupported`, never silently dropped. */
 export const MAPPED_CHECK_CATEGORIES: ReadonlySet<string> = new Set([
   'unused_files',
   'unused_exports',
@@ -77,37 +51,40 @@ export const MAPPED_CHECK_CATEGORIES: ReadonlySet<string> = new Set([
   'unresolved_imports',
   'duplicate_exports',
   'unused_dependencies',
+  'unused_dev_dependencies',
+  'unused_optional_dependencies',
   'unlisted_dependencies',
   'dev_dependencies_in_production',
   'circular_dependencies',
   'boundary_violations',
 ]);
 
-/** Every category this check reports a count for, besides the ones we map.
- * Fallow's own `summary` is the source: a category added in a later fallow
- * (3.54.0 has nine the 3.6.0 list never named) shows up as unsupported
- * instead of disappearing. The fixed list covers outputs with no summary. */
-function unsupportedCategories(check: FallowCheckSection): string[] {
-  const fromSummary = Object.keys(check.summary ?? {}).filter(
-    (category) => category !== 'total_issues' && !MAPPED_CHECK_CATEGORIES.has(category),
-  );
-  return [...new Set([...UNSUPPORTED_CHECK_CATEGORIES, ...fromSummary])];
+function entriesOf(check: FallowCheckSection, category: string): unknown[] {
+  const entries = check[category];
+  return Array.isArray(entries) ? entries : [];
 }
 
-function unsupportedFromCheck(
-  check: FallowCheckSection,
-): Array<{ category: string; count: number }> {
-  return unsupportedCategories(check).flatMap((category) => {
-    const summaryCount = check.summary?.[category];
-    const entries = check[category];
-    const count =
-      typeof summaryCount === 'number' && summaryCount > 0
-        ? summaryCount
-        : Array.isArray(entries)
-          ? entries.length
-          : 0;
-    return count > 0 ? [{ category, count }] : [];
-  });
+/**
+ * The accounting invariant: every finding fallow counted in `total_issues` is
+ * an entry in one of the categories the pinned engine's registry lists. If
+ * not, part of the output is invisible to this plugin, and a report built
+ * from the rest would pass a gate it should fail.
+ */
+function assertAccountable(check: FallowCheckSection, where: string): void {
+  const universe = checkCategories();
+  const counted = universe.reduce((sum, category) => sum + entriesOf(check, category).length, 0);
+  if (counted === check.total_issues) return;
+  const known = new Set(universe);
+  const strays = Object.entries(check)
+    .filter(([key, value]) => Array.isArray(value) && value.length > 0 && !known.has(key))
+    .map(([key, value]) => `${key} (${(value as unknown[]).length})`);
+  throw new FallowRushError(
+    'FALLOW_RUSH_ACCOUNTING_MISMATCH',
+    `${where}: fallow counted ${String(check.total_issues)} finding(s), but its categories hold ` +
+      `${counted}${strays.length > 0 ? `; other arrays in the output: ${strays.join(', ')}` : ''}. ` +
+      'A report built from what is readable would be incomplete, so none was written. ' +
+      'Check that the installed fallow matches the version this plugin pins.',
+  );
 }
 
 /** Flatten fallow's check section into attributed findings. */
@@ -184,22 +161,35 @@ export function findingsFromCheck(
     }
   }
 
-  for (const entry of check.unused_dependencies ?? []) {
-    findings.push({
-      type: 'unused-dependency',
-      project: attributePath(entry.path, projects),
-      path: entry.path,
-      detail: `dependency \`${entry.package_name}\` is declared but never imported`,
-      source,
-    });
+  const declared = [
+    ['unused-dependency', 'dependency', check.unused_dependencies],
+    ['unused-dev-dependency', 'devDependency', check.unused_dev_dependencies],
+    ['unused-optional-dependency', 'optionalDependency', check.unused_optional_dependencies],
+  ] as const;
+  for (const [type, field, entries] of declared) {
+    for (const entry of entries ?? []) {
+      findings.push({
+        type,
+        project: attributePath(entry.path, projects),
+        path: entry.path,
+        detail: `${field} \`${entry.package_name}\` is declared but never imported`,
+        source,
+      });
+    }
   }
 
   for (const entry of check.unlisted_dependencies ?? []) {
+    // fallow locates an unlisted dependency by where it is imported, not by
+    // a manifest: attribute it to its first import site.
+    const sites = (entry.imported_from ?? []).map((site) => normalizePath(site.path));
+    const first = sites[0] ?? '';
     findings.push({
       type: 'unlisted-dependency',
-      project: attributePath(entry.path ?? '', projects),
-      path: entry.path ?? '',
-      detail: `\`${entry.package_name ?? '?'}\` is imported but not declared in package.json`,
+      project: attributePath(first, projects),
+      path: first,
+      detail:
+        `\`${entry.package_name}\` is imported but not declared in package.json` +
+        (sites.length > 1 ? ` (${sites.length} import sites)` : ''),
       source,
     });
   }
@@ -207,9 +197,9 @@ export function findingsFromCheck(
   for (const entry of check.dev_dependencies_in_production ?? []) {
     findings.push({
       type: 'dev-dependency-in-production',
-      project: attributePath(entry.path ?? '', projects),
-      path: entry.path ?? '',
-      detail: `devDependency \`${entry.package_name ?? '?'}\` is used by production code`,
+      project: attributePath(entry.path, projects),
+      path: entry.path,
+      detail: `devDependency \`${entry.package_name}\` is used by production code`,
       source,
     });
   }
@@ -279,43 +269,165 @@ export interface BuildRollupInput {
   projects: RushProject[];
   /** Combined output of the monorepo-aware root pass. */
   rootPass: FallowCombinedOutput;
-  /** Per-project dead-code outputs: package.json-scoped findings only. */
-  projectPasses: Map<string, FallowCombinedOutput>;
+  /** Per-project `fallow dead-code` outputs, keyed by Rush package name. Only
+   * the dependency categories are taken from them. */
+  projectPasses: ReadonlyMap<string, FallowDeadCodeOutput>;
+  /** Repo-relative paths of the files the root pass discovers (`fallow list
+   * --files` at the root), which honour the root config's ignores. When
+   * given, a project-pass use site outside this set is out of scope. Needed
+   * only when {@link projectPassNeedsRootFiles} is true for some pass;
+   * without it every use site is kept. */
+  rootFiles?: ReadonlySet<string>;
 }
 
-/** Finding types taken from the per-project pass — the ones the root pass
- * cannot see (B1-verified). Reachability findings from a lone-project run are
- * discarded: without the monorepo view they are false-positive-prone. */
-const PROJECT_PASS_TYPES = new Set([
-  'unused-dependency',
-  'unlisted-dependency',
-  'dev-dependency-in-production',
-]);
+/** A project pass's own manifest, relative to the project folder. */
+const OWN_MANIFEST = 'package.json';
+
+/** Project-pass categories located by use sites (the member holding them)
+ * rather than by the declaring manifest in `path`. */
+const SITE_LOCATED: Readonly<Record<string, string>> = {
+  unlisted_dependencies: 'imported_from',
+  unlisted_binaries: 'used_in',
+};
+
+function sitePath(site: unknown): string | undefined {
+  const value = (site as { path?: unknown } | null)?.path;
+  return typeof value === 'string' ? normalizePath(value) : undefined;
+}
+
+/** Whether a project pass has a use site outside its own manifest, so
+ * {@link buildRollup} needs `rootFiles` to decide whether it is in scope. */
+export function projectPassNeedsRootFiles(output: FallowDeadCodeOutput): boolean {
+  return Object.entries(SITE_LOCATED).some(([category, member]) =>
+    entriesOf(output, category).some((entry) => {
+      const sites = (entry as Record<string, unknown>)[member];
+      return Array.isArray(sites) && sites.some((site) => sitePath(site) !== OWN_MANIFEST);
+    }),
+  );
+}
+
+/**
+ * Root-config fidelity for one project-pass entry. fallow, run from a project
+ * folder, reads the root config but matches its root-relative path globs
+ * against project-relative paths, so `ignorePatterns` stop matching. An entry
+ * is kept only where the root pass would see it: declared in the project's
+ * own package.json (not a nested one), or used in a file the root pass
+ * discovers. Returns the entry (with out-of-scope sites removed), or
+ * undefined when nothing of it is in scope. Malformed entries are kept.
+ */
+function inProjectScope(
+  category: string,
+  entry: unknown,
+  fileInScope: (projectRelative: string) => boolean,
+): unknown {
+  const member = SITE_LOCATED[category];
+  if (member === undefined) {
+    const manifest = sitePath(entry);
+    return manifest === undefined || manifest === OWN_MANIFEST ? entry : undefined;
+  }
+  const sites = (entry as Record<string, unknown>)[member];
+  if (!Array.isArray(sites)) return entry;
+  const kept = sites.filter((site) => {
+    const where = sitePath(site);
+    return where === undefined || where === OWN_MANIFEST || fileInScope(where);
+  });
+  return kept.length > 0 ? { ...(entry as object), [member]: kept } : undefined;
+}
+
+function emptyAccounting(total = 0): PassAccounting {
+  return { total, mapped: 0, unsupported: 0, excluded: 0 };
+}
+
+function addAccounting(into: PassAccounting, pass: PassAccounting): void {
+  into.total += pass.total;
+  into.mapped += pass.mapped;
+  into.unsupported += pass.unsupported;
+  into.excluded += pass.excluded;
+}
+
+function addCount(counts: Map<string, number>, category: string, count: number): void {
+  if (count > 0) counts.set(category, (counts.get(category) ?? 0) + count);
+}
+
+/** Root pass: every category is mapped or unsupported. */
+function accountRootPass(
+  check: FallowCheckSection,
+  unsupported: Map<string, number>,
+): PassAccounting {
+  assertAccountable(check, 'root pass');
+  const accounting = emptyAccounting(check.total_issues);
+  for (const category of checkCategories()) {
+    const count = entriesOf(check, category).length;
+    if (MAPPED_CHECK_CATEGORIES.has(category)) {
+      accounting.mapped += count;
+    } else {
+      accounting.unsupported += count;
+      addCount(unsupported, category, count);
+    }
+  }
+  return accounting;
+}
+
+/** Project pass: keep the in-scope dependency entries; everything else is
+ * excluded (and counted). Returns the check section to map. */
+function accountProjectPass(
+  output: FallowDeadCodeOutput,
+  project: RushProject,
+  rootFiles: ReadonlySet<string> | undefined,
+  unsupported: Map<string, number>,
+): { check: FallowCheckSection; accounting: PassAccounting } {
+  assertAccountable(output, `project pass for "${project.packageName}"`);
+  const folder = normalizePath(project.projectFolder);
+  const fileInScope = (file: string): boolean =>
+    rootFiles === undefined || rootFiles.has(path.posix.join(folder, file));
+  const accounting = emptyAccounting(output.total_issues);
+  const check: FallowCheckSection = { total_issues: output.total_issues };
+  for (const category of checkCategories()) {
+    const entries = entriesOf(output, category);
+    if (entries.length === 0) continue;
+    if (!PROJECT_PASS_CATEGORIES.has(category)) {
+      // Reachability: the root pass reports it with the monorepo view.
+      accounting.excluded += entries.length;
+      continue;
+    }
+    const inScope = entries
+      .map((entry) => inProjectScope(category, entry, fileInScope))
+      .filter((entry) => entry !== undefined);
+    accounting.excluded += entries.length - inScope.length;
+    if (MAPPED_CHECK_CATEGORIES.has(category)) {
+      accounting.mapped += inScope.length;
+      check[category] = inScope;
+    } else {
+      accounting.unsupported += inScope.length;
+      addCount(unsupported, category, inScope.length);
+    }
+  }
+  return { check, accounting };
+}
 
 export function buildRollup(input: BuildRollupInput): Rollup {
   const rootCheck = input.rootPass.check ?? (input.rootPass as unknown as FallowCheckSection);
+  const unsupportedCounts = new Map<string, number>();
+  const rootAccounting = accountRootPass(rootCheck, unsupportedCounts);
   const rootFindings = findingsFromCheck(rootCheck, input.projects, 'root-pass');
 
-  const unsupportedCounts = new Map<string, number>();
-  const collectUnsupported = (check: FallowCheckSection): void => {
-    for (const entry of unsupportedFromCheck(check)) {
-      unsupportedCounts.set(
-        entry.category,
-        (unsupportedCounts.get(entry.category) ?? 0) + entry.count,
-      );
-    }
-  };
-  collectUnsupported(rootCheck);
-
+  const projectAccounting = emptyAccounting();
   const projectFindings: Finding[] = [];
   for (const [projectName, output] of input.projectPasses) {
-    const check = output.check ?? (output as unknown as FallowCheckSection);
-    collectUnsupported(check);
     const project = input.projects.find((p) => p.packageName === projectName);
-    if (!project) continue;
-    const all = findingsFromCheck(check, [project], 'project-pass');
-    for (const finding of all) {
-      if (!PROJECT_PASS_TYPES.has(finding.type)) continue;
+    if (!project) {
+      throw new Error(
+        `project pass for "${projectName}", which is not a Rush project in this rollup`,
+      );
+    }
+    const { check, accounting } = accountProjectPass(
+      output,
+      project,
+      input.rootFiles,
+      unsupportedCounts,
+    );
+    addAccounting(projectAccounting, accounting);
+    for (const finding of findingsFromCheck(check, [project], 'project-pass')) {
       // Paths from a per-project run are relative to the project folder.
       projectFindings.push({
         ...finding,
@@ -398,6 +510,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
       unsupported,
       rushPlumbing,
       unattributed,
+      accounting: { rootPass: rootAccounting, projectPasses: projectAccounting },
     },
     projects: projectRollups,
   };

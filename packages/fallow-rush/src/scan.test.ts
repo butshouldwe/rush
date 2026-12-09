@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scan, type ProcessRunner } from './scan.js';
+import { PROJECT_PASS_FILTER_ARGS } from './categories.js';
+import { FallowRushError } from './errors.js';
 import { fallowBin } from './fallowBin.js';
 import type { RushRepo } from './types.js';
 
@@ -46,6 +48,8 @@ const fakeExec: ProcessRunner = (bin, args, cwd) => {
     return {
       status: isWebApp ? 1 : 0,
       stdout: JSON.stringify({
+        kind: 'dead-code',
+        schema_version: 11,
         total_issues: isWebApp ? 1 : 0,
         summary: {},
         unused_files: [],
@@ -62,7 +66,7 @@ const fakeExec: ProcessRunner = (bin, args, cwd) => {
     status: 0,
     stdout: JSON.stringify({
       kind: 'combined',
-      schema_version: 7,
+      schema_version: 16,
       check: {
         total_issues: 2,
         summary: {},
@@ -200,5 +204,244 @@ describe('scan (orchestration via injected runner)', () => {
     expect(() => scan(missingRepo, {}, fakeExec)).toThrow(
       /project "missing".*projects[/\\]missing.*cannot be resolved/s,
     );
+  });
+});
+
+/** A runner whose root pass returns `root` and whose project passes run the
+ * default fake; git answers as usual. */
+function rootReturns(root: ReturnType<ProcessRunner>): ProcessRunner {
+  return (bin, args, cwd) =>
+    bin === 'git' || args[1] === 'dead-code' ? fakeExec(bin, args, cwd) : root;
+}
+
+function scanError(run: () => unknown): FallowRushError {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof FallowRushError) return error;
+    throw error;
+  }
+  throw new Error('expected the scan to fail');
+}
+
+describe('scan fails closed on what fallow reports', () => {
+  it('rejects fallow’s error document instead of reading it as zero findings', () => {
+    const error = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({
+          status: 2,
+          stdout: JSON.stringify({
+            error: true,
+            message: 'invalid type: integer, expected a sequence in /repo/.fallowrc.json',
+            exit_code: 2,
+            code: 'FALLOW_CONFIG_INVALID',
+            help: 'Fix the config.',
+          }),
+          stderr: '',
+        }),
+      ),
+    );
+    expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect(error.exitCode).toBe(1);
+    expect(error.message).toMatch(
+      /failed in .* \(exit 2\) \[FALLOW_CONFIG_INVALID\]: invalid type/,
+    );
+    expect(error.message).toContain('Fix the config.');
+  });
+
+  it('rejects an error document even when fallow exits 0', () => {
+    const error = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({ status: 0, stdout: '{"error":true,"message":"boom"}', stderr: '' }),
+      ),
+    );
+    expect(error.message).toContain('boom');
+  });
+
+  it('rejects a JSON result with an exit code other than 0 or 1', () => {
+    const error = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({ status: 101, stdout: '{"kind":"combined","check":{}}', stderr: 'panicked' }),
+      ),
+    );
+    expect(error.message).toMatch(/exited 101 .*only exit codes 0 and 1 carry a result.*panicked/s);
+  });
+
+  it('names the signal when fallow is killed', () => {
+    const error = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({ status: null, signal: 'SIGKILL', stdout: '', stderr: '' }),
+      ),
+    );
+    expect(error.message).toContain('produced no JSON');
+    const withJson = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({ status: null, signal: 'SIGKILL', stdout: '{"kind":"combined"}', stderr: '' }),
+      ),
+    );
+    expect(withJson.message).toContain('was killed by SIGKILL');
+  });
+
+  it('rejects a report of the wrong kind', () => {
+    const error = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({ status: 0, stdout: '{"kind":"health","check":{}}', stderr: '' }),
+      ),
+    );
+    expect(error.message).toContain('returned a "health" document');
+    expect(error.message).toContain('expected "combined"');
+  });
+
+  it('rejects a combined report without a dead-code section', () => {
+    const error = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({ status: 0, stdout: '{"kind":"combined","schema_version":16}', stderr: '' }),
+      ),
+    );
+    expect(error.message).toContain('no dead-code section');
+  });
+
+  it('rejects a report at a schema version this build does not read', () => {
+    const rootError = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({
+          status: 0,
+          stdout: '{"kind":"combined","schema_version":17,"check":{"total_issues":0}}',
+          stderr: '',
+        }),
+      ),
+    );
+    expect(rootError.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect(rootError.message).toMatch(
+      /"combined" report at schema_version 17 .*this build reads 16/,
+    );
+
+    const projectError = scanError(() =>
+      scan(repoFixture(), {}, (bin, args, cwd) => {
+        const base = fakeExec(bin, args, cwd);
+        if (args[1] !== 'dead-code') return base;
+        const { schema_version: _dropped, ...document } = JSON.parse(base.stdout) as Record<
+          string,
+          unknown
+        >;
+        return { ...base, stdout: JSON.stringify(document) };
+      }),
+    );
+    expect(projectError.message).toMatch(/"dead-code" report at schema_version null .*reads 11/);
+  });
+
+  it('a --changed-since ref fallow did not apply exits 2 with fallow’s reason', () => {
+    const notApplied = {
+      'changed-since': {
+        status: 'not-applied',
+        affects: 'scope',
+        requested: 'origin/main',
+        reason: 'git-failed',
+        message: "--changed-since 'origin/main' was ignored because fatal: bad revision",
+      },
+    };
+    const runner: ProcessRunner = (bin, args, cwd) => {
+      const base = fakeExec(bin, args, cwd);
+      if (bin === 'git') return base;
+      const document = JSON.parse(base.stdout) as Record<string, unknown>;
+      return { ...base, stdout: JSON.stringify({ ...document, request_outcomes: notApplied }) };
+    };
+    const error = scanError(() => scan(repoFixture(), { changedSince: 'origin/main' }, runner));
+    expect(error.code).toBe('FALLOW_RUSH_REF_NOT_APPLIED');
+    expect(error.exitCode).toBe(2);
+    expect(error.message).toContain('"origin/main" was not applied (git-failed)');
+    expect(error.message).toContain('analysed the whole repository');
+    expect(error.message).toContain('bad revision');
+  });
+
+  it('a requested --changed-since that fallow says nothing about fails closed', () => {
+    const error = scanError(() => scan(repoFixture(), { changedSince: 'HEAD' }, fakeExec));
+    expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect(error.message).toContain('did not report whether --changed-since was applied');
+  });
+
+  it('restricts the project pass to dependency hygiene and forwards --changed-since', () => {
+    const applied = { 'changed-since': { status: 'applied', affects: 'scope', requested: 'HEAD' } };
+    const projectArgs: string[][] = [];
+    const runner: ProcessRunner = (bin, args, cwd) => {
+      const base = fakeExec(bin, args, cwd);
+      if (bin === 'git') return base;
+      if (args[1] === 'dead-code') projectArgs.push(args.slice(1));
+      const document = JSON.parse(base.stdout) as Record<string, unknown>;
+      return { ...base, stdout: JSON.stringify({ ...document, request_outcomes: applied }) };
+    };
+    const rollup = scan(repoFixture(), { changedSince: 'HEAD', projects: ['web-app'] }, runner);
+    expect(rollup.changedSince).toBe('HEAD');
+    expect(projectArgs).toEqual([
+      [
+        'dead-code',
+        ...PROJECT_PASS_FILTER_ARGS,
+        '--changed-since',
+        'HEAD',
+        '--format',
+        'json',
+        '--quiet',
+      ],
+    ]);
+  });
+
+  it('lists the root files only when a project pass points at a source file', () => {
+    const calls: string[] = [];
+    const runner: ProcessRunner = (bin, args, cwd) => {
+      if (bin !== 'git') calls.push(args[1] ?? '');
+      if (args[1] === 'list') {
+        return {
+          status: 0,
+          stdout: JSON.stringify({ file_count: 1, files: ['projects/web-app/src/index.js'] }),
+          stderr: '',
+        };
+      }
+      if (args[1] === 'dead-code' && cwd.endsWith('web-app')) {
+        return {
+          status: 1,
+          stdout: JSON.stringify({
+            kind: 'dead-code',
+            schema_version: 11,
+            total_issues: 2,
+            unlisted_dependencies: [
+              { package_name: 'kept', imported_from: [{ path: 'src/index.js', line: 1, col: 0 }] },
+              {
+                package_name: 'ignored',
+                imported_from: [{ path: 'fixtures/x/index.js', line: 1, col: 0 }],
+              },
+            ],
+          }),
+          stderr: '',
+        };
+      }
+      return fakeExec(bin, args, cwd);
+    };
+    const rollup = scan(repoFixture(), {}, runner);
+    expect(calls.filter((call) => call === 'list')).toHaveLength(1);
+    const webApp = rollup.projects.find((p) => p.project === 'web-app')!;
+    expect(webApp.findings.map((f) => f.detail)).toEqual([
+      '`kept` is imported but not declared in package.json',
+    ]);
+    expect(rollup.monorepo.accounting.projectPasses.excluded).toBe(1);
+
+    calls.length = 0;
+    scan(repoFixture(), {}, fakeExec);
+    expect(calls).not.toContain('list');
   });
 });

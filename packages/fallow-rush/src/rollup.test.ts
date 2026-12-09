@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { FallowRushError } from './errors.js';
 import {
   attributePath,
   buildRollup,
@@ -30,7 +31,7 @@ function emptyCheck(): FallowCheckSection {
 function rootCheck(): FallowCheckSection {
   return {
     ...emptyCheck(),
-    total_issues: 6,
+    total_issues: 4,
     unused_files: ['common/scripts/install-run.js', 'common/scripts/install-run-rush.js'],
     unused_exports: [{ path: 'projects/lib-b/src/index.js', export_name: 'deadHelper', line: 8 }],
     circular_dependencies: [
@@ -209,6 +210,13 @@ describe('buildRollup (the fixture acceptance shape)', () => {
     expect(keys).toEqual([...keys].toSorted((a, b) => a.localeCompare(b)));
   });
 
+  it('accounts for both passes: reachability entries of a project pass are excluded, counted', () => {
+    expect(rollup.monorepo.accounting).toEqual({
+      rootPass: { total: 4, mapped: 4, unsupported: 0, excluded: 0 },
+      projectPasses: { total: 2, mapped: 1, unsupported: 0, excluded: 1 },
+    });
+  });
+
   it('surfaces nonempty unmapped categories under monorepo.unsupported', () => {
     const unsupportedRollup = buildRollup({
       fallowVersion: '3.54.0',
@@ -218,6 +226,7 @@ describe('buildRollup (the fixture acceptance shape)', () => {
       projects,
       rootPass: {
         ...emptyCheck(),
+        total_issues: 2,
         summary: { policy_violations: 2 },
         policy_violations: [{ path: 'one' }, { path: 'two' }],
       },
@@ -226,18 +235,132 @@ describe('buildRollup (the fixture acceptance shape)', () => {
     expect(unsupportedRollup.monorepo.unsupported).toEqual([
       { category: 'policy_violations', count: 2 },
     ]);
+    expect(unsupportedRollup.monorepo.accounting.rootPass).toEqual({
+      total: 2,
+      mapped: 0,
+      unsupported: 2,
+      excluded: 0,
+    });
   });
 
-  it('surfaces a summary category the fixed list never named', () => {
-    const laterRollup = buildRollup({
+  it('fails when fallow counts findings the plugin cannot see (accounting invariant)', () => {
+    // fallow's summary folds devDependencies into unused_dependencies, so a
+    // count read from the summary is not a category count: only entries in
+    // category arrays are, and they must add up to total_issues.
+    const build = (rootPass: FallowCheckSection) => () =>
+      buildRollup({
+        fallowVersion: '3.54.0',
+        gitSha: 'a'.repeat(40),
+        changedSince: null,
+        projectsFilter: null,
+        projects,
+        rootPass,
+        projectPasses: new Map(),
+      });
+    expect(build({ ...emptyCheck(), total_issues: 3, summary: { unlisted_binaries: 3 } })).toThrow(
+      /root pass: fallow counted 3 finding\(s\), but its categories hold 0/,
+    );
+    expect(
+      build({ ...emptyCheck(), total_issues: 1, brand_new_category: [{ path: 'x' }] }),
+    ).toThrow(/other arrays in the output: brand_new_category \(1\)/);
+    try {
+      build({ ...emptyCheck(), total_issues: 1 })();
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(FallowRushError);
+      expect((error as FallowRushError).code).toBe('FALLOW_RUSH_ACCOUNTING_MISMATCH');
+      expect((error as FallowRushError).exitCode).toBe(1);
+    }
+  });
+
+  it('maps unused dev and optional dependencies and attributes unlisted ones by import site', () => {
+    const findings = findingsFromCheck(
+      {
+        ...emptyCheck(),
+        total_issues: 3,
+        unused_dev_dependencies: [
+          { package_name: 'is-odd', path: 'projects/web-app/package.json' },
+        ],
+        unused_optional_dependencies: [
+          { package_name: 'fsevents', path: 'projects/lib-b/package.json' },
+        ],
+        unlisted_dependencies: [
+          {
+            package_name: 'chalk',
+            imported_from: [
+              { path: 'projects/lib-c/src/a.js', line: 1, col: 0 },
+              { path: 'projects/lib-c/src/b.js', line: 1, col: 0 },
+            ],
+          },
+        ],
+      },
+      projects,
+      'root-pass',
+    );
+    expect(findings).toEqual([
+      {
+        type: 'unused-dev-dependency',
+        project: 'web-app',
+        path: 'projects/web-app/package.json',
+        detail: 'devDependency `is-odd` is declared but never imported',
+        source: 'root-pass',
+      },
+      {
+        type: 'unused-optional-dependency',
+        project: 'lib-b',
+        path: 'projects/lib-b/package.json',
+        detail: 'optionalDependency `fsevents` is declared but never imported',
+        source: 'root-pass',
+      },
+      {
+        type: 'unlisted-dependency',
+        project: 'lib-c',
+        path: 'projects/lib-c/src/a.js',
+        detail: '`chalk` is imported but not declared in package.json (2 import sites)',
+        source: 'root-pass',
+      },
+    ]);
+  });
+
+  it('keeps only in-scope project-pass entries when given the root file set', () => {
+    const scoped = buildRollup({
       fallowVersion: '3.54.0',
       gitSha: 'a'.repeat(40),
       changedSince: null,
       projectsFilter: null,
       projects,
-      rootPass: { ...emptyCheck(), summary: { total_issues: 3, unlisted_binaries: 3 } },
-      projectPasses: new Map(),
+      rootPass: emptyCheck(),
+      projectPasses: new Map([
+        [
+          'web-app',
+          {
+            ...emptyCheck(),
+            total_issues: 5,
+            unused_dependencies: [
+              { package_name: 'mri', path: 'package.json' },
+              { package_name: 'lodash', path: 'fixtures/bad/package.json' },
+            ],
+            unlisted_dependencies: [
+              { package_name: 'kept', imported_from: [{ path: 'src/index.js' }] },
+              { package_name: 'ignored', imported_from: [{ path: 'fixtures/bad/index.js' }] },
+            ],
+            type_only_dependencies: [{ package_name: 'nested', path: 'fixtures/bad/package.json' }],
+          },
+        ],
+      ]),
+      rootFiles: new Set(['projects/web-app/src/index.js']),
     });
-    expect(laterRollup.monorepo.unsupported).toEqual([{ category: 'unlisted_binaries', count: 3 }]);
+    const webApp = scoped.projects.find((p) => p.project === 'web-app')!;
+    expect(webApp.findings.map((f) => `${f.type} ${f.path}`)).toEqual([
+      'unlisted-dependency projects/web-app/src/index.js',
+      'unused-dependency projects/web-app/package.json',
+    ]);
+    expect(scoped.monorepo.unsupported).toEqual([]);
+    expect(scoped.monorepo.accounting.projectPasses).toEqual({
+      total: 5,
+      mapped: 2,
+      unsupported: 0,
+      excluded: 3,
+    });
   });
 });

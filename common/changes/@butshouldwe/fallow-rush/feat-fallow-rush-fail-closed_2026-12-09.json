@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Fail closed instead of reporting zero findings, and account for every finding Fallow counts. Breaking: a run whose Fallow config is invalid, or whose Fallow output is an error, the wrong kind of report, a report at a schema version this build does not read, or comes with an exit code other than 0 or 1, now exits 1 with FALLOW_RUSH_ENGINE_ERROR (it used to exit 0 with 0 findings). A --changed-since ref that Fallow could not apply (unknown ref, shallow clone) now exits 2 with FALLOW_RUSH_REF_NOT_APPLIED and writes no report (it used to label a whole-repository scan with the ref). Unused devDependencies and optionalDependencies are now reported (unused-dev-dependency, unused-optional-dependency), so totals can grow. Each pass must account for Fallow's own total_issues (mapped, unsupported, or excluded, recorded in the new monorepo.accounting); a mismatch exits 1 with FALLOW_RUSH_ACCOUNTING_MISMATCH. The category list now comes from the pinned Fallow's issue-registry.json. The per-project pass is restricted to dependency categories and keeps only findings the root config would see: the project's own package.json, and import sites in files the root pass discovers, so root ignorePatterns now apply and nested fixture manifests no longer produce findings. Unlisted dependencies are attributed to their first import site instead of the project folder.",
+      "type": "minor",
+      "packageName": "@butshouldwe/fallow-rush"
+    }
+  ],
+  "packageName": "@butshouldwe/fallow-rush",
+  "email": "chief@butshouldwe.com"
+}

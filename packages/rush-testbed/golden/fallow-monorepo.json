@@ -5,11 +5,12 @@
   "changedSince": null,
   "projectsFilter": null,
   "monorepo": {
-    "totalFindings": 4,
+    "totalFindings": 5,
     "byType": {
       "unused-export": 2,
       "circular-dependency": 1,
-      "unused-dependency": 1
+      "unused-dependency": 1,
+      "unused-dev-dependency": 1
     },
     "dupes": {
       "clone-groups": 1,
@@ -63,7 +64,21 @@
         "source": "root-pass"
       }
     ],
-    "unattributed": []
+    "unattributed": [],
+    "accounting": {
+      "rootPass": {
+        "total": 8,
+        "mapped": 7,
+        "unsupported": 1,
+        "excluded": 0
+      },
+      "projectPasses": {
+        "total": 2,
+        "mapped": 2,
+        "unsupported": 0,
+        "excluded": 0
+      }
+    }
   },
   "projects": [
     {
@@ -154,7 +169,8 @@
       "project": "web-app",
       "projectFolder": "projects/web-app",
       "counts": {
-        "unused-dependency": 1
+        "unused-dependency": 1,
+        "unused-dev-dependency": 1
       },
       "findings": [
         {
@@ -162,6 +178,13 @@
           "project": "web-app",
           "path": "projects/web-app/package.json",
           "detail": "dependency `mri` is declared but never imported",
+          "source": "project-pass"
+        },
+        {
+          "type": "unused-dev-dependency",
+          "project": "web-app",
+          "path": "projects/web-app/package.json",
+          "detail": "devDependency `build-tool` is declared but never imported",
           "source": "project-pass"
         }
       ]

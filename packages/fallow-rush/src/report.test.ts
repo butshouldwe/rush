@@ -43,6 +43,10 @@ function rollupWith(
       unsupported: [],
       rushPlumbing: [],
       unattributed: [],
+      accounting: {
+        rootPass: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+        projectPasses: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+      },
     },
     projects: projects.map((p) => ({
       project: p.name,

@@ -95,6 +95,24 @@ so it never happens silently (see below).
 
 Semantics worth knowing:
 
+- **Fail closed**: a run either reports what Fallow found or fails with a
+  stable code; it never reports zero findings because Fallow could not run.
+  Every Fallow response must be a JSON report of the expected kind, at the
+  schema version this build reads, with exit code 0 or 1. Fallow's error
+  document (an invalid `.fallowrc.json`, say) is
+  `FALLOW_RUSH_ENGINE_ERROR`, exit 1, with Fallow's message. A
+  `--changed-since` ref that Fallow could not apply (unknown ref, shallow
+  clone) is `FALLOW_RUSH_REF_NOT_APPLIED`, exit 2: Fallow analysed the whole
+  repository instead, so no report is written rather than one labelled with a
+  scope it does not have. Both hold with or without `--fail-on-findings`.
+- **Accounting**: every finding Fallow counts in a pass's `total_issues` is
+  mapped to a finding, listed under `monorepo.unsupported`, or excluded with a
+  count. `monorepo.accounting` records the four numbers per pass, and a pass
+  whose categories do not add up to Fallow's total fails with
+  `FALLOW_RUSH_ACCOUNTING_MISMATCH` (exit 1). The category list comes from the
+  pinned Fallow's own `issue-registry.json`, so a category a later Fallow adds
+  shows up as unsupported. Unused `devDependencies` and `optionalDependencies`
+  are mapped (`unused-dev-dependency`, `unused-optional-dependency`).
 - **Counting**: `monorepo.totalFindings`/`byType` count *distinct problems* -
   a cross-package cycle appears in every involved project's rollup but counts
   once at the monorepo level.
@@ -139,9 +157,19 @@ Shared with `@butshouldwe/sbom-rush` - both tools use one family vocabulary:
 | Exit | Meaning |
 |---|---|
 | `0` | ok |
-| `1` | runtime failure (scan or report-write failed) |
-| `2` | usage/config error (bad flags, outside a Rush repo, `--out`+`--report` both given, scope-clobber refusal) |
+| `1` | runtime failure: Fallow failed or returned no usable result, a pass's findings do not add up to Fallow's total, or the scan or report write failed |
+| `2` | usage/config error (bad flags, outside a Rush repo, `--out`+`--report` both given, scope-clobber refusal), or Fallow could not apply `--changed-since` |
 | `3` | gate tripped - `--fail-on-findings` found attributed findings or nonempty unsupported categories |
+
+Scan failures print a stable code before the message
+(`fallow-rush: FALLOW_RUSH_ENGINE_ERROR: …`); library callers of `scan()` get
+a `FallowRushError` with `code` and `exitCode`:
+
+| Code | Exit | Meaning | Next step |
+|---|---|---|---|
+| `FALLOW_RUSH_ENGINE_ERROR` | 1 | Fallow failed, printed no JSON, exited with a code other than 0 or 1, or returned the wrong kind of report or an unknown schema version | Read Fallow's message; fix the config it names, or check that the installed Fallow is the pinned one |
+| `FALLOW_RUSH_REF_NOT_APPLIED` | 2 | Fallow ignored `--changed-since` | Fetch the ref (CI: full history), or drop the flag |
+| `FALLOW_RUSH_ACCOUNTING_MISMATCH` | 1 | A pass's categories do not add up to Fallow's total | The installed Fallow does not match the pin; reinstall the autoinstaller |
 
 ## The two-pass model (why not just run fallow once?)
 
@@ -151,10 +179,23 @@ Verified against a real Rush fixture:
   reachability - unused exports ("does *anything in the monorepo* import
   this?"), unused files, cross-package import cycles. Fallow discovers Rush
   workspaces natively.
-- **Per-project pass** (`fallow dead-code` in each project): package.json
-  dependency hygiene (unused/unlisted/dev-in-prod dependencies), which root
-  runs don't compute for sub-workspace manifests. Reachability findings from
-  this pass are **discarded** - a lone project can't see its consumers.
+- **Per-project pass** (`fallow dead-code --unused-deps --unlisted-deps
+  --unlisted-binaries` in each project): package.json dependency hygiene
+  (unused, unlisted, dev-in-prod dependencies), which a root run doesn't
+  compute when the root has no `package.json` (the Rush layout). It is
+  restricted to those categories because a lone project can't see its
+  consumers; reachability is the root pass's job.
+
+Fallow run from a project folder still reads the root `.fallowrc.json`, but
+matches its root-relative globs against project-relative paths, so root
+`ignorePatterns` stop matching there. The plugin therefore keeps a
+project-pass finding only where the root pass would see it: declared in the
+project's own `package.json` (not a nested one, such as a test fixture's), or
+imported from a file the root pass discovers (`fallow list --files` at the
+root, run only when a project pass reports an import site). The rest is
+excluded and counted in `monorepo.accounting.projectPasses.excluded`. One gap
+remains: a dependency imported only from a root-ignored file still looks used
+to the project pass, so it is not reported as unused.
 
 Recommended root config for a Rush repo (`.fallowrc.json`):
 
