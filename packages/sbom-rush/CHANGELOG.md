@@ -1,6 +1,14 @@
 # Change Log - @butshouldwe/sbom-rush
 
-This log was last generated on Sun, 22 Nov 2026 18:27:27 GMT and should not be manually modified.
+This log was last generated on Wed, 09 Dec 2026 02:57:00 GMT and should not be manually modified.
+
+## 0.1.3
+Wed, 09 Dec 2026 02:57:00 GMT
+
+### Patches
+
+- Exclude the sbom-rush test phase from build-cache restore: its Windows-quoting parity pin reads worktree-rush's tracked source, which Rush's cache cannot see. No package changes.
+- Split the manifest publication cluster (atomic write, output ownership, merge, publication lock) out of run.ts into manifest.ts; the public surface is unchanged.
 
 ## 0.1.2
 Sun, 22 Nov 2026 18:27:27 GMT
