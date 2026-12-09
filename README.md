@@ -1,5 +1,7 @@
 # rush
 
+Status: maintained
+
 Rush plugin monorepo: four publishable [Rush](https://rushjs.io) plugins and
 the private testbed that integration-tests them against real Rush machinery.
 
@@ -49,7 +51,8 @@ devDependencies exist for build ordering only, never as imports.
 ## Contributing
 
 Human contributors: read [`CONTRIBUTING.md`](CONTRIBUTING.md) — branch/PR
-flow, required change files, and the CI gates.
+flow, required change files, and the CI gates. See
+[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) for community expectations.
 
 For public-export policy and registry configuration, see
 [`docs/public-export.md`](docs/public-export.md). Automated contributors use
