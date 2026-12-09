@@ -118,6 +118,9 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, cwd: process.cwd() }) + '\\n');
+// \`npm stage publish\` takes publish's arguments but leaves the version private.
+const staging = args[0] === 'stage' && args[1] === 'publish';
+if (staging) args.shift();
 const db = JSON.parse(fs.readFileSync(${JSON.stringify(statePath)}, 'utf8'));
 if (args[0] === '--version') { console.log(${JSON.stringify(version)}); process.exit(0); }
 if (args[0] === 'view') {
@@ -155,7 +158,18 @@ if (args[0] === 'publish') {
   const m = /^(.*)-(\\d+\\.\\d+\\.\\d+)\\.tgz$/.exec(tgz);
   const spec = Object.keys(db.state).find((k) => k.endsWith('@' + m[2]) && db.state[k] === 'E404' && k.replace(/[@/]/g, (c) => c === '@' ? '' : '-').startsWith(m[1]));
   const how = db.onPublish[spec] || {};
-  if (how.fail) { console.error('npm error code E403'); process.exit(1); }
+  if (how.fail) {
+    console.error('npm error code E403');
+    console.error('npm error 403 Forbidden - authorization: Bearer npm_canary_value');
+    process.exit(1);
+  }
+  if (staging) {
+    db.staged = db.staged || {};
+    db.staged[spec] = true;
+    fs.writeFileSync(${JSON.stringify(statePath)}, JSON.stringify(db));
+    console.log('+ ' + spec + ' (staged with id stg-' + Object.keys(db.staged).length + ')');
+    process.exit(0);
+  }
   if (how.lagReads) {
     db.lag = db.lag || {};
     db.lag[spec] = { n: how.lagReads, as: how.lagAs || 'E404' };
@@ -812,6 +826,162 @@ test('dry run verifies an existing version, skips it, and packs the rest', async
   }
 });
 
+// --------------------------------------------------------------- stage
+
+const stageCalls = (calls) => calls().filter((a) => a[0] === 'stage' && a[1] === 'publish');
+
+test('stage sends each absent package to npm stage publish with --provenance, in order', async () => {
+  const { base, out, manifest } = await packTwo();
+  const npm = stubNpm(base, {
+    version: '11.21.3',
+    state: { '@butshouldwe/alpha@1.2.3': 'E404', '@butshouldwe/beta@1.2.3': 'E404' },
+  });
+  const r = await run(['publish', out, '--stage'], {
+    env: { ...npm.env, RELEASE_MANIFEST: JSON.stringify(manifest) },
+  });
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  const stages = stageCalls(npm.calls);
+  assert.deepEqual(
+    stages.map((a) => basename(a[2])),
+    manifest.map((e) => e.file),
+  );
+  for (const a of stages) {
+    assert.ok(a.includes('--provenance'), `missing --provenance: ${a.join(' ')}`);
+    assert.ok(a.includes('--ignore-scripts'));
+    assert.ok(a.includes('--access') && a[a.indexOf('--access') + 1] === 'public');
+    assert.ok(!a.includes('--dry-run'));
+  }
+  assert.equal(publishCalls(npm.calls).length, 0, 'staging must never publish directly');
+  assert.match(r.stdout, /staged @butshouldwe\/alpha@1\.2\.3 \(stage id stg-1\)/);
+  assert.match(r.stdout, /npm stage approve stg-2/);
+  assert.match(r.stdout, /published=0 skipped=0 staged=2/);
+  // A staged version is private: no post-publish wait, one read per package.
+  assert.equal(viewCalls(npm.calls, '@butshouldwe/alpha@1.2.3').length, 1);
+});
+
+test('stage skips a version already public with the same bytes and stages the rest', async () => {
+  const { base, out, manifest } = await packTwo();
+  const srv = await tarballServer(out);
+  try {
+    const npm = stubNpm(base, {
+      version: '11.21.3',
+      state: {
+        '@butshouldwe/alpha@1.2.3': {
+          present: { integrity: manifest[0].integrity, tarball: srv.registry + manifest[0].file },
+        },
+        '@butshouldwe/beta@1.2.3': 'E404',
+      },
+    });
+    const r = await run(['publish', out, '--stage', '--registry', srv.registry], {
+      env: { ...npm.env, RELEASE_MANIFEST: JSON.stringify(manifest) },
+    });
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.deepEqual(stageCalls(npm.calls).map((a) => basename(a[2])), [manifest[1].file]);
+    assert.match(r.stdout, /published=0 skipped=1 staged=1/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('stage refuses an npm older than staged publishing needs', async () => {
+  const { base, out, manifest } = await packTwo();
+  const npm = stubNpm(base, {
+    version: '11.14.9',
+    state: { '@butshouldwe/alpha@1.2.3': 'E404', '@butshouldwe/beta@1.2.3': 'E404' },
+  });
+  const r = await run(['publish', out, '--stage'], {
+    env: { ...npm.env, RELEASE_MANIFEST: JSON.stringify(manifest) },
+  });
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /11\.15\.0/);
+  assert.equal(stageCalls(npm.calls).length, 0);
+});
+
+test('--stage is refused outside publish mode', async () => {
+  const { out, manifest } = await packTwo();
+  const r = await run(['verify', out, '--stage'], {
+    env: { RELEASE_MANIFEST: JSON.stringify(manifest) },
+  });
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /--stage applies to publish only/);
+});
+
+test('a failed npm command reports its npm error code and nothing else from stderr', async () => {
+  const { base, out, manifest } = await packTwo();
+  const npm = stubNpm(base, {
+    version: '11.21.3',
+    state: { '@butshouldwe/alpha@1.2.3': 'E404', '@butshouldwe/beta@1.2.3': 'E404' },
+    onPublish: { '@butshouldwe/alpha@1.2.3': { fail: true } },
+  });
+  const r = await run(['publish', out, '--stage'], {
+    env: { ...npm.env, RELEASE_MANIFEST: JSON.stringify(manifest) },
+  });
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /npm\/tar command failed \(npm error code E403\); release stopped/);
+  assert.doesNotMatch(r.stderr + r.stdout, /npm_canary_value|Bearer/);
+  assert.equal(stageCalls(npm.calls).length, 1, 'stops before later packages');
+});
+
+// -------------------------------------------------------------- verify
+
+test('verify passes when every version is public with the inspected bytes and provenance', async () => {
+  const { base, out, manifest } = await packTwo();
+  const srv = await tarballServer(out);
+  const provenance = { url: 'x', provenance: { predicateType: 'https://slsa.dev/provenance/v1' } };
+  try {
+    const state = Object.fromEntries(
+      manifest.map((e) => [
+        `${e.name}@${e.version}`,
+        { present: { integrity: e.integrity, tarball: srv.registry + e.file, attestations: provenance } },
+      ]),
+    );
+    const npm = stubNpm(base, { state });
+    const r = await run(['verify', out, '--registry', srv.registry], {
+      env: { ...npm.env, RELEASE_MANIFEST: JSON.stringify(manifest) },
+    });
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /verified @butshouldwe\/beta@1\.2\.3/);
+    assert.match(r.stdout, /verified=2/);
+    assert.equal(publishCalls(npm.calls).length + stageCalls(npm.calls).length, 0);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('verify fails, naming approval, when a version is not public yet', async () => {
+  const { base, out, manifest } = await packTwo();
+  const npm = stubNpm(base, {
+    state: { '@butshouldwe/alpha@1.2.3': 'E404', '@butshouldwe/beta@1.2.3': 'E404' },
+  });
+  const r = await run(['verify', out], {
+    env: { ...npm.env, RELEASE_MANIFEST: JSON.stringify(manifest) },
+  });
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /alpha@1\.2\.3 is not public yet; approve its staged version first/);
+  assert.equal(publishCalls(npm.calls).length + stageCalls(npm.calls).length, 0);
+});
+
+test('verify fails when an approved version has no provenance', async () => {
+  const { base, out, manifest } = await packTwo();
+  const srv = await tarballServer(out);
+  try {
+    const state = Object.fromEntries(
+      manifest.map((e) => [
+        `${e.name}@${e.version}`,
+        { present: { integrity: e.integrity, tarball: srv.registry + e.file } },
+      ]),
+    );
+    const npm = stubNpm(base, { state });
+    const r = await run(['verify', out, '--registry', srv.registry], {
+      env: { ...npm.env, RELEASE_MANIFEST: JSON.stringify(manifest) },
+    });
+    assert.notEqual(r.code, 0);
+    assert.match(r.stderr, /alpha@1\.2\.3 provenance missing/);
+  } finally {
+    await srv.close();
+  }
+});
+
 // ------------------------------------------------------ workflow policy
 //
 // The workflow is plain YAML that this repo owns. These checks read it as
@@ -851,7 +1021,7 @@ test('workflow: only the gated publish job can mint an OIDC token', () => {
   assert.match(publish, /^ {4}needs: build$/m);
   assert.match(
     publish,
-    /^ {4}if: \$\{\{ !inputs\.dry_run && github\.ref == 'refs\/heads\/main' \}\}$/m,
+    /^ {4}if: \$\{\{ !inputs\.dry_run && inputs\.action != 'verify' && github\.ref == 'refs\/heads\/main' \}\}$/m,
   );
   assert.doesNotMatch(jobBlock('build'), /id-token|environment:/);
 });
@@ -859,8 +1029,27 @@ test('workflow: only the gated publish job can mint an OIDC token', () => {
 test('workflow: the token-holding job installs and builds nothing', () => {
   const publish = jobBlock('publish');
   assert.doesNotMatch(publish, /pnpm|npm (ci|install)|install-run-rush|action-setup/);
-  assert.match(publish, /node scripts\/release-npm\.mjs publish "\$RUNNER_TEMP\/release"$/m);
+  assert.match(
+    publish,
+    /^ {12}stage\) node scripts\/release-npm\.mjs publish "\$RUNNER_TEMP\/release" --stage ;;$/m,
+  );
+  assert.match(
+    publish,
+    /^ {12}publish\) node scripts\/release-npm\.mjs publish "\$RUNNER_TEMP\/release" ;;$/m,
+  );
   assert.match(publish, /RELEASE_MANIFEST: \$\{\{ needs\.build\.outputs\.manifest \}\}/);
+  // The dispatch input reaches the shell through env, never interpolated.
+  assert.match(publish, /^ {10}RELEASE_ACTION: \$\{\{ inputs\.action \}\}$/m);
+  assert.doesNotMatch(code, /run:.*\$\{\{\s*inputs\./);
+});
+
+test('workflow: stages by default, and verify runs without OIDC', () => {
+  assert.match(code, /^ {6}action:\n(?: {8}.*\n)*? {8}type: choice\n/m);
+  assert.match(code, /^ {6}action:\n(?: {8}.*\n|(?: {10}.*\n))*? {8}default: stage\n/m);
+  const build = jobBlock('build');
+  assert.match(build, /if: \$\{\{ inputs\.action == 'verify' \}\}/);
+  assert.match(build, /node scripts\/release-npm\.mjs verify "\$RUNNER_TEMP\/release"$/m);
+  assert.doesNotMatch(build, /id-token|environment:/);
 });
 
 test('workflow: manual trigger only, dry run by default', () => {

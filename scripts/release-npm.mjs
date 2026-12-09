@@ -1,5 +1,15 @@
 // Release the exact tarballs inspected by the build job, without npm tokens.
-// Node 26, npm >=11.5.1. No third-party imports or package lifecycle scripts.
+// Node 26, npm >=11.5.1 (>=11.15.0 to stage). No third-party imports or
+// package lifecycle scripts.
+//
+// Modes:
+//   pack <dir> --repository <owner/repo> <packages...>
+//   publish <dir> [--dry-run] [--stage]   publish or stage what pack recorded
+//   verify <dir>                          after approval: public, same bytes,
+//                                         with provenance
+// --stage runs `npm stage publish`: the version stays private until a
+// maintainer approves it with 2FA, so nothing is verified here; run verify
+// once it is approved.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -11,6 +21,7 @@ const registryIndex = args.indexOf('--registry');
 // A loopback registry is supported for local refusal probes, never in CI.
 const registry = registryIndex < 0 ? 'https://registry.npmjs.org/' : args[registryIndex + 1];
 const dry = args.includes('--dry-run');
+const stage = args.includes('--stage');
 const hash = (bytes, algorithm, encoding) => createHash(algorithm).update(bytes).digest(encoding);
 const sri = (bytes) => 'sha512-' + hash(bytes, 'sha512', 'base64');
 function fail(message) {
@@ -162,8 +173,9 @@ async function settle(entry, { timeout, interval }) {
 }
 
 try {
-  if (!output || !['pack', 'publish'].includes(mode))
-    fail('usage: release-npm.mjs pack|publish <directory>');
+  if (!output || !['pack', 'publish', 'verify'].includes(mode))
+    fail('usage: release-npm.mjs pack|publish|verify <directory>');
+  if (stage && mode !== 'publish') fail('--stage applies to publish only');
   if (process.env.GITHUB_ACTIONS && registry !== 'https://registry.npmjs.org/')
     fail('CI requires public npm');
   const dir = resolve(output);
@@ -220,13 +232,42 @@ try {
         fail(`stored npm token forbidden (${key})`);
     }
     const v = npm(['--version']).trim().split('.').map(Number);
-    if (!(v[0] > 11 || (v[0] === 11 && (v[1] > 5 || (v[1] === 5 && v[2] >= 1)))))
-      fail('npm >=11.5.1 required');
+    const atLeast = (major, minor, patch) =>
+      v[0] > major || (v[0] === major && (v[1] > minor || (v[1] === minor && v[2] >= patch)));
+    if (!atLeast(11, 5, 1)) fail('npm >=11.5.1 required');
+    if (stage && !dry && !atLeast(11, 15, 0)) fail('npm >=11.15.0 required to stage');
+    if (mode === 'verify') {
+      // After a maintainer approves a staged version: it must now be public,
+      // carry the inspected bytes and have provenance. One read each, no wait:
+      // approval is a human step, so a rerun is the retry.
+      for (const e of entries) {
+        const spec = `${e.name}@${e.version}`;
+        let dist;
+        try {
+          dist = view(spec);
+        } catch (err) {
+          if (err instanceof Pending) fail(err.message);
+          throw err;
+        }
+        if (dist === null) fail(`${spec} is not public yet; approve its staged version first`);
+        try {
+          await verify(e, dist, true);
+        } catch (err) {
+          if (err instanceof Pending) fail(`${err.message}; rerun verify shortly`);
+          throw err;
+        }
+      }
+      const summary = `verified=${entries.length}\n`;
+      console.log(summary);
+      if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+      process.exit(0);
+    }
     const wait = {
       timeout: timing('RELEASE_VERIFY_TIMEOUT_MS', 300000),
       interval: timing('RELEASE_VERIFY_INTERVAL_MS', 5000),
     };
     let published = 0,
+      staged = 0,
       skipped = 0;
     for (const e of entries) {
       const spec = `${e.name}@${e.version}`;
@@ -264,8 +305,7 @@ try {
         skipped++;
         continue;
       }
-      npm([
-        'publish',
+      const flags = [
         join(dir, e.file),
         '--ignore-scripts',
         '--access',
@@ -273,17 +313,39 @@ try {
         '--registry',
         registry,
         '--provenance',
-      ]);
+      ];
+      if (stage) {
+        // Same upload and provenance as publish, sent to npm's stage route.
+        // The version stays private, so there is nothing to verify yet.
+        const out = npm(['stage', 'publish', ...flags]);
+        const id = /\(staged with id ([A-Za-z0-9_-]+)\)/.exec(out)?.[1];
+        console.log(
+          `staged ${spec}${id ? ` (stage id ${id})` : ''}; approve it with 2FA ` +
+            `(npm stage approve ${id ?? '<stage-id>'}, or Staged Packages on npmjs.com), ` +
+            'then run verify',
+        );
+        staged++;
+        continue;
+      }
+      npm(['publish', ...flags]);
       published++;
       await settle(e, wait);
     }
-    const summary = `published=${published} skipped=${skipped} dry_run=${dry}\n`;
+    const summary =
+      `published=${published} skipped=${skipped} staged=${staged} dry_run=${dry}\n`;
     console.log(summary);
     if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
   }
 } catch (e) {
   // Child-process failures can carry auth headers. Report the operation,
-  // not stdout/stderr from a failed authenticated publish.
-  console.error(e.status === undefined ? e.message : 'npm/tar command failed; release stopped');
+  // not stdout/stderr from a failed authenticated publish. npm's error code
+  // (E403, E404, EOTP...) is a fixed identifier, never a credential, and it
+  // is what tells a missing trusted-publisher permission from anything else.
+  const code = /^npm error code (E[A-Z0-9_]{2,20})$/m.exec(String(e.stderr ?? ''))?.[1];
+  console.error(
+    e.status === undefined
+      ? e.message
+      : `npm/tar command failed${code ? ` (npm error code ${code})` : ''}; release stopped`,
+  );
   process.exitCode = 1;
 }

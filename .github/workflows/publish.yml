@@ -8,6 +8,17 @@ on:
         description: 'Pack and inspect without publishing'
         type: boolean
         default: true
+      action:
+        description: >-
+          stage: npm stage publish, then approve with 2FA on npm.
+          publish: direct npm publish. verify: check approved versions
+          are public with the inspected bytes and provenance (no OIDC).
+        type: choice
+        options:
+          - stage
+          - publish
+          - verify
+        default: stage
       packages:
         description: 'Space-separated package directories to release'
         type: string
@@ -63,6 +74,11 @@ jobs:
         env:
           RELEASE_MANIFEST: ${{ steps.pack.outputs.manifest }}
         run: node scripts/release-npm.mjs publish "$RUNNER_TEMP/release" --dry-run
+      - name: Verify approved versions anonymously
+        if: ${{ inputs.action == 'verify' }}
+        env:
+          RELEASE_MANIFEST: ${{ steps.pack.outputs.manifest }}
+        run: node scripts/release-npm.mjs verify "$RUNNER_TEMP/release"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-release
@@ -72,7 +88,7 @@ jobs:
 
   publish:
     needs: build
-    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    if: ${{ !inputs.dry_run && inputs.action != 'verify' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: npm-release
     permissions:
@@ -90,7 +106,14 @@ jobs:
         with:
           name: npm-release
           path: ${{ runner.temp }}/release/
-      - name: Publish inspected tarballs with OIDC, then read them anonymously
+      - name: Stage or publish inspected tarballs with OIDC
         env:
           RELEASE_MANIFEST: ${{ needs.build.outputs.manifest }}
-        run: node scripts/release-npm.mjs publish "$RUNNER_TEMP/release"
+          RELEASE_ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_ACTION" in
+            stage) node scripts/release-npm.mjs publish "$RUNNER_TEMP/release" --stage ;;
+            publish) node scripts/release-npm.mjs publish "$RUNNER_TEMP/release" ;;
+            *) echo "invalid action: $RELEASE_ACTION" >&2; exit 2 ;;
+          esac
