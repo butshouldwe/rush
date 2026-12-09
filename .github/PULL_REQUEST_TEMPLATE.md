@@ -8,6 +8,12 @@ before merging.
 
 <!-- What changed and why, in a sentence or two. -->
 
+## AI assistance
+
+- [ ] I used AI assistance for this PR.
+
+<!-- If checked, briefly describe how AI was used. -->
+
 ## Related issue
 
 <!-- e.g. Closes #123, or Blocked by: #123. -->
