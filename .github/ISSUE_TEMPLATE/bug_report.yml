@@ -1,0 +1,46 @@
+name: Bug report
+description: Report something broken in a Rush plugin, the testbed, CI, or docs.
+labels: [needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not open a public issue for a suspected vulnerability. Use [private vulnerability reporting](https://github.com/butshouldwe/rush/security/advisories/new).
+  - type: input
+    id: area
+    attributes:
+      label: Package / area
+      placeholder: config-rush, sbom-rush, fallow-rush, worktree-rush, rush-testbed, CI, or docs
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: List the commands or steps needed to reproduce the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include command output, exit codes, and error text where possible. Remove any secrets or private data.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the OS and the relevant Node, pnpm, Rush, and plugin versions.
+  - type: input
+    id: blocked-by
+    attributes:
+      label: Blocked by
+      description: Link the blocking issue, if any.
+      placeholder: '#123'

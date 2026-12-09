@@ -1,0 +1,21 @@
+name: Question
+description: Ask about using or contributing to the Rush plugins.
+labels: [needs-triage]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What are you trying to do, and what do you need to know?
+    validations:
+      required: true
+  - type: input
+    id: area
+    attributes:
+      label: Package / area
+      placeholder: config-rush, sbom-rush, fallow-rush, worktree-rush, rush-testbed, CI, or docs
+  - type: textarea
+    id: context
+    attributes:
+      label: What you checked or tried
+      description: Link relevant docs or issues and include any commands or versions that help explain the question.
