@@ -1,0 +1,63 @@
+# OSV scanner configuration, read by the osv job in .github/workflows/ci.yml
+# (scripts/osv-gate.mjs) and by OpenSSF Scorecard's Vulnerabilities check.
+#
+# Each override ignores one exact package version, not an advisory ID, so the
+# same advisory still fails anywhere else it appears. Every entry is reached
+# only through the private rush-testbed package's devDependencies, whose
+# upstream releases still pin the affected line; none is in a published
+# package. Each expires; remove the entry once upstream moves off the line.
+
+# @microsoft/rush 5.177.2 -> @microsoft/rush-lib pins tar ~7.5.6 (latest 5.182.1 too);
+# every fix is in tar 8.
+[[PackageOverrides]]
+name = "tar"
+version = "7.5.24"
+ecosystem = "npm"
+vulnerability.ignore = true
+effectiveUntil = 2027-03-09
+reason = "Dev-only: rush-testbed devDependency @microsoft/rush; rush-lib pins tar ~7.5.6, fixes are in tar 8."
+
+# @microsoft/rush -> @rushstack/package-extractor pins minimatch 10.2.3; fixes are in 11.
+[[PackageOverrides]]
+name = "minimatch"
+version = "10.2.3"
+ecosystem = "npm"
+vulnerability.ignore = true
+effectiveUntil = 2027-03-09
+reason = "Dev-only: rush-testbed devDependency @microsoft/rush via @rushstack/package-extractor; fixes are in minimatch 11."
+
+# @microsoft/rush -> npm-packlist 5 / read-package-json 2 / rimraf 3; fixes are in glob 14.
+[[PackageOverrides]]
+name = "glob"
+version = "7.2.3"
+ecosystem = "npm"
+vulnerability.ignore = true
+effectiveUntil = 2027-03-09
+reason = "Dev-only: rush-testbed devDependency @microsoft/rush (read-package-json, rimraf); fixes are in glob 14."
+
+[[PackageOverrides]]
+name = "glob"
+version = "8.1.0"
+ecosystem = "npm"
+vulnerability.ignore = true
+effectiveUntil = 2027-03-09
+reason = "Dev-only: rush-testbed devDependency @microsoft/rush (npm-packlist); fixes are in glob 14."
+
+# @microsoft/rush -> Azure build-cache plugin; fix is in @azure/msal-node 7.
+[[PackageOverrides]]
+name = "@azure/msal-node"
+version = "6.0.1"
+ecosystem = "npm"
+vulnerability.ignore = true
+effectiveUntil = 2027-03-09
+reason = "Dev-only: rush-testbed devDependency @microsoft/rush (Azure build-cache plugin); fix is in @azure/msal-node 7."
+
+# @rushstack/mcp-server 0.4.21 pins zod ~3.25.76 (latest 0.4.34 too); the fix is in zod 4.
+# Published packages use zod 4.6.7, which this entry does not cover.
+[[PackageOverrides]]
+name = "zod"
+version = "3.25.76"
+ecosystem = "npm"
+vulnerability.ignore = true
+effectiveUntil = 2027-03-09
+reason = "Dev-only: rush-testbed devDependency @rushstack/mcp-server pins zod ~3.25.76; the fix is in zod 4."

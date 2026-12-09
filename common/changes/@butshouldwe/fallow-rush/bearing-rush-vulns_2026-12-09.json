@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Security: update zod from 4.4.3 to 4.6.7. zod 4.4.3 is affected by GHSA-mrhx-c7xc-m3w5 (high): validating an oversized constrained collection can exhaust memory. Fixed in 4.6.6.",
+      "type": "patch",
+      "packageName": "@butshouldwe/fallow-rush"
+    }
+  ],
+  "packageName": "@butshouldwe/fallow-rush",
+  "email": "chief@butshouldwe.com"
+}

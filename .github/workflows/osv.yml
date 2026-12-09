@@ -1,0 +1,48 @@
+name: OSV scan
+# OSS standard DEPS-OSV-SCAN-CI: fail on any known high or critical vulnerability
+# published more than 60 days ago in a committed lockfile. Ignores are in
+# osv-scanner.toml, each scoped to one package version, with a reason and an expiry.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 5 * * *' # daily: an advisory can cross the 60-day line without a commit
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  osv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 26
+      - name: Gate regression tests
+        run: node --test scripts/osv-gate.test.mjs
+      - name: Install osv-scanner (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          v=2.7.1
+          sum=fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+          curl -fsSLo "$RUNNER_TEMP/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v${v}/osv-scanner_linux_amd64"
+          echo "$sum  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+      - name: Scan committed lockfiles
+        run: |
+          set +e
+          "$RUNNER_TEMP/osv-scanner" scan source --config osv-scanner.toml \
+            -L common/config/rush/pnpm-lock.yaml \
+            -L common/autoinstallers/rush-tools/pnpm-lock.yaml \
+            -L common/autoinstallers/rush-plugins/pnpm-lock.yaml \
+            --format json > "$RUNNER_TEMP/osv.json"
+          code=$?
+          set -e
+          # 0: nothing found. 1: findings, judged by the gate. Anything else: the scan failed.
+          if [ "$code" -gt 1 ]; then echo "osv-scanner exited $code"; exit "$code"; fi
+      - name: Gate (high or critical known more than 60 days)
+        run: node scripts/osv-gate.mjs "$RUNNER_TEMP/osv.json"
