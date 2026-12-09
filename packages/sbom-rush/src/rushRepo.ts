@@ -71,28 +71,51 @@ export function rushWorkspaceRoot(repo: RushRepo): string {
 }
 
 /**
- * §10 runtime check: the pnpm-based ladder rungs need rush.json to pin
- * pnpm >= 11 (pnpm sbom shipped in v11). Returns an explanation when the
- * ladder does not apply, or null when it does.
+ * §10 runtime check: the pnpm-based ladder rungs read a pnpm workspace
+ * lockfile, so they need a Rush repo that installs with pnpm. Returns an
+ * explanation when the ladder does not apply, or null when it does.
+ *
+ * rush.json's `pnpmVersion` is deliberately not gated here: the generator
+ * pnpm is gated by the version it reports (generate.ts `resolvePnpm`), and the
+ * lockfile by its format ({@link workspaceLockfileRefusal}).
  */
 export function pnpmLadderRefusal(repo: RushRepo): string | null {
-  if (!repo.pnpmVersion) {
-    const manager = repo.npmVersion
-      ? 'npm'
-      : repo.yarnVersion
-        ? 'yarn'
-        : 'an unknown package manager';
-    return (
-      `This Rush repo uses ${manager}, but sbom-rush's generators are pnpm-based ` +
-      `(\`pnpm sbom\` requires "pnpmVersion" in rush.json). ` +
-      `Use --target-folder with an external CycloneDX generator (e.g. cdxgen) instead.`
-    );
+  if (repo.pnpmVersion) return null;
+  const manager = repo.npmVersion
+    ? 'npm'
+    : repo.yarnVersion
+      ? 'yarn'
+      : 'an unknown package manager';
+  return (
+    `This Rush repo uses ${manager}, but sbom-rush reads pnpm workspace lockfiles ` +
+    `("pnpmVersion" in rush.json). npm and yarn Rush repos are not supported.`
+  );
+}
+
+/**
+ * The workspace lockfile must be lockfile v9, the format pnpm 9 and later
+ * write (pnpm 10.30.3, 11.11.0 and 12.6.0 were checked). pnpm 11 and later can
+ * prepend a second YAML document; both documents declare the same
+ * `lockfileVersion`, so every declaration must be v9. Returns an explanation,
+ * or null when the lockfile is readable.
+ */
+export function workspaceLockfileRefusal(repo: RushRepo): string | null {
+  const lockfile = path.join(rushWorkspaceRoot(repo), 'pnpm-lock.yaml');
+  let text: string;
+  try {
+    text = fs.readFileSync(lockfile, 'utf8');
+  } catch {
+    return `the workspace lockfile ${lockfile} is missing - run \`rush install\` (or \`rush update\`) first`;
   }
-  const major = Number.parseInt(repo.pnpmVersion.split('.')[0] ?? '', 10);
-  if (Number.isNaN(major) || major < 11) {
+  const versions = [...text.matchAll(/^lockfileVersion:\s*['"]?([^'"\s]+)['"]?\s*$/gm)].map(
+    (match) => match[1]!,
+  );
+  if (versions.length === 0) return `${lockfile} declares no lockfileVersion`;
+  const other = versions.find((version) => !/^9(\.\d+)?$/.test(version));
+  if (other !== undefined) {
     return (
-      `rush.json pins pnpmVersion ${repo.pnpmVersion}, but \`pnpm sbom\` requires pnpm >= 11. ` +
-      `Upgrade "pnpmVersion" in rush.json, or use --target-folder with an external generator.`
+      `${lockfile} has lockfileVersion ${other}, but sbom-rush reads lockfile v9 only ` +
+      `(written by pnpm 9 and later) - set rush.json "pnpmVersion" to pnpm 9 or later and run \`rush update\``
     );
   }
   return null;

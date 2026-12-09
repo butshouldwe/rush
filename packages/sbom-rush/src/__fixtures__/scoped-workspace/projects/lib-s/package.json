@@ -1,0 +1,10 @@
+{
+  "name": "@example/lib-s",
+  "version": "1.2.0",
+  "description": "Scoped workspace library",
+  "license": "MIT",
+  "dependencies": {
+    "@example/registry-dep": "2.0.0",
+    "lib-a": "workspace:*"
+  }
+}

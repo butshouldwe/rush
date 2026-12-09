@@ -23,6 +23,24 @@ function result(scenario: string, overrides: Partial<ScenarioResult> = {}): Scen
   return { scenario, mainProject: scenario, attempts: [], ...overrides };
 }
 
+describe('writeManifest ordering', () => {
+  it('orders scenario keys by code unit, independent of the runtime locale', () => {
+    // Multi-project scenario keys embed project names, which may contain "_", "." and "-".
+    const keys = ['web--a_b', 'web--a.b', 'web--a-b'];
+    writeManifest(
+      tmp,
+      'a'.repeat(40),
+      keys.map((key) => result(key)),
+      new Map(),
+      { explicitOut: true },
+    );
+    const manifest = JSON.parse(fs.readFileSync(path.join(tmp, 'manifest.json'), 'utf8')) as {
+      scenarios: Record<string, unknown>;
+    };
+    expect(Object.keys(manifest.scenarios)).toEqual(['web--a-b', 'web--a.b', 'web--a_b']);
+  });
+});
+
 describe('writeManifest merge semantics (audit S1)', () => {
   it('a scoped run preserves other scenarios whose SBOMs still exist', () => {
     fs.writeFileSync(path.join(tmp, 'docs.cdx.json'), '{}');

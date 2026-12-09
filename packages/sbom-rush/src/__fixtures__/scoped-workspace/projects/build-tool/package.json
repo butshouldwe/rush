@@ -1,0 +1,10 @@
+{
+  "name": "@example/build-tool",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Dev-only workspace tool that never ships",
+  "license": "MIT",
+  "dependencies": {
+    "picocolors": "1.1.1"
+  }
+}

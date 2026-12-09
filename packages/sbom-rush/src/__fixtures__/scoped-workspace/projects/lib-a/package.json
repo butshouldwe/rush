@@ -1,0 +1,10 @@
+{
+  "name": "lib-a",
+  "version": "1.0.0",
+  "description": "Unscoped workspace library",
+  "license": "MIT",
+  "dependencies": {
+    "fixture-carrier": "1.0.0",
+    "ms": "2.1.3"
+  }
+}

@@ -1,0 +1,72 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: false
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .: {}
+
+  ../../projects/build-tool:
+    dependencies:
+      picocolors:
+        specifier: 1.1.1
+        version: 1.1.1
+
+  ../../projects/lib-a:
+    dependencies:
+      fixture-carrier:
+        specifier: 1.0.0
+        version: 1.0.0
+      ms:
+        specifier: 2.1.3
+        version: 2.1.3
+
+  ../../projects/lib-s:
+    dependencies:
+      '@example/registry-dep':
+        specifier: 2.0.0
+        version: 2.0.0
+      lib-a:
+        specifier: workspace:*
+        version: link:../lib-a
+
+  ../../projects/web-app:
+    dependencies:
+      '@example/lib-s':
+        specifier: workspace:*
+        version: link:../lib-s
+      '@example/registry-dep':
+        specifier: 2.0.0
+        version: 2.0.0
+    devDependencies:
+      '@example/build-tool':
+        specifier: workspace:*
+        version: link:../build-tool
+
+packages:
+
+  '@example/registry-dep@2.0.0':
+    resolution: {integrity: sha512-4xqtQXcpVAiHJEUAGk2+sSBzumgS2DDUyNsfLSaBJodAedPlpc8wWtKxlhuM0TuxdSO0cnT/I8ckGnPYDN0NjA==}
+
+  fixture-carrier@1.0.0:
+    resolution: {integrity: sha512-KlZjrnrJaSyziibHT00V+1g/NDvOE+azVFPZ0L7+kgNJYKTrv1Dou5dwNmBEFDU9ndR9rLepb8Gfldoa5xepYw==}
+
+  ms@2.1.3:
+    resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
+
+  picocolors@1.1.1:
+    resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
+
+snapshots:
+
+  '@example/registry-dep@2.0.0':
+    dependencies:
+      ms: 2.1.3
+
+  fixture-carrier@1.0.0: {}
+
+  ms@2.1.3: {}
+
+  picocolors@1.1.1: {}

@@ -296,6 +296,8 @@ function invalidBomJson(mainProject: string): string {
  * imported since that helper is local to generate.test.ts. */
 function rung1Runner(bomJson: string): CommandRunner {
   return (cmd) => {
+    if (cmd.args.length === 1 && cmd.args[0] === '--version')
+      return { status: 0, stdout: '11.11.0\n', stderr: '' };
     if (cmd.args.includes('--ignore-workspace')) return { status: 0, stdout: bomJson, stderr: '' };
     throw new Error(`unexpected command in exit-3 fixture: ${cmd.bin} ${cmd.args.join(' ')}`);
   };

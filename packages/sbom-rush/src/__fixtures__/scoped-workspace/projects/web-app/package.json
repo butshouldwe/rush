@@ -1,0 +1,14 @@
+{
+  "name": "@example/web-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Scoped deployable application",
+  "license": "MIT",
+  "dependencies": {
+    "@example/lib-s": "workspace:*",
+    "@example/registry-dep": "2.0.0"
+  },
+  "devDependencies": {
+    "@example/build-tool": "workspace:*"
+  }
+}

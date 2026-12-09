@@ -1,0 +1,5 @@
+packages:
+  - ../../projects/build-tool
+  - ../../projects/lib-a
+  - ../../projects/lib-s
+  - ../../projects/web-app
