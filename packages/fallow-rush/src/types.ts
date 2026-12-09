@@ -1,3 +1,5 @@
+import type * as Fallow from 'fallow/types';
+
 /** A Rush project as declared in rush.json. */
 export interface RushProject {
   packageName: string;
@@ -12,7 +14,8 @@ export interface RushRepo {
 
 /** One attributed finding in the rollup. */
 export interface Finding {
-  /** fallow's snake_case bucket, kebab-cased (e.g. "unused-export"). */
+  /** fallow's snake_case category, kebab-cased and singular (e.g.
+   * "unused-export", "unused-dev-dependency"). */
   type: string;
   /** Rush package name, "(rush)" for Rush plumbing, or "(repo)" for unattributed paths. */
   project: string;
@@ -31,11 +34,34 @@ export interface ProjectRollup {
   findings: Finding[];
 }
 
+/**
+ * How a pass's findings were handled, counted in fallow's own units (one
+ * entry in a category array). The scan fails with
+ * FALLOW_RUSH_ACCOUNTING_MISMATCH unless, for every pass,
+ * `mapped + unsupported + excluded === total`, and `total` is fallow's own
+ * `total_issues` for that pass.
+ */
+export interface PassAccounting {
+  /** fallow's `total_issues`. */
+  total: number;
+  /** Turned into findings (including Rush plumbing and unattributed ones). */
+  mapped: number;
+  /** In a category this plugin does not map; listed in `monorepo.unsupported`. */
+  unsupported: number;
+  /** Deliberately not taken from this pass. Root pass: always 0. Project
+   * pass: findings outside the project under the root config (another
+   * manifest, or only in files the root config does not discover), and
+   * reachability categories, which the root pass owns. */
+  excluded: number;
+}
+
 export interface Rollup {
   generator: string;
   fallowVersion: string;
   generatedAt: string;
   gitSha: string;
+  /** The `--changed-since` ref, which fallow applied: a run whose ref fallow
+   * did not apply fails (FALLOW_RUSH_REF_NOT_APPLIED) and writes no report. */
   changedSince: string | null;
   /** Project narrowing in effect (--project), or null for a full-repo run.
    * Consumers must treat a non-null value as a partial view. */
@@ -57,57 +83,109 @@ export interface Rollup {
     /** Findings in Rush plumbing (common/*) — reported, never attributed to a project. */
     rushPlumbing: Finding[];
     unattributed: Finding[];
+    /** Per-pass accounting; project passes are summed. */
+    accounting: { rootPass: PassAccounting; projectPasses: PassAccounting };
   };
   projects: ProjectRollup[];
 }
 
-/** The slice of fallow's combined JSON output (combined schema_version 16, as of fallow 3.54.0) we consume. */
+/** Pick the fields the plugin reads from one of fallow's shipped output types
+ * (`fallow/types`, the pinned engine's own contract). `R` are required, `O`
+ * optional. A field fallow renames or removes then fails typecheck on the
+ * next pin bump instead of reading as `undefined` at run time. */
+type Slice<T, R extends keyof T, O extends keyof T = never> = Pick<T, R> & Partial<Pick<T, O>>;
+
+type SiteSlice = Slice<Fallow.ImportSite, 'path', 'line' | 'col'>;
+
+export type UnusedFileEntry = Slice<Fallow.UnusedFileFinding, 'path'>;
+export type UnusedExportEntry = Slice<Fallow.UnusedExportFinding, 'path' | 'export_name', 'line'>;
+export type UnusedTypeEntry = Slice<Fallow.UnusedTypeFinding, 'path', 'export_name' | 'line'>;
+export type UnusedClassMemberEntry = Slice<
+  Fallow.UnusedClassMemberFinding,
+  'path' | 'parent_name' | 'member_name',
+  'kind' | 'line' | 'col'
+>;
+export type UnresolvedImportEntry = Slice<
+  Fallow.UnresolvedImportFinding,
+  'path' | 'specifier',
+  'line' | 'col' | 'specifier_col'
+>;
+export type DuplicateExportEntry = Pick<Fallow.DuplicateExportFinding, 'export_name'> & {
+  locations: Array<Slice<Fallow.DuplicateLocation, 'path', 'line' | 'col'>>;
+};
+/** `path` is the declaring package.json, relative to the analysed root. */
+export type UnusedDependencyEntry = Slice<
+  Fallow.UnusedDependencyFinding,
+  'package_name' | 'path',
+  'location' | 'line'
+>;
+export type UnusedDevDependencyEntry = Slice<
+  Fallow.UnusedDevDependencyFinding,
+  'package_name' | 'path',
+  'location' | 'line'
+>;
+export type UnusedOptionalDependencyEntry = Slice<
+  Fallow.UnusedOptionalDependencyFinding,
+  'package_name' | 'path',
+  'location' | 'line'
+>;
+/** No `path`: an unlisted dependency is located by its import sites. */
+export type UnlistedDependencyEntry = Pick<Fallow.UnlistedDependencyFinding, 'package_name'> & {
+  imported_from: SiteSlice[];
+};
+export type DevDependencyInProductionEntry = Slice<
+  Fallow.DevDependencyInProductionFinding,
+  'package_name' | 'path',
+  'line'
+>;
+export type CircularDependencyEntry = Slice<
+  Fallow.CircularDependencyFinding,
+  'files',
+  'is_cross_package'
+>;
+export type BoundaryViolationEntry = Slice<
+  Fallow.BoundaryViolationFinding,
+  'from_path' | 'to_path' | 'from_zone' | 'to_zone' | 'import_specifier',
+  'line' | 'col'
+>;
+
+/**
+ * The slice of fallow's dead-code section the plugin consumes (check
+ * schema_version 11 as of fallow 3.54.0): the `check` member of the combined
+ * output, or the whole `fallow dead-code` document. Every other category is
+ * still counted (see categories.ts), just not mapped into findings.
+ */
 export interface FallowCheckSection {
-  total_issues: number;
-  summary: Record<string, number>;
-  unused_files: Array<{ path: string } | string>;
-  unused_exports: Array<{ path: string; export_name: string; line?: number }>;
-  unused_types?: Array<{ path: string; export_name?: string; line?: number }>;
-  unused_class_members?: Array<{
-    path: string;
-    parent_name: string;
-    member_name: string;
-    kind?: string;
-    line?: number;
-    col?: number;
-  }>;
-  unresolved_imports?: Array<{
-    path: string;
-    specifier: string;
-    line?: number;
-    col?: number;
-    specifier_col?: number;
-  }>;
-  duplicate_exports?: Array<{
-    export_name: string;
-    locations: Array<{ path: string; line?: number; col?: number }>;
-  }>;
-  unused_dependencies: Array<{ package_name: string; path: string; location?: string }>;
-  unlisted_dependencies?: Array<{ package_name?: string; path?: string }>;
-  dev_dependencies_in_production?: Array<{ package_name?: string; path?: string }>;
-  circular_dependencies: Array<{ files: string[]; is_cross_package?: boolean }>;
-  boundary_violations?: Array<{
-    from_path: string;
-    to_path: string;
-    from_zone: string;
-    to_zone: string;
-    import_specifier: string;
-    line?: number;
-    col?: number;
-  }>;
+  total_issues: Fallow.CheckOutput['total_issues'];
+  summary?: Record<string, number>;
+  unused_files?: Array<UnusedFileEntry | string>;
+  unused_exports?: UnusedExportEntry[];
+  unused_types?: UnusedTypeEntry[];
+  unused_class_members?: UnusedClassMemberEntry[];
+  unresolved_imports?: UnresolvedImportEntry[];
+  duplicate_exports?: DuplicateExportEntry[];
+  unused_dependencies?: UnusedDependencyEntry[];
+  unused_dev_dependencies?: UnusedDevDependencyEntry[];
+  unused_optional_dependencies?: UnusedOptionalDependencyEntry[];
+  unlisted_dependencies?: UnlistedDependencyEntry[];
+  dev_dependencies_in_production?: DevDependencyInProductionEntry[];
+  circular_dependencies?: CircularDependencyEntry[];
+  boundary_violations?: BoundaryViolationEntry[];
   [key: string]: unknown;
 }
 
-export interface FallowCombinedOutput {
+/** Envelope fields every fallow JSON document the plugin reads carries. */
+export interface FallowEnvelope {
   kind?: string;
   schema_version?: number;
   version?: string;
-  check?: FallowCheckSection;
+  /** What fallow did with each request (e.g. `changed-since`). */
+  request_outcomes?: Fallow.RequestOutcomes | null;
+}
+
+/** `fallow --format json` (kind "combined", schema_version 16 as of 3.54.0). */
+export interface FallowCombinedOutput extends FallowEnvelope {
+  check?: FallowCheckSection | null;
   /** Real shape through fallow 3.54.0: no `summary`; numbers live in `stats`
    * (see __fixtures__/fallow-3.54.0-combined.json). */
   dupes?: {
@@ -115,11 +193,20 @@ export interface FallowCombinedOutput {
     clone_families?: unknown[];
     stats?: Record<string, unknown>;
     [key: string]: unknown;
-  };
+  } | null;
   /** health.summary mixes numeric metrics, config threshold echoes, and
    * strings (e.g. coverage_model). */
-  health?: { summary?: Record<string, unknown>; [key: string]: unknown };
-  /** dead-code subcommand output is the check section at the top level. */
-  summary?: Record<string, number>;
+  health?: { summary?: Record<string, unknown>; [key: string]: unknown } | null;
   [key: string]: unknown;
 }
+
+/** `fallow dead-code --format json` (kind "dead-code"): the check section's
+ * fields at the top level. */
+export type FallowDeadCodeOutput = FallowEnvelope & FallowCheckSection;
+
+/** fallow's `--format json` failure document (no `kind`, `error: true`). */
+export type FallowErrorOutput = Slice<
+  Fallow.ErrorOutput,
+  'error' | 'message',
+  'exit_code' | 'code' | 'help'
+>;

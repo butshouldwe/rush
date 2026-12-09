@@ -26,6 +26,7 @@ vi.mock('./scan.js', async (importOriginal) => {
 });
 
 import { cliMain } from './cliMain.js';
+import { FallowRushError } from './errors.js';
 import { fallowMcpBin } from './fallowBin.js';
 import { scan } from './scan.js';
 import type { Finding, Rollup } from './types.js';
@@ -82,6 +83,10 @@ function cliRollup(options: {
       unsupported: options.unsupported ?? [],
       rushPlumbing: [],
       unattributed: [],
+      accounting: {
+        rootPass: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+        projectPasses: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+      },
     },
     projects:
       findings.length > 0
@@ -124,7 +129,7 @@ describe('cli contract (in-process, no build required)', () => {
     }
     expect(stdout).toContain('Deprecated alias of --out');
     expect(stdout).toMatch(
-      /Exit codes:.*0 ok.*1 scan\/report failure.*2 usage\/config error.*3 findings/,
+      /Exit codes:\s+0 {2}ok\s+1 {2}fallow failed.*FALLOW_RUSH_ENGINE_ERROR.*FALLOW_RUSH_ACCOUNTING_MISMATCH.*\s+2 {2}usage\/config error.*FALLOW_RUSH_REF_NOT_APPLIED.*\s+3 {2}findings with --fail-on-findings/s,
     );
   });
 
@@ -200,6 +205,32 @@ describe('cli contract (in-process, no build required)', () => {
       const { status, stderr } = await runCliInProcess([], tmp);
       expect(status).toBe(1);
       expect(stderr).toContain('boom: unexpected scan failure');
+    } finally {
+      vi.mocked(scan).mockClear();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('a coded scan failure prints its code and exits with its exit code, gate or not', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    try {
+      fs.writeFileSync(path.join(tmp, 'rush.json'), JSON.stringify({ projects: [] }));
+      for (const [code, exitCode] of [
+        ['FALLOW_RUSH_ENGINE_ERROR', 1],
+        ['FALLOW_RUSH_ACCOUNTING_MISMATCH', 1],
+        ['FALLOW_RUSH_REF_NOT_APPLIED', 2],
+      ] as const) {
+        for (const args of [[], ['--fail-on-findings']]) {
+          vi.mocked(scan).mockImplementationOnce(() => {
+            throw new FallowRushError(code, 'what failed and what to do');
+          });
+          // eslint-disable-next-line no-await-in-loop -- each run consumes the next mocked scan.
+          const { status, stdout, stderr } = await runCliInProcess(args, tmp);
+          expect(status, `${code} ${args.join(' ')}`).toBe(exitCode);
+          expect(stderr).toBe(`fallow-rush: ${code}: what failed and what to do\n`);
+          expect(stdout).toBe('');
+        }
+      }
     } finally {
       vi.mocked(scan).mockClear();
       fs.rmSync(tmp, { recursive: true, force: true });

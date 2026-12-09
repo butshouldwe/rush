@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import type { Finding, Rollup } from './types.js';
+import type { Finding, PassAccounting, Rollup } from './types.js';
 
 /** Markdown only: fold each line break and replace NUL. JSON keeps the input. */
 function displayText(text: string): string {
@@ -61,6 +61,13 @@ function findingTable(findings: Finding[]): string {
   return ['| Type | Where | Detail | Pass |', '|---|---|---|---|', ...rows, ''].join('\n');
 }
 
+function accountingText(label: string, pass: PassAccounting): string {
+  return (
+    `${label} counted ${pass.total} (${pass.mapped} mapped, ${pass.unsupported} unsupported` +
+    `${pass.excluded > 0 ? `, ${pass.excluded} excluded` : ''})`
+  );
+}
+
 export function monorepoMarkdown(rollup: Rollup): string {
   const lines: string[] = [
     `# Fallow rollup: monorepo`,
@@ -73,6 +80,8 @@ export function monorepoMarkdown(rollup: Rollup): string {
         ]
       : []),
     `- Attributed findings: **${rollup.monorepo.totalFindings}**`,
+    `- Accounting: ${accountingText('root pass', rollup.monorepo.accounting.rootPass)}; ` +
+      `${accountingText('project passes', rollup.monorepo.accounting.projectPasses)}`,
     '',
     '## Findings by type',
     '',

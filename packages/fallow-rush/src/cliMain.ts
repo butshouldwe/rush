@@ -5,6 +5,7 @@ import type { Writable } from 'node:stream';
 import { findRushRepo } from './rushRepo.js';
 import { scan } from './scan.js';
 import { guardDefaultReportDir, ScopeConflictError, writeReports } from './report.js';
+import { FallowRushError } from './errors.js';
 import { fallowMcpBin, fallowVersion } from './fallowBin.js';
 
 const HELP = `fallow-rush: Fallow codebase intelligence across a Rush monorepo
@@ -14,7 +15,9 @@ Usage (standalone): fallow-rush [options]          fallow-rush mcp
 
 Options:
   --changed-since <ref>   Only report issues in files changed since this git
-                          ref (passed through to fallow).
+                          ref (passed through to fallow). If fallow cannot
+                          apply the ref (unknown ref, shallow clone), the run
+                          fails with exit 2 and writes no report.
   --project <name>        Narrow to the named Rush project(s). Repeatable.
                           Narrows project rollups, aggregate counts, and the
                           --fail-on-findings gate; monorepo-wide dupes/health
@@ -50,9 +53,18 @@ Subcommand:
 Scanning is two-pass: a monorepo-aware root pass (reachability: unused
 exports/files, cross-package cycles) plus a per-project pass for package.json
 dependency hygiene, merged into per-project rollups keyed by rush.json.
+Every finding fallow counts is mapped, listed as unsupported, or excluded
+with a count; a run that cannot account for fallow's total fails.
 Reporting only; fallow's auto-fix is deliberately not exposed.
 
-Exit codes: 0 ok · 1 scan/report failure · 2 usage/config error · 3 findings with --fail-on-findings
+Exit codes:
+  0  ok
+  1  fallow failed or returned no usable result (FALLOW_RUSH_ENGINE_ERROR),
+     a pass's findings do not add up to fallow's total
+     (FALLOW_RUSH_ACCOUNTING_MISMATCH), or the scan/report failed
+  2  usage/config error, or fallow could not apply --changed-since
+     (FALLOW_RUSH_REF_NOT_APPLIED)
+  3  findings with --fail-on-findings
 `;
 
 function isControlCode(code: number): boolean {
@@ -206,6 +218,12 @@ export async function cliMain(
       if (rollup.monorepo.rushPlumbing.length > 0) {
         stdout.write(`  (rush plumbing, excluded: ${rollup.monorepo.rushPlumbing.length})\n`);
       }
+      const excluded = rollup.monorepo.accounting.projectPasses.excluded;
+      if (excluded > 0) {
+        stdout.write(
+          `  (project passes, excluded under the root config or owned by the root pass: ${excluded})\n`,
+        );
+      }
       stdout.write(`reports: ${terminalText(reportDir)}\n`);
     }
     return values['fail-on-findings'] &&
@@ -213,6 +231,10 @@ export async function cliMain(
       ? 3
       : 0;
   } catch (err) {
+    if (err instanceof FallowRushError) {
+      stderr.write(`fallow-rush: ${err.code}: ${terminalText(err.message)}\n`);
+      return err.exitCode;
+    }
     stderr.write(
       `fallow-rush: ${terminalText(err instanceof Error ? err.message : String(err))}\n`,
     );
