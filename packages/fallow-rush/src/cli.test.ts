@@ -16,19 +16,19 @@ vi.mock('./fallowBin.js', async (importOriginal) => {
   return { ...actual, fallowMcpBin: vi.fn(actual.fallowMcpBin) };
 });
 
-// Mocked so the generic-runtime-error test below can force `scan` to throw a
+// Mocked so the generic-runtime-error test below can force `scanPooled` to throw a
 // plain Error without needing a genuinely broken repo — the fake stands in
 // for a scan/report crash, exercising cliMain's non-ScopeConflictError catch
 // branch (exit 1) directly.
 vi.mock('./scan.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./scan.js')>();
-  return { ...actual, scan: vi.fn(actual.scan) };
+  return { ...actual, scanPooled: vi.fn(actual.scanPooled) };
 });
 
 import { cliMain } from './cliMain.js';
 import { FallowRushError } from './errors.js';
 import { fallowMcpBin } from './fallowBin.js';
-import { scan } from './scan.js';
+import { scanPooled } from './scan.js';
 import type { Finding, Rollup } from './types.js';
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -121,6 +121,8 @@ describe('cli contract (in-process, no build required)', () => {
       '--project',
       '--out',
       '--report',
+      '--concurrency',
+      '--pass-timeout',
       '--fail-on-findings',
       '--json',
       'mcp',
@@ -129,7 +131,7 @@ describe('cli contract (in-process, no build required)', () => {
     }
     expect(stdout).toContain('Deprecated alias of --out');
     expect(stdout).toMatch(
-      /Exit codes:\s+0 {2}ok\s+1 {2}fallow failed.*FALLOW_RUSH_ENGINE_ERROR.*FALLOW_RUSH_ACCOUNTING_MISMATCH.*\s+2 {2}usage\/config error.*FALLOW_RUSH_REF_NOT_APPLIED.*\s+3 {2}findings with --fail-on-findings/s,
+      /Exit codes:\s+0 {2}ok\s+1 {2}fallow failed.*FALLOW_RUSH_ENGINE_ERROR.*FALLOW_RUSH_TIMEOUT.*FALLOW_RUSH_ACCOUNTING_MISMATCH.*\s+2 {2}usage\/config error.*FALLOW_RUSH_REF_NOT_APPLIED.*\s+3 {2}findings with --fail-on-findings/s,
     );
   });
 
@@ -199,14 +201,14 @@ describe('cli contract (in-process, no build required)', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
     try {
       fs.writeFileSync(path.join(tmp, 'rush.json'), JSON.stringify({ projects: [] }));
-      vi.mocked(scan).mockImplementationOnce(() => {
+      vi.mocked(scanPooled).mockImplementationOnce(() => {
         throw new Error('boom: unexpected scan failure');
       });
       const { status, stderr } = await runCliInProcess([], tmp);
       expect(status).toBe(1);
       expect(stderr).toContain('boom: unexpected scan failure');
     } finally {
-      vi.mocked(scan).mockClear();
+      vi.mocked(scanPooled).mockClear();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
@@ -221,7 +223,7 @@ describe('cli contract (in-process, no build required)', () => {
         ['FALLOW_RUSH_REF_NOT_APPLIED', 2],
       ] as const) {
         for (const args of [[], ['--fail-on-findings']]) {
-          vi.mocked(scan).mockImplementationOnce(() => {
+          vi.mocked(scanPooled).mockImplementationOnce(() => {
             throw new FallowRushError(code, 'what failed and what to do');
           });
           // eslint-disable-next-line no-await-in-loop -- each run consumes the next mocked scan.
@@ -232,9 +234,52 @@ describe('cli contract (in-process, no build required)', () => {
         }
       }
     } finally {
-      vi.mocked(scan).mockClear();
+      vi.mocked(scanPooled).mockClear();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('passes --concurrency and --pass-timeout to the pooled scan, else RUSH_PARALLELISM and the defaults', async () => {
+    const previous = process.env.RUSH_PARALLELISM;
+    try {
+      await withRushRepo(async (dir) => {
+        delete process.env.RUSH_PARALLELISM;
+        vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+        const flagged = await runCliInProcess(['--concurrency', '3', '--pass-timeout', '45'], dir);
+        expect(flagged.status).toBe(0);
+        expect(vi.mocked(scanPooled).mock.lastCall?.[2]).toEqual({
+          concurrency: 3,
+          passTimeoutMs: 45_000,
+        });
+
+        process.env.RUSH_PARALLELISM = 'max';
+        vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+        expect((await runCliInProcess([], dir)).status).toBe(0);
+        expect(vi.mocked(scanPooled).mock.lastCall?.[2]).toEqual({
+          concurrency: os.availableParallelism(),
+          passTimeoutMs: 600_000,
+        });
+      });
+    } finally {
+      if (previous === undefined) delete process.env.RUSH_PARALLELISM;
+      else process.env.RUSH_PARALLELISM = previous;
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
+  it.each([
+    [['--concurrency', '0'], 'invalid concurrency "0"'],
+    [['--concurrency', 'lots'], 'invalid concurrency "lots"'],
+    [['--pass-timeout', '0'], 'invalid --pass-timeout "0"'],
+    [['--pass-timeout', '1.5'], 'invalid --pass-timeout "1.5"'],
+  ])('%j is a usage error (exit 2) and runs no scan', async (args, message) => {
+    await withRushRepo(async (dir) => {
+      vi.mocked(scanPooled).mockClear();
+      const { status, stderr } = await runCliInProcess(args, dir);
+      expect(status).toBe(2);
+      expect(stderr).toContain(message);
+      expect(scanPooled).not.toHaveBeenCalled();
+    });
   });
 
   it('an unresolved-import-only rollup exits 3 under --fail-on-findings', async () => {
@@ -246,7 +291,7 @@ describe('cli contract (in-process, no build required)', () => {
       source: 'root-pass',
     };
     await withRushRepo(async (dir) => {
-      vi.mocked(scan).mockImplementationOnce(() => cliRollup({ findings: [unresolved] }));
+      vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({ findings: [unresolved] }));
       const { status } = await runCliInProcess(['--fail-on-findings'], dir);
       expect(status).toBe(3);
     });
@@ -254,7 +299,7 @@ describe('cli contract (in-process, no build required)', () => {
 
   it('an unsupported-only rollup warns on stderr and exits 3 under --fail-on-findings', async () => {
     await withRushRepo(async (dir) => {
-      vi.mocked(scan).mockImplementationOnce(() =>
+      vi.mocked(scanPooled).mockResolvedValueOnce(
         cliRollup({ unsupported: [{ category: 'policy_violations', count: 2 }] }),
       );
       const { status, stderr } = await runCliInProcess(['--fail-on-findings'], dir);
@@ -273,7 +318,7 @@ describe('cli contract (in-process, no build required)', () => {
       source: 'root-pass',
     };
     await withRushRepo(async (dir) => {
-      vi.mocked(scan).mockImplementationOnce(() => cliRollup({ findings: [finding] }));
+      vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({ findings: [finding] }));
       const { status, stdout } = await runCliInProcess([], dir);
       expect(status).toBe(0);
       expect(stdout).not.toContain('\x1b');
@@ -290,7 +335,7 @@ describe('cli contract (in-process, no build required)', () => {
       source: 'root-pass',
     };
     await withRushRepo(async (dir) => {
-      vi.mocked(scan).mockImplementationOnce(() => cliRollup({ findings: [finding] }));
+      vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({ findings: [finding] }));
       const { status, stdout } = await runCliInProcess([], dir);
       expect(status).toBe(0);
       expect(stdout).not.toContain('\u009b');

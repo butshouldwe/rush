@@ -3,7 +3,8 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import { findRushRepo } from './rushRepo.js';
-import { scan } from './scan.js';
+import { DEFAULT_PASS_TIMEOUT_MS, scanPooled } from './scan.js';
+import { parseConcurrency } from './engine.js';
 import { guardDefaultReportDir, ScopeConflictError, writeReports } from './report.js';
 import { FallowRushError } from './errors.js';
 import { fallowMcpBin, fallowVersion } from './fallowBin.js';
@@ -38,6 +39,13 @@ Options:
   --fail-on-findings      Exit 3 when any attributed finding or unsupported
                           Fallow category exists (CI gate; with --project,
                           attributed findings gate selected projects only).
+  --concurrency <n>       Project passes to run at once: a positive integer,
+                          a percentage of the cores ("50%"), or "max".
+                          Default: RUSH_PARALLELISM if set, else the core
+                          count (less one on Windows), as Rush does.
+  --pass-timeout <s>      Seconds each fallow run may take before it is
+                          killed and the scan fails (exit 1,
+                          FALLOW_RUSH_TIMEOUT). Default: ${DEFAULT_PASS_TIMEOUT_MS / 1000}.
   --json                  Print the rollup JSON on stdout. Note:
                           \`rush fallow-report --json\` is polluted by Rush's own banner - for
                           machine consumption exec the autoinstaller bin
@@ -54,18 +62,32 @@ Scanning is two-pass: a monorepo-aware root pass (reachability: unused
 exports/files, cross-package cycles) plus a per-project pass for package.json
 dependency hygiene, merged into per-project rollups keyed by rush.json.
 Every finding fallow counts is mapped, listed as unsupported, or excluded
-with a count; a run that cannot account for fallow's total fails.
+with a count; a run that cannot account for fallow's total fails. fallow's
+native binary is verified once per scan, before any pass runs, and project
+passes run in a bounded pool.
 Reporting only; fallow's auto-fix is deliberately not exposed.
 
 Exit codes:
   0  ok
   1  fallow failed or returned no usable result (FALLOW_RUSH_ENGINE_ERROR),
-     a pass's findings do not add up to fallow's total
-     (FALLOW_RUSH_ACCOUNTING_MISMATCH), or the scan/report failed
+     a pass ran past --pass-timeout (FALLOW_RUSH_TIMEOUT), a pass's findings
+     do not add up to fallow's total (FALLOW_RUSH_ACCOUNTING_MISMATCH), or
+     the scan/report failed
   2  usage/config error, or fallow could not apply --changed-since
      (FALLOW_RUSH_REF_NOT_APPLIED)
   3  findings with --fail-on-findings
 `;
+
+/** `--pass-timeout` in whole seconds, as milliseconds. */
+function parsePassTimeout(raw: string | undefined): number {
+  if (raw === undefined) return DEFAULT_PASS_TIMEOUT_MS;
+  if (!/^\d+$/.test(raw.trim()) || Number(raw) < 1) {
+    throw new RangeError(
+      `invalid --pass-timeout "${raw}": expected a whole number of seconds, at least 1`,
+    );
+  }
+  return Number(raw) * 1000;
+}
 
 function isControlCode(code: number): boolean {
   return (
@@ -134,6 +156,8 @@ export async function cliMain(
     project?: string[];
     report?: string;
     out?: string;
+    concurrency?: string;
+    'pass-timeout'?: string;
     'fail-on-findings'?: boolean;
     json?: boolean;
     help?: boolean;
@@ -146,6 +170,8 @@ export async function cliMain(
         project: { type: 'string', multiple: true },
         report: { type: 'string' },
         out: { type: 'string' },
+        concurrency: { type: 'string' },
+        'pass-timeout': { type: 'string' },
         'fail-on-findings': { type: 'boolean' },
         json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
@@ -165,6 +191,16 @@ export async function cliMain(
     stderr.write(
       `fallow-rush: --out and --report cannot both be given (--report is a deprecated alias of --out) - pick one.\n\n${HELP}`,
     );
+    return 2;
+  }
+
+  let concurrency: number;
+  let passTimeoutMs: number;
+  try {
+    concurrency = parseConcurrency(values.concurrency ?? process.env.RUSH_PARALLELISM);
+    passTimeoutMs = parsePassTimeout(values['pass-timeout']);
+  } catch (err) {
+    stderr.write(`fallow-rush: ${err instanceof Error ? err.message : String(err)}\n\n${HELP}`);
     return 2;
   }
 
@@ -188,10 +224,11 @@ export async function cliMain(
         ? path.resolve(repo.rushJsonFolder, output)
         : path.join(repo.rushJsonFolder, 'common', 'temp', 'fallow-rush');
     if (!explicitOut) guardDefaultReportDir(reportDir);
-    const rollup = scan(repo, {
-      changedSince: values['changed-since'],
-      projects: values.project,
-    });
+    const rollup = await scanPooled(
+      repo,
+      { changedSince: values['changed-since'], projects: values.project },
+      { concurrency, passTimeoutMs },
+    );
     if (rollup.monorepo.unsupported.length > 0) {
       stderr.write(
         `fallow-rush: unsupported Fallow finding categories: ${rollup.monorepo.unsupported
