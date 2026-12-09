@@ -7,10 +7,12 @@ import {
   firstLineOfError,
   generateSbom,
   resolvePnpm,
+  selectPackageRoots,
   shippedProjectInfos,
   windowsQuote,
   type CommandRunner,
 } from './generate.js';
+import { compareOrdinal as compareCodePoints } from './identity.js';
 import type { CdxBom, DeployScenario, ExtractorMetadata, RushRepo } from './types.js';
 
 /**
@@ -640,17 +642,137 @@ describe('deploy inventory: package roots from extractor-metadata.json (rung 2)'
     expect(outcome.rung).toBe(2);
   });
 
-  it('reads package roots from extractor-metadata.json files, not from a directory walk', () => {
-    // On disk but never recorded by the extractor: not part of the deployment's claim.
-    const stray = path.join(
+  /** A package written to the deploy folder but not listed in `files`. */
+  function writeUnlistedPackage(name: string, version: string): void {
+    const dir = path.join(
       targetFolder,
-      'common/temp/node_modules/.pnpm/stray@1.0.0/node_modules/stray',
+      `common/temp/node_modules/.pnpm/${name}@${version}/node_modules/${name}`,
     );
-    fs.mkdirSync(stray, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version }));
+  }
+
+  it('inventories a package root on disk that files omits, and rejects an SBOM without it', () => {
+    writeUnlistedPackage('stray', '1.0.0');
+    const outcome = generateSbom(
+      repo(),
+      scenario,
+      targetFolder,
+      meta,
+      null,
+      runner({ rung1: () => fail('ERR_PNPM_NO_LOCKFILE'), rung2: () => rung2Ok }),
+    );
+    expect(outcome.rung).toBeUndefined();
+    const detail = outcome.attempts.find((a) => a.rung === 2)?.detail;
+    expect(detail).toMatch(/selected deploy output contains stray@1\.0\.0 that is not reported/);
+    expect(detail).toMatch(
+      /1 package root\(s\) on disk are missing from extractor-metadata\.json files and were inventoried: common\/temp\/node_modules\/\.pnpm\/stray@1\.0\.0\/node_modules\/stray/,
+    );
+  });
+
+  it('accepts a disk-only root that the SBOM reports, and notes that the sources differ', () => {
+    writeUnlistedPackage('stray', '1.0.0');
+    const splits = ok([splitLine('web-app', [['stray', '1.0.0']]), splitLine('lib-a')].join('\n'));
+    const outcome = generateSbom(
+      repo(),
+      scenario,
+      targetFolder,
+      meta,
+      null,
+      runner({ rung1: () => fail('ERR_PNPM_NO_LOCKFILE'), rung2: () => splits }),
+    );
+    expect(outcome.rung).toBe(2);
+    expect(outcome.attempts.find((a) => a.rung === 2)?.detail).toMatch(
+      /^acceptance gate passed \[inventory: 1 package root\(s\) on disk are missing/,
+    );
+  });
+
+  const BUNDLED: Record<string, string> = {
+    'node_modules/bundled/package.json': JSON.stringify({ name: 'bundled', version: '1.0.0' }),
+    'node_modules/@bundle/scoped/package.json': JSON.stringify({
+      name: '@bundle/scoped',
+      version: '1.0.0',
+    }),
+    'node_modules/bundled/node_modules/deeper/package.json': JSON.stringify({
+      name: 'deeper',
+      version: '1.0.0',
+    }),
+  };
+
+  it('inventories bundled dependencies listed in files, so an SBOM without them is rejected', () => {
+    materializeDeployedPackage('fixture-carrier', '1.0.0', BUNDLED);
+    const outcome = generateSbom(
+      repo(),
+      scenario,
+      targetFolder,
+      meta,
+      null,
+      runner({ rung1: () => fail('ERR_PNPM_NO_LOCKFILE'), rung2: () => carrierSplits }),
+    );
+    expect(outcome.rung).toBeUndefined();
+    expect(outcome.attempts.find((a) => a.rung === 2)?.detail).toMatch(
+      /selected deploy output contains @bundle\/scoped@1\.0\.0, bundled@1\.0\.0, deeper@1\.0\.0 that is not reported/,
+    );
+  });
+
+  it('accepts bundled dependencies that the SBOM reports', () => {
+    materializeDeployedPackage('fixture-carrier', '1.0.0', BUNDLED);
+    const splits = ok(
+      [
+        splitLine('web-app', [
+          ['fixture-carrier', '1.0.0'],
+          ['bundled', '1.0.0'],
+          ['@bundle/scoped', '1.0.0'],
+          ['deeper', '1.0.0'],
+        ]),
+        splitLine('lib-a'),
+      ].join('\n'),
+    );
+    const outcome = generateSbom(
+      repo(),
+      scenario,
+      targetFolder,
+      meta,
+      null,
+      runner({ rung1: () => fail('ERR_PNPM_NO_LOCKFILE'), rung2: () => splits }),
+    );
+    expect(outcome.rung).toBe(2);
+    expect(outcome.attempts.find((a) => a.rung === 2)?.detail).not.toMatch(/\[inventory:/);
+  });
+
+  it("inventories a package in a shipped project's own node_modules", () => {
+    deployFile(
+      'projects/web-app/node_modules/project-local/package.json',
+      JSON.stringify({ name: 'project-local', version: '1.0.0' }),
+    );
+    const outcome = generateSbom(
+      repo(),
+      scenario,
+      targetFolder,
+      meta,
+      null,
+      runner({ rung1: () => fail('ERR_PNPM_NO_LOCKFILE'), rung2: () => rung2Ok }),
+    );
+    expect(outcome.rung).toBeUndefined();
+    expect(outcome.attempts.find((a) => a.rung === 2)?.detail).toMatch(
+      /contains project-local@1\.0\.0 that is not reported/,
+    );
+  });
+
+  it('does not follow symbolic links while walking the deploy folder', () => {
+    const outside = path.join(tmp, 'outside-linked');
+    fs.mkdirSync(outside, { recursive: true });
     fs.writeFileSync(
-      path.join(stray, 'package.json'),
-      JSON.stringify({ name: 'stray', version: '1.0.0' }),
+      path.join(outside, 'package.json'),
+      JSON.stringify({ name: 'linked-outside', version: '1.0.0' }),
     );
+    const projectModules = path.join(targetFolder, 'projects/web-app/node_modules');
+    fs.mkdirSync(projectModules, { recursive: true });
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    // Followed, the first would be inventoried and then refused as escaping the
+    // deployment; the second would loop the walk.
+    fs.symlinkSync(outside, path.join(projectModules, 'linked-outside'), linkType);
+    fs.symlinkSync(targetFolder, path.join(projectModules, 'loop'), linkType);
 
     const outcome = generateSbom(
       repo(),
@@ -661,6 +783,7 @@ describe('deploy inventory: package roots from extractor-metadata.json (rung 2)'
       runner({ rung1: () => fail('ERR_PNPM_NO_LOCKFILE'), rung2: () => rung2Ok }),
     );
     expect(outcome.rung).toBe(2);
+    expect(outcome.attempts.find((a) => a.rung === 2)?.detail).not.toMatch(/\[inventory:/);
   });
 
   it('fails naming the file when a listed package root is missing from the deploy folder', () => {
@@ -730,6 +853,52 @@ describe('deploy inventory: package roots from extractor-metadata.json (rung 2)'
     );
     expect(outcome.rung).toBeUndefined();
     expect(outcome.attempts.find((a) => a.rung === 2)?.detail).toMatch(/escapes the deploy folder/);
+  });
+});
+
+describe("selectPackageRoots: only another package's content is dropped", () => {
+  const store = 'common/temp/node_modules/.pnpm';
+  const VIRTUAL_STORE = [
+    `${store}/ms@2.1.3/node_modules/ms`,
+    `${store}/@s+a@1.0.0/node_modules/@s/a`,
+    `${store}/a@1.0.0/node_modules/a/node_modules/bundled`,
+    `${store}/a@1.0.0/node_modules/a/node_modules/@b/scoped`,
+    `${store}/node_modules/hoisted`,
+  ];
+
+  it.each([[['common']], [['.']], [['']], [['common', '.']]])(
+    'a project at %j drops nothing in the virtual store',
+    (projectPaths) => {
+      expect(selectPackageRoots(VIRTUAL_STORE, projectPaths)).toEqual(
+        VIRTUAL_STORE.toSorted(compareCodePoints),
+      );
+    },
+  );
+
+  it('still drops a fixture inside a store package when a project sits at common', () => {
+    const resolveRoot = `${store}/resolve@1.22.12/node_modules/resolve`;
+    const fixture = `${resolveRoot}/test/resolver/multirepo/node_modules/fixture`;
+    expect(selectPackageRoots([resolveRoot, fixture], ['common'])).toEqual([resolveRoot]);
+  });
+
+  it.each([
+    ['bundled dependency', 'node_modules/b', true],
+    ['scoped bundled dependency', 'node_modules/@s/b', true],
+    ['chain of bundled dependencies', 'node_modules/b/node_modules/@s/c/node_modules/d', true],
+    ['path through the virtual store', 'x/node_modules/.pnpm/y@1/node_modules/y', true],
+    ['test fixture', 'test/node_modules/fixture', false],
+    ['scoped test fixture', 'test/fixtures/node_modules/@s/fixture', false],
+    ['fixture under a bundled dependency', 'node_modules/b/test/node_modules/fixture', false],
+  ])('a %s inside a package root is kept: %s -> %s', (_label, rest, kept) => {
+    const container = `${store}/carrier@1.0.0/node_modules/carrier`;
+    const candidate = `${container}/${rest}`;
+    expect(selectPackageRoots([container, candidate], []).includes(candidate)).toBe(kept);
+  });
+
+  it("keeps a project's own node_modules and drops its fixtures", () => {
+    const own = 'projects/app/node_modules/x';
+    const fixture = 'projects/app/test/node_modules/y';
+    expect(selectPackageRoots([own, fixture], ['projects/app'])).toEqual([own]);
   });
 });
 

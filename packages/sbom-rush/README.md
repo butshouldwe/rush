@@ -209,14 +209,24 @@ and continue the fallback ladder.
 
 Rung 2's precise provenance guarantee is **package-identity set equality**.
 The root plus component `name@version` values must exactly equal the workspace
-projects read from deployed manifests plus the installed package roots that
-`rush deploy` recorded in `extractor-metadata.json` `files`. A package root is
-a `package.json` directly inside `node_modules/<name>/` or
-`node_modules/@<scope>/<name>/`; a manifest inside another package root or
-inside a shipped project is that package's content (test fixtures, docs,
-examples) and is not counted. The folder is never walked, and deploy output
-without a `files` list is refused (re-run `rush deploy`). A
-workspace-only version, or a deployed package omitted by the workspace SBOM,
+projects read from deployed manifests plus every installed package root in the
+deployment. A package root is a `package.json` directly inside
+`node_modules/<name>/` or `node_modules/@<scope>/<name>/`. Candidates are the
+union of the roots `rush deploy` recorded in `extractor-metadata.json` `files`
+and the roots found by walking the deploy folder without following symbolic
+links; neither source is trusted alone, and the attempt detail says when they
+differ. Deploy output without a `files` list is refused (re-run `rush deploy`).
+
+A root inside another package root or inside a shipped project is dropped as
+that package's content (published test fixtures, docs, examples) only when the
+path to it is not a chain of `node_modules/<name>` hops and does not pass
+through pnpm's `.pnpm` store. Bundled dependencies, a project's own
+`node_modules`, and everything in the virtual store are kept. The rule errs
+towards keeping: a root kept by mistake makes the SBOM look incomplete and
+rejects the rung, which is visible, while a root dropped by mistake could let
+an SBOM that omits a shipped package pass.
+
+A workspace-only version, or a deployed package omitted by the workspace SBOM,
 rejects the rung. This does **not** prove package byte/integrity equality or
 third-party dependency-edge equality: the deploy output has no bound lockfile,
 so those edges and registry metadata still originate in the current workspace

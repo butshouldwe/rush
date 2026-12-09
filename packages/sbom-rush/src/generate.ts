@@ -201,71 +201,188 @@ function metadataPath(value: string): string {
   return path.posix.normalize(value.replaceAll('\\', '/')).replace(/\/+$/, '');
 }
 
-/** True when some proper ancestor folder of `dir` is in `containers`. */
-function insideAny(dir: string, containers: ReadonlySet<string>): boolean {
-  for (let i = dir.lastIndexOf('/'); i > 0; i = dir.lastIndexOf('/', i - 1)) {
-    if (containers.has(dir.slice(0, i))) return true;
+/**
+ * The package root a `package.json` path names, or undefined: a manifest
+ * directly inside `node_modules/<name>/` or `node_modules/@<scope>/<name>/`.
+ */
+function packageRootOf(file: string): string | undefined {
+  const segments = metadataPath(file).split('/');
+  if (segments.length < 3 || segments.at(-1) !== 'package.json') return undefined;
+  const name = segments.at(-2)!;
+  const parent = segments.at(-3)!;
+  if (name.startsWith('.') || name.startsWith('@')) return undefined;
+  const unscoped = parent === 'node_modules';
+  const scoped = parent.startsWith('@') && segments.at(-4) === 'node_modules';
+  return unscoped || scoped ? segments.slice(0, -1).join('/') : undefined;
+}
+
+/** True when `rest` is one or more `node_modules/<name>` or
+ * `node_modules/@<scope>/<name>` hops. */
+function isNodeModulesChain(rest: readonly string[]): boolean {
+  if (rest.length === 0) return false;
+  for (let i = 0; i < rest.length;) {
+    if (rest[i] !== 'node_modules') return false;
+    const hop = rest[i + 1]?.startsWith('@') ? 3 : 2;
+    if (i + hop > rest.length) return false;
+    i += hop;
   }
-  return false;
+  return true;
 }
 
 /**
- * The installed package roots that `rush deploy` copied, as folders relative
- * to the deploy folder. Candidates come from extractor-metadata.json `files`
- * (every file the extractor wrote), never from walking the folder.
+ * Keep the candidate package roots that are installed packages, dropping only
+ * manifests that are another package's content.
  *
- * A package root is a `package.json` directly inside `node_modules/<name>/` or
- * `node_modules/@<scope>/<name>/`. A root inside another root, or inside a
- * shipped workspace project, is package content rather than an installed
- * package: published packages ship test-fixture and documentation manifests,
- * some under their own `node_modules` folders, and the extractor copies a
- * package folder whole apart from its top-level `node_modules`. pnpm never
- * installs one package inside another package's folder.
+ * A candidate inside a container (another candidate, or a shipped project's
+ * folder) is dropped only when the path from the container to it is not a
+ * chain of `node_modules/<name>` hops and does not pass through pnpm's `.pnpm`
+ * store. That drops the test-fixture and documentation manifests packages
+ * publish (the extractor copies a package folder whole apart from its
+ * top-level `node_modules`), and keeps bundled dependencies, a project's own
+ * `node_modules`, and everything in the virtual store.
+ *
+ * The filter errs towards keeping a root. A root kept by mistake makes the
+ * SBOM look incomplete and rejects the rung, which is visible; a root dropped
+ * by mistake could let an SBOM that omits a shipped package pass. For the same
+ * reason a project at the deploy folder's own root (`.`) is not a container.
  */
-export function deployedPackageRoots(meta: ExtractorMetadata): string[] {
+export function selectPackageRoots(
+  candidates: Iterable<string>,
+  projectPaths: Iterable<string>,
+): string[] {
+  const roots = new Set(candidates);
+  const containers = new Set(roots);
+  for (const projectPath of projectPaths) {
+    const normalized = metadataPath(projectPath);
+    if (normalized !== '.' && normalized !== '') containers.add(normalized);
+  }
+  const isContent = (root: string): boolean => {
+    const segments = root.split('/');
+    for (let i = segments.length - 1; i > 0; i--) {
+      if (!containers.has(segments.slice(0, i).join('/'))) continue;
+      const rest = segments.slice(i);
+      if (!rest.includes('.pnpm') && !isNodeModulesChain(rest)) return true;
+    }
+    return false;
+  };
+  return [...roots].filter((root) => !isContent(root)).toSorted(compareOrdinal);
+}
+
+/**
+ * Every `package.json` in the deploy folder, relative and slash-separated.
+ * Entry types come from the directory listing, which describes each entry
+ * itself (lstat semantics), with an explicit lstat when the listing cannot
+ * say. Symbolic links are never followed, so a link can neither pull content
+ * from outside the deployment into the inventory nor loop the walk.
+ */
+function deployedManifestFiles(targetFolder: string): string[] {
+  const found: string[] = [];
+  const pending = [''];
+  while (pending.length > 0) {
+    const relative = pending.pop()!;
+    const absolute = relative === '' ? targetFolder : path.join(targetFolder, relative);
+    for (const entry of fs.readdirSync(absolute, { withFileTypes: true })) {
+      const child = relative === '' ? entry.name : `${relative}/${entry.name}`;
+      const known = entry.isSymbolicLink() || entry.isDirectory() || entry.isFile();
+      const stats = known ? entry : fs.lstatSync(path.join(absolute, entry.name));
+      if (stats.isSymbolicLink()) continue;
+      if (stats.isDirectory()) pending.push(child);
+      else if (stats.isFile() && entry.name === 'package.json') found.push(child);
+    }
+  }
+  return found;
+}
+
+export interface DeployedPackageRoots {
+  /** Installed package roots, relative to the deploy folder, ordinal order. */
+  roots: string[];
+  /** Roots found on disk that extractor-metadata.json `files` does not list. */
+  diskOnly: string[];
+  /** Roots listed in `files` that the walk did not find as real folders. */
+  filesOnly: string[];
+}
+
+/**
+ * The installed package roots in a deploy folder: the union of the roots in
+ * extractor-metadata.json `files` (every file the extractor wrote) and the
+ * roots found by walking the folder, filtered by {@link selectPackageRoots}.
+ * Neither source is trusted alone: a root on disk that `files` omits is still
+ * shipped, and a root in `files` that is missing on disk fails when its
+ * manifest is read.
+ */
+export function deployedPackageRoots(
+  targetFolder: string,
+  meta: ExtractorMetadata,
+): DeployedPackageRoots {
   if (!meta.files) {
     throw new Error(
       'extractor-metadata.json has no "files" list, so the deployed packages cannot be ' +
         'identified - re-run `rush deploy` (Rush 5.166.0 and later write the list)',
     );
   }
-  const roots = new Set<string>();
-  for (const entry of meta.files) {
-    const segments = metadataPath(entry).split('/');
-    if (segments.length < 3 || segments.at(-1) !== 'package.json') continue;
-    const name = segments.at(-2)!;
-    const parent = segments.at(-3)!;
-    if (name.startsWith('.') || name.startsWith('@')) continue;
-    const unscoped = parent === 'node_modules';
-    const scoped = parent.startsWith('@') && segments.at(-4) === 'node_modules';
-    if (unscoped || scoped) roots.add(segments.slice(0, -1).join('/'));
-  }
-  const containers = new Set(roots);
-  for (const project of meta.projects) {
-    const projectPath = metadataPath(project.path);
-    if (projectPath !== '.' && projectPath !== '') containers.add(projectPath);
-  }
-  return [...roots].filter((root) => !insideAny(root, containers)).toSorted(compareOrdinal);
+  const rootsOf = (files: Iterable<string>): Set<string> => {
+    const roots = new Set<string>();
+    for (const file of files) {
+      const root = packageRootOf(file);
+      if (root !== undefined) roots.add(root);
+    }
+    return roots;
+  };
+  const fromFiles = rootsOf(meta.files);
+  const fromDisk = rootsOf(deployedManifestFiles(targetFolder));
+  const roots = selectPackageRoots(
+    new Set([...fromFiles, ...fromDisk]),
+    meta.projects.map((project) => project.path),
+  );
+  return {
+    roots,
+    diskOnly: roots.filter((root) => !fromFiles.has(root)),
+    filesOnly: roots.filter((root) => !fromDisk.has(root)),
+  };
+}
+
+/** The first five roots, then a count of the rest. */
+function listRoots(roots: readonly string[]): string {
+  return roots.slice(0, 5).join(', ') + (roots.length > 5 ? ` and ${roots.length - 5} more` : '');
+}
+
+/** One clause for the attempt detail when the two root sources disagree. */
+function rootSourceNote({ diskOnly, filesOnly }: DeployedPackageRoots): string {
+  const clauses = [
+    ...(diskOnly.length > 0
+      ? [
+          `${diskOnly.length} package root(s) on disk are missing from extractor-metadata.json ` +
+            `files and were inventoried: ${listRoots(diskOnly)}`,
+        ]
+      : []),
+    ...(filesOnly.length > 0
+      ? [
+          `${filesOnly.length} package root(s) listed in extractor-metadata.json files are not ` +
+            `real folders on disk: ${listRoots(filesOnly)}`,
+        ]
+      : []),
+  ];
+  return clauses.length > 0 ? ` [inventory: ${clauses.join('; ')}]` : '';
 }
 
 /**
  * Build the package inventory that the selected deploy output can actually
  * evidence: the shipped workspace projects (already bound to their deployed
  * manifests by {@link shippedProjectInfos}) plus the `name@version` of every
- * installed package root the extractor recorded ({@link deployedPackageRoots}).
- * Each root manifest is read through the same lexical and realpath containment
- * as project paths, so a recorded root that resolves outside the deployment
- * fails the rung instead of binding an attestation to it.
+ * installed package root ({@link deployedPackageRoots}). Each root manifest is
+ * read through the same lexical and realpath containment as project paths, so
+ * a root that resolves outside the deployment fails the rung instead of
+ * binding an attestation to it.
  */
 function deployedPackageInventory(
   targetFolder: string,
-  meta: ExtractorMetadata,
+  roots: readonly string[],
   shippedProjects: WorkspaceProjectInfo[],
 ): Set<string> {
   const inventory = new Set(
     shippedProjects.map((project) => packageKey(project.name, project.version)),
   );
-  for (const root of deployedPackageRoots(meta)) {
+  for (const root of roots) {
     const relativeManifest = `${root}/package.json`;
     const manifest = assertDeployContained(
       targetFolder,
@@ -288,16 +405,28 @@ function deployedPackageInventory(
   return inventory;
 }
 
+/**
+ * Require the SBOM's `name@version` set to equal the deployment's. Returns a
+ * note for the attempt detail when the root sources disagree; throws, with
+ * that note, when the sets differ.
+ */
 function verifyDeployedDependencyInventory(
   bom: CdxBom,
   targetFolder: string,
   meta: ExtractorMetadata,
   shippedProjects: WorkspaceProjectInfo[],
-): void {
+): string {
   // The deploy output can prove the complete name@version set, but without a
   // bound lockfile it cannot prove package bytes or registry dependency-edge
   // equivalence. README.md documents this deliberately narrow guarantee.
-  const deployed = deployedPackageInventory(targetFolder, meta, shippedProjects);
+  const packageRoots = deployedPackageRoots(targetFolder, meta);
+  const note = rootSourceNote(packageRoots);
+  let deployed: Set<string>;
+  try {
+    deployed = deployedPackageInventory(targetFolder, packageRoots.roots, shippedProjects);
+  } catch (err) {
+    throw new Error(`${err instanceof Error ? err.message : String(err)}${note}`, { cause: err });
+  }
   const attested = new Set<string>();
   const unverifiable = new Set<string>();
 
@@ -327,7 +456,8 @@ function verifyDeployedDependencyInventory(
       `selected deploy output contains ${unreported.toSorted(compareOrdinal).join(', ')} ` +
         `that is not reported by the workspace SBOM`,
     );
-  if (problems.length > 0) throw new Error(problems.join('; '));
+  if (problems.length > 0) throw new Error(problems.join('; ') + note);
+  return note;
 }
 
 /** How a pnpm version fares as the SBOM generator, from measured behaviour. */
@@ -651,8 +781,18 @@ export function generateSbom(
           );
         }
         const merged = mergeSplitBoms(splits, mainProject, projects);
-        verifyDeployedDependencyInventory(merged, targetFolder, meta, projects);
-        const outcome = accept(merged, 2, 'pnpm-sbom-workspace-split-merge', pnpmNote);
+        const inventoryNote = verifyDeployedDependencyInventory(
+          merged,
+          targetFolder,
+          meta,
+          projects,
+        );
+        const outcome = accept(
+          merged,
+          2,
+          'pnpm-sbom-workspace-split-merge',
+          inventoryNote + pnpmNote,
+        );
         if (outcome) return outcome;
       } catch (err) {
         attempts.push({
