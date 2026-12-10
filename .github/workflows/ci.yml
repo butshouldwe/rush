@@ -9,9 +9,10 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  # Fast lane: everything except the spawn-based integration suite. All steps
-  # run through Rush (install-run-rush bootstraps the pinned rush + pnpm).
-  verify:
+  # Repository-wide gates whose result does not depend on the platform: they run
+  # once, on Linux and the newest Node. All Rush steps go through install-run-rush,
+  # which bootstraps the pinned rush and pnpm.
+  checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -27,13 +28,13 @@ jobs:
           path: |
             common/temp/pnpm-store
             ~/.rush
-          key: rush-${{ hashFiles('common/config/rush/pnpm-lock.yaml') }}
-          restore-keys: rush-
+          key: rush-${{ runner.os }}-${{ hashFiles('common/config/rush/pnpm-lock.yaml') }}
+          restore-keys: rush-${{ runner.os }}-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: common/temp/build-cache
-          key: rush-buildcache-${{ github.sha }}
-          restore-keys: rush-buildcache-
+          key: rush-buildcache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: rush-buildcache-${{ runner.os }}-
       - run: node common/scripts/install-run-rush.js install
       - name: Public npm release regression tests
         run: node --test scripts/release-npm.test.mjs
@@ -60,6 +61,45 @@ jobs:
       - run: node common/scripts/install-run-rush.js typecheck
       - run: node common/scripts/install-run-rush.js lint
       - run: node common/scripts/install-run-rush.js format:check
+      - name: publish checks (publint + attw)
+        run: node common/scripts/install-run-rush.js publish-check
+  # The unit suites on every platform and Node major the packages claim: engines
+  # say Node 22 and later, and the first adopter runs Node 24 on macOS.
+  unit:
+    name: unit (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            common/temp/pnpm-store
+            ~/.rush
+          key: rush-${{ runner.os }}-${{ hashFiles('common/config/rush/pnpm-lock.yaml') }}
+          restore-keys: rush-${{ runner.os }}-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: common/temp/build-cache
+          key: rush-buildcache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: rush-buildcache-${{ runner.os }}-
+      - run: node common/scripts/install-run-rush.js install
+      - run: node common/scripts/install-run-rush.js build
+      # Includes the ordering pin that runs under cs_CZ.UTF-8 (docs/family-conventions.md).
+      - name: family conventions
+        run: node --test scripts/family-conventions.test.mjs
+      - name: built CLIs and plugin entry points start
+        run: node --test scripts/cli-smoke.test.mjs
       - name: unit tests (plugins only)
         run: >-
           node common/scripts/install-run-rush.js test
@@ -69,13 +109,52 @@ jobs:
       # rush-config-plugin proves permission refusals; root ignores file modes, so it runs unprivileged.
       - name: unit tests (rush-config-plugin, unprivileged)
         run: bash common/scripts/test-unprivileged.sh packages/rush-config-plugin
-      - name: publish checks (publint + attw)
-        run: node common/scripts/install-run-rush.js publish-check
+  # Windows: the packages install and build, every CLI starts, and every plugin
+  # entry point loads. The unit suites assume POSIX paths and modes, so they do
+  # not run here.
+  windows-smoke:
+    name: smoke (windows-latest, Node 24)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            common/temp/pnpm-store
+            ~/.rush
+          key: rush-${{ runner.os }}-${{ hashFiles('common/config/rush/pnpm-lock.yaml') }}
+          restore-keys: rush-${{ runner.os }}-
+      - run: node common/scripts/install-run-rush.js install
+      - run: node common/scripts/install-run-rush.js build
+      - name: built CLIs and plugin entry points start
+        run: node --test scripts/cli-smoke.test.mjs
+      - name: family conventions
+        run: node --test scripts/family-conventions.test.mjs
+  # The ruleset on main requires a check named `verify`. The jobs above report one
+  # check each (and one per matrix leg), so this job reports the single required
+  # check, and it passes only when every one of them passed.
+  verify:
+    needs: [checks, unit, windows-smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every verify job passed
+        env:
+          RESULTS: ${{ needs.checks.result }} ${{ needs.unit.result }} ${{ needs.windows-smoke.result }}
+        run: test "$RESULTS" = "success success success"
   # Integration lane: the testbed spawns the fixture's own rush against a
   # nested Rush workspace, so it caches the fixture's pnpm-store separately.
-  # It runs once at the fixture's own Rush version and once at Rush 5.172.0,
-  # the planned support floor. TESTBED_RUSH_VERSION selects the version
-  # (empty = the fixture's rushVersion); the harness restores rush.json after.
+  # It runs at the fixture's own Rush version, at Rush 5.172.0 (the support
+  # floor) and at the latest Rush release. TESTBED_RUSH_VERSION selects the
+  # version (empty = the fixture's rushVersion); the harness restores rush.json
+  # after. Bump the latest lane when Rush ships a release.
   integration-lane:
     name: integration (${{ matrix.lane }})
     runs-on: ubuntu-latest
@@ -88,6 +167,8 @@ jobs:
             rush-version: ''
           - lane: Rush 5.172.0
             rush-version: '5.172.0'
+          - lane: Rush 5.182.1
+            rush-version: '5.182.1'
     env:
       TESTBED_RUSH_VERSION: ${{ matrix.rush-version }}
     steps:
@@ -108,8 +189,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: common/temp/build-cache
-          key: rush-buildcache-${{ github.sha }}
-          restore-keys: rush-buildcache-
+          key: rush-buildcache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: rush-buildcache-${{ runner.os }}-
       - run: node common/scripts/install-run-rush.js install
       - run: node common/scripts/install-run-rush.js build
       - name: integration tests (testbed)

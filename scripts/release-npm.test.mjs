@@ -1090,6 +1090,23 @@ test('workflow: packs the selected release packages, defaulting to order', () =>
   assert.doesNotMatch(code, /--registry/);
 });
 
+test('workflow: every release package passes its unit suite before anything is packed', () => {
+  const build = jobBlock('build');
+  const pack = build.indexOf('release-npm.mjs pack');
+  assert.notEqual(pack, -1, 'pack step not found');
+  const beforePack = build.slice(0, pack);
+  const suites = /install-run-rush\.js test\n((?: {10}--only \S+\n)+)/.exec(beforePack);
+  assert.ok(suites, 'no rush test step before the pack step');
+  const tested = suites[1].trim().split(/\s+/).filter((word) => word !== '--only');
+  for (const dir of RELEASE_PACKAGES) {
+    const { name } = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
+    // rush-config-plugin runs through test-unprivileged.sh, as in ci.yml.
+    const unprivileged = beforePack.includes(`test-unprivileged.sh ${dir}\n`);
+    assert.ok(tested.includes(name) || unprivileged, `${name} is packed untested`);
+  }
+  assert.match(beforePack, /node --test scripts\/family-conventions\.test\.mjs/);
+});
+
 test('workflow: the publish step leaves post-publish wait timing at its defaults', () => {
   assert.doesNotMatch(code, /RELEASE_VERIFY_(TIMEOUT|INTERVAL)_MS/);
 });
