@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush-plugin-manifest.schema.json",
+  "plugins": [
+    {
+      "pluginName": "rush-fallow-plugin",
+      "description": "Adds `rush fallow-report` (project-attributed Fallow scan) and `rush fallow-mcp` (Fallow's bundled MCP server).",
+      "entryPoint": "./dist/plugin.cjs",
+      "associatedCommands": ["fallow-report", "fallow-mcp"],
+      "commandLineJsonFilePath": "command-line.json"
+    }
+  ]
+}

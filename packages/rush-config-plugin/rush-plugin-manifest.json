@@ -1,0 +1,26 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush-plugin-manifest.schema.json",
+  "plugins": [
+    {
+      "pluginName": "rush-config-plugin",
+      "description": "Rig-aware project configuration and safe authoring",
+      "entryPoint": "./dist/plugin.cjs",
+      "commandLineJsonFilePath": "command-line.json",
+      "associatedCommands": [
+        "config-discover",
+        "config-get",
+        "config-explain",
+        "config-validate",
+        "config-preview",
+        "config-apply",
+        "config-status",
+        "config-init",
+        "config-set",
+        "config-unset",
+        "config-suppress",
+        "config-remove-suppression",
+        "config-set-version"
+      ]
+    }
+  ]
+}

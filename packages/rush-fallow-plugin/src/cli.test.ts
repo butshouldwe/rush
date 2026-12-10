@@ -1,0 +1,458 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Writable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+
+// Mocked so the mcp-resolution-failure test below can force `fallowMcpBin`
+// to throw without needing a physically broken install (module resolution
+// is tied to the calling file's real location on disk, which an in-process
+// test can't relocate) — the fake stands in for a broken autoinstaller
+// state, exercising cliMain's own catch/exit-2 path directly.
+vi.mock('./fallowBin.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./fallowBin.js')>();
+  return { ...actual, fallowMcpBin: vi.fn(actual.fallowMcpBin) };
+});
+
+// Mocked so the generic-runtime-error test below can force `scanPooled` to throw a
+// plain Error without needing a genuinely broken repo — the fake stands in
+// for a scan/report crash, exercising cliMain's non-ScopeConflictError catch
+// branch (exit 1) directly.
+vi.mock('./scan.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./scan.js')>();
+  return { ...actual, scanPooled: vi.fn(actual.scanPooled) };
+});
+
+import { run as runFallow, type RunContext } from './cliMain.js';
+import { FallowRushError } from './errors.js';
+import { fallowMcpBin } from './fallowBin.js';
+import { scanPooled } from './scan.js';
+import type { Finding, Rollup } from './types.js';
+
+const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const cliPath = path.join(pkgDir, 'dist', 'cli.mjs');
+
+/** Captures writes into a string instead of a real stream — lets tests drive
+ * `run` in-process, no dist build and no child process required. */
+function captureWriter(): { stream: Writable; text: () => string } {
+  let text = '';
+  const stream = new Writable({
+    write(chunk, _enc, callback) {
+      text += chunk.toString();
+      callback();
+    },
+  });
+  return { stream, text: () => text };
+}
+
+async function runCliInProcess(
+  args: string[],
+  invokedFolder: string = process.cwd(),
+  context: Partial<RunContext> = {},
+): Promise<{ status: number; stdout: string; stderr: string }> {
+  const stdout = captureWriter();
+  const stderr = captureWriter();
+  const status = await runFallow(args, {
+    invokedFolder,
+    ...context,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+  });
+  return { status, stdout: stdout.text(), stderr: stderr.text() };
+}
+
+function cliRollup(options: {
+  findings?: Finding[];
+  unsupported?: Array<{ category: string; count: number }>;
+}): Rollup {
+  const findings = options.findings ?? [];
+  return {
+    generator: '@butshouldwe/rush-fallow-plugin',
+    fallowVersion: '3.54.0',
+    generatedAt: '2026-09-12T14:00:00.000Z',
+    gitSha: 'a'.repeat(40),
+    changedSince: null,
+    projectsFilter: null,
+    monorepo: {
+      totalFindings: findings.length,
+      byType: Object.fromEntries(findings.map((finding) => [finding.type, 1])),
+      dupes: {},
+      health: {},
+      unsupported: options.unsupported ?? [],
+      rushPlumbing: [],
+      unattributed: [],
+      accounting: {
+        rootPass: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+        projectPasses: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+      },
+    },
+    projects:
+      findings.length > 0
+        ? [
+            {
+              project: 'web-app',
+              projectFolder: 'projects/web-app',
+              counts: {},
+              findings,
+            },
+          ]
+        : [],
+  };
+}
+
+async function withRushRepo(run: (dir: string) => Promise<void>): Promise<void> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'rush.json'), JSON.stringify({ projects: [] }));
+    await run(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe('cli contract (in-process, no build required)', () => {
+  it('--help exits 0 and documents every accepted flag', async () => {
+    const { status, stdout } = await runCliInProcess(['--help']);
+    expect(status).toBe(0);
+    for (const flag of [
+      '--changed-since',
+      '--project',
+      '--out',
+      '--report',
+      '--concurrency',
+      '--pass-timeout',
+      '--fail-on-findings',
+      '--json',
+      'mcp',
+    ]) {
+      expect(stdout).toContain(flag);
+    }
+    expect(stdout).toContain('Deprecated alias of --out');
+    expect(stdout).toMatch(
+      /Exit codes:\s+0 {2}ok\s+1 {2}fallow failed.*FALLOW_RUSH_ENGINE_ERROR.*FALLOW_RUSH_TIMEOUT.*FALLOW_RUSH_ACCOUNTING_MISMATCH.*\s+2 {2}usage\/config error.*FALLOW_RUSH_REF_NOT_APPLIED.*\s+3 {2}findings with --fail-on-findings/s,
+    );
+  });
+
+  it('unknown flags exit 2 (usage error) with help on stderr', async () => {
+    const { status, stderr } = await runCliInProcess(['--no-such-flag']);
+    expect(status).toBe(2);
+    expect(stderr).toContain('--no-such-flag');
+    expect(stderr).toContain('Usage');
+  });
+
+  it('outside a Rush repo exits 2 with an actionable message', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    try {
+      const { status, stderr } = await runCliInProcess([], tmp);
+      expect(status).toBe(2);
+      expect(stderr).toContain('rush.json');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('both --out and --report given exits 2 without running a scan', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    try {
+      const { status, stderr } = await runCliInProcess(['--out', 'a', '--report', 'b'], tmp);
+      expect(status).toBe(2);
+      expect(stderr).toContain('cannot both be given');
+      // proves it errored before findRushRepo ran (would otherwise be the
+      // "outside a Rush repo" message, not the flag-conflict one)
+      expect(stderr).not.toContain('Could not find rush.json');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('--report alone is still accepted (deprecated alias of --out)', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    try {
+      const { status, stderr } = await runCliInProcess(['--report', 'somewhere'], tmp);
+      // outside a Rush repo, so this still exits 2 - but via findRushRepo,
+      // not the flag-conflict check, proving --report alone parses fine.
+      expect(status).toBe(2);
+      expect(stderr).toContain('rush.json');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('mcp with the fallow engine unresolvable exits 2 with autoinstaller guidance, no stack trace', async () => {
+    vi.mocked(fallowMcpBin).mockImplementationOnce(() => {
+      throw new Error("Cannot find module 'fallow/package.json'");
+    });
+    try {
+      const { status, stderr } = await runCliInProcess(['mcp']);
+      expect(status).toBe(2);
+      expect(stderr).toContain("prepare the plugin's autoinstaller");
+      expect(stderr).not.toContain('at ');
+    } finally {
+      vi.mocked(fallowMcpBin).mockClear();
+    }
+  });
+
+  // Finding #15: the generic (non-ScopeConflictError) runtime branch at
+  // cliMain.ts:185 had no test forcing it — a refactor could silently
+  // mislabel a scan crash as exit 2 and nothing would catch it.
+  it('a generic runtime error during scan (not a ScopeConflictError) exits 1', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    try {
+      fs.writeFileSync(path.join(tmp, 'rush.json'), JSON.stringify({ projects: [] }));
+      vi.mocked(scanPooled).mockImplementationOnce(() => {
+        throw new Error('boom: unexpected scan failure');
+      });
+      const { status, stderr } = await runCliInProcess([], tmp);
+      expect(status).toBe(1);
+      expect(stderr).toContain('boom: unexpected scan failure');
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('a coded scan failure prints its code and exits with its exit code, gate or not', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    try {
+      fs.writeFileSync(path.join(tmp, 'rush.json'), JSON.stringify({ projects: [] }));
+      for (const [code, exitCode] of [
+        ['FALLOW_RUSH_ENGINE_ERROR', 1],
+        ['FALLOW_RUSH_ACCOUNTING_MISMATCH', 1],
+        ['FALLOW_RUSH_REF_NOT_APPLIED', 2],
+      ] as const) {
+        for (const args of [[], ['--fail-on-findings']]) {
+          vi.mocked(scanPooled).mockImplementationOnce(() => {
+            throw new FallowRushError(code, 'what failed and what to do');
+          });
+          // eslint-disable-next-line no-await-in-loop -- each run consumes the next mocked scan.
+          const { status, stdout, stderr } = await runCliInProcess(args, tmp);
+          expect(status, `${code} ${args.join(' ')}`).toBe(exitCode);
+          expect(stderr).toBe(`fallow-rush: ${code}: what failed and what to do\n`);
+          expect(stdout).toBe('');
+        }
+      }
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('passes --concurrency and --pass-timeout to the pooled scan, else RUSH_PARALLELISM and the defaults', async () => {
+    try {
+      await withRushRepo(async (dir) => {
+        vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+        const flagged = await runCliInProcess(['--concurrency', '3', '--pass-timeout', '45'], dir, {
+          parallelism: '1',
+        });
+        expect(flagged.status).toBe(0);
+        expect(vi.mocked(scanPooled).mock.lastCall?.[2]).toEqual({
+          concurrency: 3,
+          passTimeoutMs: 45_000,
+        });
+
+        vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+        expect((await runCliInProcess([], dir, { parallelism: 'max' })).status).toBe(0);
+        expect(vi.mocked(scanPooled).mock.lastCall?.[2]).toEqual({
+          concurrency: os.availableParallelism(),
+          passTimeoutMs: 600_000,
+        });
+      });
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
+  it('a run from a subfolder writes the same default report as a run from the root', async () => {
+    try {
+      await withRushRepo(async (dir) => {
+        const subfolder = path.join(dir, 'projects', 'app', 'src');
+        fs.mkdirSync(subfolder, { recursive: true });
+        const reportDir = path.join(dir, 'common', 'temp', 'fallow-rush');
+        // The bin's shape (walk up from the invoked folder) and the plugin's
+        // (Rush's repository root, whatever folder Rush was started from).
+        for (const [invokedFolder, context] of [
+          [dir, {}],
+          [subfolder, {}],
+          [subfolder, { repoRoot: dir }],
+          [os.tmpdir(), { repoRoot: dir }],
+        ] as const) {
+          vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+          // eslint-disable-next-line no-await-in-loop -- each run consumes the next mocked scan.
+          const { status, stdout } = await runCliInProcess([], invokedFolder, context);
+          expect(status, invokedFolder).toBe(0);
+          expect(vi.mocked(scanPooled).mock.lastCall?.[0].rushJsonFolder).toBe(dir);
+          expect(stdout).toContain(`reports: ${reportDir}\n`);
+          expect(fs.existsSync(path.join(reportDir, 'monorepo.json'))).toBe(true);
+          expect(fs.existsSync(path.join(subfolder, 'common'))).toBe(false);
+          fs.rmSync(reportDir, { recursive: true });
+        }
+      });
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
+  it.each([
+    [['--concurrency', '0'], 'invalid concurrency "0"'],
+    [['--concurrency', 'lots'], 'invalid concurrency "lots"'],
+    [['--pass-timeout', '0'], 'invalid --pass-timeout "0"'],
+    [['--pass-timeout', '1.5'], 'invalid --pass-timeout "1.5"'],
+  ])('%j is a usage error (exit 2) and runs no scan', async (args, message) => {
+    await withRushRepo(async (dir) => {
+      vi.mocked(scanPooled).mockClear();
+      const { status, stderr } = await runCliInProcess(args, dir);
+      expect(status).toBe(2);
+      expect(stderr).toContain(message);
+      expect(scanPooled).not.toHaveBeenCalled();
+    });
+  });
+
+  it('an unresolved-import-only rollup exits 3 under --fail-on-findings', async () => {
+    const unresolved: Finding = {
+      type: 'unresolved-import',
+      project: 'web-app',
+      path: 'projects/web-app/src/index.ts',
+      detail: 'import `./missing` cannot be resolved',
+      source: 'root-pass',
+    };
+    await withRushRepo(async (dir) => {
+      vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({ findings: [unresolved] }));
+      const { status } = await runCliInProcess(['--fail-on-findings'], dir);
+      expect(status).toBe(3);
+    });
+  });
+
+  it('an unsupported-only rollup warns on stderr and exits 3 under --fail-on-findings', async () => {
+    await withRushRepo(async (dir) => {
+      vi.mocked(scanPooled).mockResolvedValueOnce(
+        cliRollup({ unsupported: [{ category: 'policy_violations', count: 2 }] }),
+      );
+      const { status, stderr } = await runCliInProcess(['--fail-on-findings'], dir);
+      expect(status).toBe(3);
+      expect(stderr).toContain('unsupported Fallow finding categories: policy_violations (2)');
+      expect(stderr.split('\n').filter(Boolean)).toHaveLength(1);
+    });
+  });
+
+  it('escapes terminal control bytes in human-readable finding details', async () => {
+    const finding: Finding = {
+      type: 'unresolved-import',
+      project: 'web-app',
+      path: 'projects/web-app/src/index.ts',
+      detail: 'poison\x1b[2Jstill visible',
+      source: 'root-pass',
+    };
+    await withRushRepo(async (dir) => {
+      vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({ findings: [finding] }));
+      const { status, stdout } = await runCliInProcess([], dir);
+      expect(status).toBe(0);
+      expect(stdout).not.toContain('\x1b');
+      expect(stdout).toContain('poison\\x1B[2Jstill visible');
+    });
+  });
+
+  it('escapes C1 terminal controls (incl. CSI U+009B) in human-readable output', async () => {
+    const finding: Finding = {
+      type: 'unresolved-import',
+      project: 'web-app',
+      path: 'projects/web-app/src/index.ts',
+      detail: 'poison\u009b2Kstill visible\u0085next',
+      source: 'root-pass',
+    };
+    await withRushRepo(async (dir) => {
+      vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({ findings: [finding] }));
+      const { status, stdout } = await runCliInProcess([], dir);
+      expect(status).toBe(0);
+      expect(stdout).not.toContain('\u009b');
+      expect(stdout).not.toContain('\u0085');
+      expect(stdout).toContain('poison\\x9B2Kstill visible\\x85next');
+    });
+  });
+
+  it('declares rush fallow-report serialized while leaving fallow-mcp simultaneous-safe', () => {
+    const commandLine = JSON.parse(
+      fs.readFileSync(path.join(pkgDir, 'command-line.json'), 'utf8'),
+    ) as { commands: Array<{ name: string; safeForSimultaneousRushProcesses: boolean }> };
+    expect(
+      commandLine.commands.find((command) => command.name === 'fallow-report')
+        ?.safeForSimultaneousRushProcesses,
+    ).toBe(false);
+    expect(
+      commandLine.commands.find((command) => command.name === 'fallow-mcp')
+        ?.safeForSimultaneousRushProcesses,
+    ).toBe(true);
+  });
+
+  // Failure class: a consumer repo that already defines a `fallow` command
+  // (commonly a phased per-project command) cannot load the plugin, because
+  // Rush refuses duplicate command names. Every parameter must also follow
+  // the rename, or Rush rejects the file for an unknown associated command.
+  it('declares no command named fallow, and binds every parameter to a declared command', () => {
+    const commandLine = JSON.parse(
+      fs.readFileSync(path.join(pkgDir, 'command-line.json'), 'utf8'),
+    ) as {
+      commands: Array<{ name: string }>;
+      parameters: Array<{ longName: string; associatedCommands: string[] }>;
+    };
+    const names = commandLine.commands.map((command) => command.name);
+    expect(names).toEqual(['fallow-report', 'fallow-mcp']);
+    for (const parameter of commandLine.parameters) {
+      for (const command of parameter.associatedCommands) {
+        expect(names, parameter.longName).toContain(command);
+      }
+    }
+  });
+
+  // One dist smoke per plugin, proving the built bin still works end to end.
+  // Skips (rather than fails) when dist/ hasn't been built, so a build-free
+  // `vitest run` still passes — see plan 004.
+  describe.skipIf(!fs.existsSync(cliPath))('dist smoke', () => {
+    function runCliDist(
+      args: string[],
+      cwd: string = pkgDir,
+      env: NodeJS.ProcessEnv = {},
+    ): { status: number | null; stdout: string; stderr: string } {
+      const result = spawnSync(process.execPath, [cliPath, ...args], {
+        cwd,
+        encoding: 'utf8',
+        env: { ...process.env, ...env },
+      });
+      return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+    }
+
+    it('--help exits 0 via the built dist/cli.mjs', () => {
+      const { status, stdout } = runCliDist(['--help']);
+      expect(status).toBe(0);
+      expect(stdout).toContain('--fail-on-findings');
+    });
+
+    it('the bin looks for rush.json from RUSH_INVOKED_FOLDER when set, else its working directory', async () => {
+      const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+      try {
+        await withRushRepo(async (dir) => {
+          // RUSH_INVOKED_FOLDER wins over the working directory (a Rush repo here).
+          const invoked = runCliDist(['--project', 'none'], dir, {
+            RUSH_INVOKED_FOLDER: elsewhere,
+          });
+          expect(invoked.status).toBe(2);
+          expect(invoked.stderr).toContain(`Could not find rush.json in "${elsewhere}"`);
+          // Without it, the working directory is the start.
+          const env = { ...process.env };
+          delete env.RUSH_INVOKED_FOLDER;
+          const result = spawnSync(process.execPath, [cliPath], {
+            cwd: elsewhere,
+            encoding: 'utf8',
+            env,
+          });
+          expect(result.status).toBe(2);
+          expect(result.stderr).toContain('Could not find rush.json in');
+          expect(result.stderr).toContain(path.basename(elsewhere));
+        });
+      } finally {
+        fs.rmSync(elsewhere, { recursive: true, force: true });
+      }
+    });
+  });
+});

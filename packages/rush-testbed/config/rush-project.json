@@ -10,8 +10,12 @@
       "outputFolderNames": []
     },
     {
+      // The integration suite reads state outside this folder (the packed
+      // plugins, the fixture, the Rush that TESTBED_RUSH_VERSION picks),
+      // so a cached result would not prove a run: always run it.
       "operationName": "_phase:test",
-      "outputFolderNames": []
+      "outputFolderNames": [],
+      "disableBuildCacheForOperation": true
     }
   ]
 }

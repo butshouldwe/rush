@@ -88,24 +88,149 @@ export function resetAutoinstaller(): void {
   }
 }
 
-/** The autoinstaller references both plugins' tarballs, so every harness
- * entry point must pack both — and reset the installed autoinstaller state —
- * before touching rush. */
+/** The package folders of the four plugins the fixture registers. */
+export const pluginFolders = [
+  'rush-config-plugin',
+  'rush-sbom-plugin',
+  'rush-fallow-plugin',
+  'rush-worktree-plugin',
+] as const;
+
+/** The autoinstaller references every plugin's tarball, so every harness
+ * entry point must pack all of them — and reset the installed autoinstaller
+ * state — before touching rush. */
 export function packAllPlugins(): void {
-  packPlugin('sbom-rush');
-  packPlugin('fallow-rush');
+  for (const folder of pluginFolders) packPlugin(folder);
   resetAutoinstaller();
+}
+
+export const fixtureRushJson = path.join(fixtureRoot, 'rush.json');
+const fixtureRushJsonFromRepo = 'packages/rush-testbed/fixture/rush.json';
+/** The committed fixture rush.json, kept while the harness pins another version. */
+const fixtureRushJsonBackup = path.join(tmpDir, 'fixture-rush.json.orig');
+const rushVersionField = /("rushVersion"\s*:\s*")([^"]*)(")/;
+
+function rushVersionIn(rushJsonText: string): string {
+  const version = rushVersionField.exec(rushJsonText)?.[2];
+  if (!version) throw new Error(`no "rushVersion" in ${fixtureRushJson}`);
+  return version;
+}
+
+function withRushVersion(rushJsonText: string, version: string): string {
+  return rushJsonText.replace(rushVersionField, (_match, open, _old, close) =>
+    [open, version, close].join(''),
+  );
+}
+
+/**
+ * The Rush version requested through TESTBED_RUSH_VERSION, or undefined
+ * when the variable is unset or empty: the fixture's own `rushVersion` then
+ * applies. The name has no `RUSH_` prefix because Rush refuses to start when
+ * it sees a `RUSH_` variable it does not recognize.
+ */
+export function requestedRushVersion(): string | undefined {
+  const value = process.env.TESTBED_RUSH_VERSION?.trim();
+  if (!value) return undefined;
+  if (!/^\d+\.\d+\.\d+$/.test(value)) {
+    throw new Error(
+      `TESTBED_RUSH_VERSION must be an exact version such as 5.172.0, got "${value}"`,
+    );
+  }
+  return value;
+}
+
+/** The Rush version the fixture runs under in this harness run. */
+export function fixtureRushVersion(): string {
+  return requestedRushVersion() ?? rushVersionIn(committedFixtureRushJson());
+}
+
+function committedFixtureRushJson(): string {
+  const result = run('git', ['show', `HEAD:${fixtureRushJsonFromRepo}`], repoRoot);
+  expectOk(result, `git show HEAD:${fixtureRushJsonFromRepo}`);
+  return result.stdout;
+}
+
+/**
+ * Pins the fixture's `rushVersion` to TESTBED_RUSH_VERSION and returns a
+ * function that restores the original file. The fixture's rush binary (the
+ * testbed's `@microsoft/rush` devDependency) runs whatever version rush.json
+ * asks for, so the pin selects the Rush under test. A backup in tmp/ lets the
+ * next run restore a pin that an interrupted run left behind.
+ */
+export function pinFixtureRushVersion(): () => void {
+  if (fs.existsSync(fixtureRushJsonBackup)) {
+    fs.copyFileSync(fixtureRushJsonBackup, fixtureRushJson);
+    fs.rmSync(fixtureRushJsonBackup);
+  }
+  const requested = requestedRushVersion();
+  const original = fs.readFileSync(fixtureRushJson, 'utf8');
+  if (requested === undefined || requested === rushVersionIn(original)) return () => {};
+  fs.mkdirSync(tmpDir, { recursive: true });
+  fs.writeFileSync(fixtureRushJsonBackup, original);
+  fs.writeFileSync(fixtureRushJson, withRushVersion(original, requested));
+  return () => {
+    fs.writeFileSync(fixtureRushJson, original);
+    fs.rmSync(fixtureRushJsonBackup, { force: true });
+  };
+}
+
+/** The one change the harness itself makes to a tracked file during a run:
+ * the committed fixture rush.json with only its `rushVersion` pinned. */
+function isHarnessRushVersionPin(porcelainLine: string): boolean {
+  if (porcelainLine !== ` M ${fixtureRushJsonFromRepo}`) return false;
+  const requested = requestedRushVersion();
+  if (requested === undefined) return false;
+  const expected = withRushVersion(committedFixtureRushJson(), requested);
+  return fs.readFileSync(fixtureRushJson, 'utf8') === expected;
+}
+
+/** The standard scripts Rush keeps in the fixture's common/scripts. */
+const fixtureStandardScripts = [
+  'install-run.js',
+  'install-run-rush.js',
+  'install-run-rushx.js',
+  'install-run-rush-pnpm.js',
+].map((name) => `packages/rush-testbed/fixture/common/scripts/${name}`);
+
+/**
+ * Runs `rush update` in the fixture. `rush update` also rewrites the
+ * fixture's common/scripts/install-run*.js with the copies its own Rush
+ * version ships, whenever they differ. Under a TESTBED_RUSH_VERSION pin they
+ * do, so this puts the committed copies back. Nothing launches Rush through
+ * those scripts (`rush()` uses the testbed's own rush binary), the tree stays
+ * clean, and fallow's rollup reads the same files at every Rush version.
+ * Without a pin nothing is put back, so any change to them still fails the
+ * no-mutation checks.
+ */
+export function rushUpdate(): RunResult {
+  const result = rush(['update']);
+  const requested = requestedRushVersion();
+  if (requested !== undefined && requested !== rushVersionIn(committedFixtureRushJson())) {
+    for (const script of fixtureStandardScripts) {
+      const committed = run('git', ['show', `HEAD:${script}`], repoRoot);
+      expectOk(committed, `git show HEAD:${script}`);
+      const file = path.join(repoRoot, script);
+      if (fs.readFileSync(file, 'utf8') !== committed.stdout) {
+        fs.writeFileSync(file, committed.stdout);
+      }
+    }
+  }
+  return result;
 }
 
 /**
  * §0 no-mutation rule: integration runs must leave the repo clean.
  * Returns the porcelain lines for the testbed subtree (gitignored files
- * excluded by definition).
+ * excluded by definition). The harness's own `rushVersion` pin is not a
+ * mutation by a tool under test, and the global teardown restores it.
  */
 export function gitStatusTestbed(): string[] {
   const result = run('git', ['status', '--porcelain', '--', 'packages/rush-testbed'], repoRoot);
   expectOk(result, 'git status');
-  return result.stdout.split('\n').filter((line) => line.trim().length > 0);
+  return result.stdout
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .filter((line) => !isHarnessRushVersionPin(line));
 }
 
 /** Strip volatile fields so SBOMs can be compared against goldens. */

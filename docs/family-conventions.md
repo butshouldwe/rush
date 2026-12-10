@@ -1,7 +1,7 @@
 # Plugin family conventions
 
 This is the register for behaviour shared across the four Rush plugins
-(`config-rush`, `sbom-rush`, `fallow-rush`, `worktree-rush`): what is copied,
+(`rush-config-plugin`, `rush-sbom-plugin`, `rush-fallow-plugin`, `rush-worktree-plugin`): what is copied,
 what is pinned by tests, where divergence is deliberate, and what a new plugin
 must do. Update it in the same pull request that changes a registered
 behaviour.
@@ -25,17 +25,17 @@ README.
 
 | Behaviour | Implementations | Kept in sync by | Deliberate divergence |
 | --- | --- | --- | --- |
-| JSONC reading | `sbom-rush` `src/jsonc.ts` (source of truth); `fallow-rush` inline copy in `src/rushRepo.ts` | `fallow-rush` `src/jsoncParity.test.ts` evaluates the sibling source text and compares accept/reject and parsed values | `config-rush` parses through the `jsonc-parser` dependency and reports a `DUPLICATE_KEY` diagnostic; it is stricter on purpose and does not join the pair |
-| Windows argument quoting | `sbom-rush` `windowsQuote` (`src/generate.ts`); `worktree-rush` copy (`src/stages.ts`) | `sbom-rush` `src/windowsQuoteParity.test.ts` evaluates the sibling source text | none |
-| Output file-name sanitizers | `sbom-rush` `scenarioFileBase` (`src/run.ts`); `fallow-rush` `projectFileBase` (`src/report.ts`) | `fallow-rush` `src/report.test.ts` holds a frozen snapshot of the sibling logic; it does not read the sibling, so drift in the real function passes (source-text conversion is a follow-up) | `fallow-rush` additionally refuses overwrites across scopes (`ScopeConflictError`) |
-| `rush.json` discovery | `sbom-rush` and `fallow-rush` walk up, parse and validate; `config-rush` walks up and checks existence only; `worktree-rush` starts from the git toplevel | documented here; no shared pin yet | intended: each plugin needs different facts from the repo |
+| JSONC reading | `rush-sbom-plugin` `src/jsonc.ts` (source of truth); `rush-fallow-plugin` inline copy in `src/rushRepo.ts` | `rush-fallow-plugin` `src/jsoncParity.test.ts` evaluates the sibling source text and compares accept/reject and parsed values | `rush-config-plugin` parses through the `jsonc-parser` dependency and reports a `DUPLICATE_KEY` diagnostic; it is stricter on purpose and does not join the pair |
+| Windows argument quoting | `rush-sbom-plugin` `windowsQuote` (`src/generate.ts`); `rush-worktree-plugin` copy (`src/stages.ts`) | `rush-sbom-plugin` `src/windowsQuoteParity.test.ts` evaluates the sibling source text | none |
+| Output file-name sanitizers | `rush-sbom-plugin` `scenarioFileBase` (`src/run.ts`); `rush-fallow-plugin` `projectFileBase` (`src/report.ts`) | `rush-fallow-plugin` `src/report.test.ts` holds a frozen snapshot of the sibling logic; it does not read the sibling, so drift in the real function passes (source-text conversion is a follow-up) | `rush-fallow-plugin` additionally refuses overwrites across scopes (`ScopeConflictError`) |
+| `rush.json` discovery | `rush-sbom-plugin` and `rush-fallow-plugin` walk up, parse and validate; `rush-config-plugin` walks up and checks existence only; `rush-worktree-plugin` starts from the git toplevel | documented here; no shared pin yet | intended: each plugin needs different facts from the repo |
 
-Discovery notes: `sbom-rush`, `fallow-rush` and `config-rush` return the
-nearest ancestor that contains `rush.json`. `worktree-rush` asks git for the
+Discovery notes: `rush-sbom-plugin`, `rush-fallow-plugin` and `rush-config-plugin` return the
+nearest ancestor that contains `rush.json`. `rush-worktree-plugin` asks git for the
 toplevel first and returns that root even when it holds no `rush.json`
-(`isRushWorkspace=false`), because it needs only a location. `sbom-rush`
-validates projects plus package-manager fields; `fallow-rush` validates
-projects; `config-rush` defers validation to its own schema layer.
+(`isRushWorkspace=false`), because it needs only a location. `rush-sbom-plugin`
+validates projects plus package-manager fields; `rush-fallow-plugin` validates
+projects; `rush-config-plugin` defers validation to its own schema layer.
 
 ## Advisory locks (register, not shared code)
 
@@ -43,10 +43,10 @@ Four lock recipes exist. Pick per use, or copy one of these:
 
 | Where | Recipe |
 | --- | --- |
-| `sbom-rush` manifest | exclusive-create lockfile with a writer token; reclaimed only when the recorded owner is verifiably gone |
-| `fallow-rush` reports | staging file published by hard link; reclaimed when the recorded process is verifiably gone, or when the record never initialized and is older than a grace window |
-| `worktree-rush` `~/.claude.json` | lock directory with an owner record; a recorded owner is reclaimed only when its PID is verifiably dead |
-| `config-rush` authoring | exclusive-create owned file; a busy lock refuses with `WRITER_BUSY` and is cleared only through explicit reconciliation (`edit status`); release is identity-bound |
+| `rush-sbom-plugin` manifest | exclusive-create lockfile with a writer token; reclaimed only when the recorded owner is verifiably gone |
+| `rush-fallow-plugin` reports | staging file published by hard link; reclaimed when the recorded process is verifiably gone, or when the record never initialized and is older than a grace window |
+| `rush-worktree-plugin` `~/.claude.json` | lock directory with an owner record; a recorded owner is reclaimed only when its PID is verifiably dead |
+| `rush-config-plugin` authoring | exclusive-create owned file; a busy lock refuses with `WRITER_BUSY` and is cleared only through explicit reconciliation (`edit status`); release is identity-bound |
 
 Shared rules, all learned in review:
 
@@ -58,33 +58,33 @@ Shared rules, all learned in review:
 
 ## Atomic publish (register)
 
-Every writer publishes by temp plus rename, never in place: `sbom-rush`
-`writeFileAtomic`, `fallow-rush`'s copy of it, and `worktree-rush`
+Every writer publishes by temp plus rename, never in place: `rush-sbom-plugin`
+`writeFileAtomic`, `rush-fallow-plugin`'s copy of it, and `rush-worktree-plugin`
 `writeClaudeJson`. Two refinements:
 
 - overwriting user state preserves the previous file mode (`writeClaudeJson`);
 - published result files that must not be clobbered use link plus fsync
-  instead (`config-rush` `publish()`).
+  instead (`rush-config-plugin` `publish()`).
 
-The `sbom-rush` manifest binds each artifact's hash after reading it back.
+The `rush-sbom-plugin` manifest binds each artifact's hash after reading it back.
 
 ## Process runner seam
 
 Plugins that launch external processes keep the runner behind an injectable
-seam (`fallow-rush` `ProcessRunner`, `sbom-rush`'s injected runner, the
-`worktree-rush` stage runner), so tests drive the orchestration without real
+seam (`rush-fallow-plugin` `ProcessRunner`, `rush-sbom-plugin`'s injected runner, the
+`rush-worktree-plugin` stage runner), so tests drive the orchestration without real
 processes. Windows quoting is part of that seam.
 
 ## New-plugin checklist
 
 1. Read this file and `CONTRIBUTING.md`; start from the closest existing plugin.
 2. Keep the zero-workspace-imports contract, in source and in tests.
-3. If you read `rush.json`: mirror the `sbom-rush` parser policy. If you must
+3. If you read `rush.json`: mirror the `rush-sbom-plugin` parser policy. If you must
    diverge (stricter validation, different discovery), record it here in the
    same pull request.
 4. If you write files named after user input: reuse the sanitizer policy
    (flatten `/` and `\` to `__`, then reject empty names, `.`, names still
-   containing `..`, and absolute paths; the `sbom-rush` variant also digests
+   containing `..`, and absolute paths; the `rush-sbom-plugin` variant also digests
    names containing a literal `__`).
 5. If you write shared state: pick a lock recipe and a publish recipe from the
    registers; state which and why in the pull request.
@@ -119,7 +119,7 @@ sources (`dependsOnAdditionalFiles` is refused for workspace-owned files),
 and both the build-cache restore and the unchanged-input skip would
 silently pass a drifted sibling. Set
 `"disableBuildCacheForOperation": true` on the `_phase:test` operation in
-the reading package's `config/rush-project.json` (fallow-rush and sbom-rush
+the reading package's `config/rush-project.json` (rush-fallow-plugin and rush-sbom-plugin
 both do) and keep the `test` command non-incremental in
 `common/config/rush/command-line.json`; with both closed, every pin re-runs
 on every `rush test`.

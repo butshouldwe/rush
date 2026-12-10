@@ -14,7 +14,7 @@
     "packages/rush-testbed/fixture",
     "**/dist",
     "**/node_modules",
-    "packages/sbom-rush/schemas",
+    "packages/rush-sbom-plugin/schemas",
     "packages/rush-testbed/golden",
     "pnpm-lock.yaml",
     "common/scripts",

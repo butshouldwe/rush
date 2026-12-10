@@ -13,26 +13,26 @@
   "projectFolderMaxDepth": 2,
   "projects": [
     {
-      "packageName": "@butshouldwe/config-rush",
-      "projectFolder": "packages/config-rush",
+      "packageName": "@butshouldwe/rush-config-plugin",
+      "projectFolder": "packages/rush-config-plugin",
       "versionPolicyName": "plugins",
       "shouldPublish": true
     },
     {
-      "packageName": "@butshouldwe/sbom-rush",
-      "projectFolder": "packages/sbom-rush",
+      "packageName": "@butshouldwe/rush-sbom-plugin",
+      "projectFolder": "packages/rush-sbom-plugin",
       "versionPolicyName": "plugins",
       "shouldPublish": true
     },
     {
-      "packageName": "@butshouldwe/fallow-rush",
-      "projectFolder": "packages/fallow-rush",
+      "packageName": "@butshouldwe/rush-fallow-plugin",
+      "projectFolder": "packages/rush-fallow-plugin",
       "versionPolicyName": "plugins",
       "shouldPublish": true
     },
     {
-      "packageName": "@butshouldwe/worktree-rush",
-      "projectFolder": "packages/worktree-rush",
+      "packageName": "@butshouldwe/rush-worktree-plugin",
+      "projectFolder": "packages/rush-worktree-plugin",
       "versionPolicyName": "plugins",
       "shouldPublish": true
     },

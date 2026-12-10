@@ -1,0 +1,13 @@
+{
+  "formatVersion": 1,
+  "domains": [
+    {
+      "name": "tool",
+      "projectFile": "config/tool.json",
+      "required": false,
+      "versions": {
+        "1.0.0": { "schema": "common/config/schemas/tool.schema.json" }
+      }
+    }
+  ]
+}

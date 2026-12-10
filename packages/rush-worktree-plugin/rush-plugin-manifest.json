@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush-plugin-manifest.schema.json",
+  "plugins": [
+    {
+      "pluginName": "rush-worktree-plugin",
+      "description": "Adds the `rush worktree-create` and `rush worktree-remove` custom commands: creates (or converges) a git worktree at the configured layout's path with dependency materialization and opt-in agent-state bootstrap (trust, permissions, MCP approvals), reporting per-stage timings — and removes it symmetrically, pruning the seeded state.",
+      "entryPoint": "./dist/plugin.cjs",
+      "associatedCommands": ["worktree-create", "worktree-remove"],
+      "commandLineJsonFilePath": "command-line.json"
+    }
+  ]
+}

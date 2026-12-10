@@ -18,8 +18,11 @@ importers:
 
   .: {}
 
-  ../../packages/config-rush:
+  ../../packages/rush-config-plugin:
     dependencies:
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
       '@rushstack/rig-package':
         specifier: 0.7.3
         version: 0.7.3
@@ -33,6 +36,9 @@ importers:
         specifier: 3.3.1
         version: 3.3.1
     devDependencies:
+      '@rushstack/rush-sdk':
+        specifier: 5.182.1
+        version: 5.182.1(@types/node@22.20.1)
       '@types/node':
         specifier: 22.20.1
         version: 22.20.1
@@ -42,6 +48,9 @@ importers:
       publint:
         specifier: 0.3.22
         version: 0.3.22
+      tsdown:
+        specifier: 0.22.9
+        version: 0.22.9(@arethetypeswrong/core@0.18.5)(oxc-resolver@11.21.3)(publint@0.3.22)(typescript@7.0.2)
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -49,8 +58,11 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
 
-  ../../packages/fallow-rush:
+  ../../packages/rush-fallow-plugin:
     dependencies:
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
       fallow:
         specifier: 3.54.0
         version: 3.54.0
@@ -61,6 +73,9 @@ importers:
       '@arethetypeswrong/cli':
         specifier: 0.18.5
         version: 0.18.5
+      '@rushstack/rush-sdk':
+        specifier: 5.182.1
+        version: 5.182.1(@types/node@22.20.1)
       '@types/node':
         specifier: 22.20.1
         version: 22.20.1
@@ -83,14 +98,63 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
 
+  ../../packages/rush-sbom-plugin:
+    dependencies:
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
+      ajv-formats:
+        specifier: 3.0.1
+        version: 3.0.1(ajv@8.20.0)
+      js-yaml:
+        specifier: ^5.2.2
+        version: 5.5.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@arethetypeswrong/cli':
+        specifier: 0.18.5
+        version: 0.18.5
+      '@rushstack/rush-sdk':
+        specifier: 5.182.1
+        version: 5.182.1(@types/node@22.20.1)
+      '@types/node':
+        specifier: 22.20.1
+        version: 22.20.1
+      oxlint:
+        specifier: 1.74.0
+        version: 1.74.0
+      publint:
+        specifier: 0.3.22
+        version: 0.3.22
+      tsdown:
+        specifier: 0.22.9
+        version: 0.22.9(@arethetypeswrong/core@0.18.5)(oxc-resolver@11.21.3)(publint@0.3.22)(typescript@7.0.2)
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 4.1.12
+        version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
+
   ../../packages/rush-testbed:
     devDependencies:
-      '@butshouldwe/fallow-rush':
+      '@butshouldwe/rush-config-plugin':
         specifier: workspace:*
-        version: link:../fallow-rush
-      '@butshouldwe/sbom-rush':
+        version: link:../rush-config-plugin
+      '@butshouldwe/rush-fallow-plugin':
         specifier: workspace:*
-        version: link:../sbom-rush
+        version: link:../rush-fallow-plugin
+      '@butshouldwe/rush-sbom-plugin':
+        specifier: workspace:*
+        version: link:../rush-sbom-plugin
+      '@butshouldwe/rush-worktree-plugin':
+        specifier: workspace:*
+        version: link:../rush-worktree-plugin
       '@microsoft/rush':
         specifier: 5.177.2
         version: 5.177.2(@types/node@22.20.1)(supports-color@8.1.1)
@@ -116,48 +180,18 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
 
-  ../../packages/sbom-rush:
+  ../../packages/rush-worktree-plugin:
     dependencies:
-      ajv:
-        specifier: 8.20.0
-        version: 8.20.0
-      ajv-formats:
-        specifier: 3.0.1
-        version: 3.0.1(ajv@8.20.0)
-      js-yaml:
-        specifier: ^5.2.2
-        version: 5.2.2
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 0.18.5
         version: 0.18.5
-      '@types/node':
-        specifier: 22.20.1
-        version: 22.20.1
-      oxlint:
-        specifier: 1.74.0
-        version: 1.74.0
-      publint:
-        specifier: 0.3.22
-        version: 0.3.22
-      tsdown:
-        specifier: 0.22.9
-        version: 0.22.9(@arethetypeswrong/core@0.18.5)(oxc-resolver@11.21.3)(publint@0.3.22)(typescript@7.0.2)
-      typescript:
-        specifier: 7.0.2
-        version: 7.0.2
-      vitest:
-        specifier: 4.1.12
-        version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
-
-  ../../packages/worktree-rush:
-    devDependencies:
-      '@arethetypeswrong/cli':
-        specifier: 0.18.5
-        version: 0.18.5
+      '@rushstack/rush-sdk':
+        specifier: 5.182.1
+        version: 5.182.1(@types/node@22.20.1)
       '@types/node':
         specifier: 22.20.1
         version: 22.20.1
@@ -1409,9 +1443,22 @@ packages:
   '@rushstack/credential-cache@0.2.19':
     resolution: {integrity: sha512-7wsj+xULJ2K10vaYVkZ1aS7IZNoyblyBvwlQMyDeuI8ZkM6GU8nIdgSB7lygaPoZHWG5HZ6pHP9kpXUblGoJqA==}
 
+  '@rushstack/credential-cache@0.2.32':
+    resolution: {integrity: sha512-fuJ9xM8ndTrNyUHIz7rSiTr9th84N+I+HZPCPkImdSNgqFGccwjaRoB5yR4m6wgvPd6/IUrLoR4wF+e3CBd2LQ==}
+    engines: {node: '>=20.9.0'}
+
   '@rushstack/heft-config-file@0.20.10':
     resolution: {integrity: sha512-6UKD7PlaaiLN8tebLMeV8ixm/8NFdmv9biNnPIpHCEEQe8J1TdDDs1HJQ5XGVmIjqljknShPPgDIsHVvVO8ZTw==}
     engines: {node: '>=10.13.0'}
+
+  '@rushstack/lookup-by-path@0.10.21':
+    resolution: {integrity: sha512-DoI/k+22gr/Fb3zzF0q+g7BJkWqopfoGUh/oArEasmYb/3/IKEN5kt9yGdfGJDWNUQMmcwi8YoKAIeoRtuS5Vg==}
+    engines: {node: '>=20.9.0'}
+    peerDependencies:
+      '@types/node': '*'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
 
   '@rushstack/lookup-by-path@0.10.8':
     resolution: {integrity: sha512-aniYM6ZMdI9qJBIALjVbw3onw6hTE3yYOjM00lIiCSM85SH12wfhb/4MNBXCYWStWuUb9PHekOChY6m1/BR2eg==}
@@ -1442,11 +1489,33 @@ packages:
       '@types/node':
         optional: true
 
+  '@rushstack/node-core-library@5.25.2':
+    resolution: {integrity: sha512-76QGqWRVMtd/KZqhfSOMBgDvxIUsYPhUBhLSorGdn/wwkuESoJ2/cUI3KmfMKrZrE72o8Lau4P8kCBH/omI17Q==}
+    engines: {node: '>=20.9.0'}
+    peerDependencies:
+      '@types/node': '*'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
+
+  '@rushstack/node-core-library@5.25.4':
+    resolution: {integrity: sha512-j0jLPqWoxowzTmtRZZ5oCaAnVALe48UmV2HsEvTdiEews4Ilh5FcM6QId1X3HRMzlZslaNMTy1PCLf2HHBSk9w==}
+    engines: {node: '>=20.9.0'}
+    peerDependencies:
+      '@types/node': '*'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
+
   '@rushstack/npm-check-fork@0.2.19':
     resolution: {integrity: sha512-LRmwLELAB+aSbJU9cDELwq0jYro2V1sBZtZvW+V4GuEL23BGSHdNRx11gpUZ84k574da66ccJzI56iAfSygq6g==}
 
   '@rushstack/package-deps-hash@4.7.21':
     resolution: {integrity: sha512-M/DPM9xUepZQAxN/tzEBPlm23kd/gsFkeOHikryYQidc3lNuhYnIP8b+aWVZWOJ2SxVx5lCzTdTmhBG/S3CGdg==}
+
+  '@rushstack/package-deps-hash@4.8.2':
+    resolution: {integrity: sha512-tKBZVMnFixWuS2EwudbwR+Y0dNrO4MNw7xh9G/lcwRK38ARvL+oONdS6FD/OwcurlggXnFRKVQeT6u1bP42zog==}
+    engines: {node: '>=20.9.0'}
 
   '@rushstack/package-extractor@0.13.7':
     resolution: {integrity: sha512-dsFM2YozOmKaHjjRspLJzMadX5u2kXBOylJJeZrmRipM9DDwYD99M1QdVINYOY79oFpi/z5XCh4dB6SwoHhAyg==}
@@ -1480,8 +1549,20 @@ packages:
   '@rushstack/rush-pnpm-kit-v9@0.2.20':
     resolution: {integrity: sha512-zRoxKGAH+8/c+dOkoH8qD4AT/yg4djXiJbaSTsWuhvAfWkb9PQkgEpL/GjYECmz87hqgLD4XeIiytApVar7jTA==}
 
+  '@rushstack/rush-reporter@0.4.3':
+    resolution: {integrity: sha512-+B3d0MRCNgTN3BETsLjfq5BvdzcbXPbJwMkDUAyU1XQC8u1yhztkVh6mdIwKheHUFPtjplomM1ulCsuO/AoVJg==}
+    peerDependencies:
+      '@types/node': '*'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
+
   '@rushstack/rush-sdk@5.177.2':
     resolution: {integrity: sha512-eDry7HDJsx98/Rml6wb3dSjxu091TIvxezfjl7datjNjBuZDNtid1/SjHxWZnP9WWjzzv7nVyt5RKNN19b157Q==}
+
+  '@rushstack/rush-sdk@5.182.1':
+    resolution: {integrity: sha512-cTWdJlt0XtQmJq5T8dneyZuYZux1mt5Ao1gBXw1X7PyMr7YhW08UqQXKMUROixEYvuBGDfgJB5zHnlQ/3RzMbQ==}
+    engines: {node: '>=20.9.0'}
 
   '@rushstack/stream-collator@4.2.19':
     resolution: {integrity: sha512-ZtYjNd/vvjzOC9eS90yAQEdY9x8Jm1AKDfdIt5hj7EqYsOxPjNBp+5GCV+Opqb2F6EcLPaWP8G4BnRFA0xOypQ==}
@@ -1496,6 +1577,15 @@ packages:
 
   '@rushstack/terminal@0.24.2':
     resolution: {integrity: sha512-KB7PpvzDyKMw/RGU3TxOwxTs3OwZ4gq6+WHlTJN/JfQH4ezliNtWIqver78jTaAJyz/ZAAlJGH7a/M1WyFLFSw==}
+    peerDependencies:
+      '@types/node': '*'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
+
+  '@rushstack/terminal@0.24.8':
+    resolution: {integrity: sha512-VJAq8ZVgnEtXOC+FnBL3YdP5YNBibT9JvRvEuXsqi0ENZ+Ha0uR9CaK2c+4y8hdk/n6Y2SJ6+AZYDfSQmqupWg==}
+    engines: {node: '>=20.9.0'}
     peerDependencies:
       '@types/node': '*'
     peerDependenciesMeta:
@@ -2145,6 +2235,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -4774,6 +4865,12 @@ snapshots:
     transitivePeerDependencies:
       - '@types/node'
 
+  '@rushstack/credential-cache@0.2.32(@types/node@22.20.1)':
+    dependencies:
+      '@rushstack/node-core-library': 5.25.2(@types/node@22.20.1)
+    transitivePeerDependencies:
+      - '@types/node'
+
   '@rushstack/heft-config-file@0.20.10(@types/node@22.20.1)':
     dependencies:
       '@rushstack/node-core-library': 5.23.1(@types/node@22.20.1)
@@ -4782,6 +4879,10 @@ snapshots:
       jsonpath-plus: 10.3.0
     transitivePeerDependencies:
       - '@types/node'
+
+  '@rushstack/lookup-by-path@0.10.21(@types/node@22.20.1)':
+    optionalDependencies:
+      '@types/node': 22.20.1
 
   '@rushstack/lookup-by-path@0.10.8(@types/node@22.20.1)':
     optionalDependencies:
@@ -4826,6 +4927,32 @@ snapshots:
     optionalDependencies:
       '@types/node': 22.20.1
 
+  '@rushstack/node-core-library@5.25.2(@types/node@22.20.1)':
+    dependencies:
+      ajv: 8.20.0
+      ajv-draft-04: 1.0.0(ajv@8.20.0)
+      ajv-formats: 3.0.1(ajv@8.20.0)
+      fs-extra: 11.3.6
+      import-lazy: 4.0.0
+      jju: 1.4.0
+      resolve: 1.22.14
+      semver: 7.7.4
+    optionalDependencies:
+      '@types/node': 22.20.1
+
+  '@rushstack/node-core-library@5.25.4(@types/node@22.20.1)':
+    dependencies:
+      ajv: 8.20.0
+      ajv-draft-04: 1.0.0(ajv@8.20.0)
+      ajv-formats: 3.0.1(ajv@8.20.0)
+      fs-extra: 11.3.6
+      import-lazy: 4.0.0
+      jju: 1.4.0
+      resolve: 1.22.14
+      semver: 7.7.4
+    optionalDependencies:
+      '@types/node': 22.20.1
+
   '@rushstack/npm-check-fork@0.2.19(@types/node@22.20.1)':
     dependencies:
       '@rushstack/node-core-library': 5.23.1(@types/node@22.20.1)
@@ -4836,6 +4963,12 @@ snapshots:
   '@rushstack/package-deps-hash@4.7.21(@types/node@22.20.1)':
     dependencies:
       '@rushstack/node-core-library': 5.23.1(@types/node@22.20.1)
+    transitivePeerDependencies:
+      - '@types/node'
+
+  '@rushstack/package-deps-hash@4.8.2(@types/node@22.20.1)':
+    dependencies:
+      '@rushstack/node-core-library': 5.25.2(@types/node@22.20.1)
     transitivePeerDependencies:
       - '@types/node'
 
@@ -4913,6 +5046,12 @@ snapshots:
       '@pnpm/lockfile.fs-pnpm-lock-v9': '@pnpm/lockfile.fs@1001.1.35(@pnpm/logger@1001.0.1)'
       '@pnpm/logger': 1001.0.1
 
+  '@rushstack/rush-reporter@0.4.3(@types/node@22.20.1)':
+    dependencies:
+      semver: 7.7.4
+    optionalDependencies:
+      '@types/node': 22.20.1
+
   '@rushstack/rush-sdk@5.177.2(@types/node@22.20.1)':
     dependencies:
       '@pnpm/lockfile.types-900': '@pnpm/lockfile.types@900.0.0'
@@ -4921,6 +5060,19 @@ snapshots:
       '@rushstack/node-core-library': 5.23.1(@types/node@22.20.1)
       '@rushstack/package-deps-hash': 4.7.21(@types/node@22.20.1)
       '@rushstack/terminal': 0.24.0(@types/node@22.20.1)
+      tapable: 2.2.1
+    transitivePeerDependencies:
+      - '@types/node'
+
+  '@rushstack/rush-sdk@5.182.1(@types/node@22.20.1)':
+    dependencies:
+      '@pnpm/lockfile.types-900': '@pnpm/lockfile.types@900.0.0'
+      '@rushstack/credential-cache': 0.2.32(@types/node@22.20.1)
+      '@rushstack/lookup-by-path': 0.10.21(@types/node@22.20.1)
+      '@rushstack/node-core-library': 5.25.2(@types/node@22.20.1)
+      '@rushstack/package-deps-hash': 4.8.2(@types/node@22.20.1)
+      '@rushstack/rush-reporter': 0.4.3(@types/node@22.20.1)
+      '@rushstack/terminal': 0.24.8(@types/node@22.20.1)
       tapable: 2.2.1
     transitivePeerDependencies:
       - '@types/node'
@@ -4943,6 +5095,14 @@ snapshots:
   '@rushstack/terminal@0.24.2(@types/node@22.20.1)':
     dependencies:
       '@rushstack/node-core-library': 5.23.3(@types/node@22.20.1)
+      '@rushstack/problem-matcher': 0.2.1(@types/node@22.20.1)
+      supports-color: 8.1.1
+    optionalDependencies:
+      '@types/node': 22.20.1
+
+  '@rushstack/terminal@0.24.8(@types/node@22.20.1)':
+    dependencies:
+      '@rushstack/node-core-library': 5.25.2(@types/node@22.20.1)
       '@rushstack/problem-matcher': 0.2.1(@types/node@22.20.1)
       supports-color: 8.1.1
     optionalDependencies:

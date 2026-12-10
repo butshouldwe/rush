@@ -1,5 +1,5 @@
 {
-  "generator": "@butshouldwe/sbom-rush",
+  "generator": "@butshouldwe/rush-sbom-plugin",
   "scenarios": {
     "docs": {
       "mainProject": "docs-site",

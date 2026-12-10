@@ -24,7 +24,7 @@ Thanks for wanting to improve the Rush plugins. Two hard rules up front:
    node common/scripts/install-run-rush.js publish-check
    ```
 
-   `packages/config-rush` has permission-refusal tests that only hold for an unprivileged user; as root (CI containers, root dev shells) run `bash common/scripts/test-unprivileged.sh packages/config-rush` instead of `rush test` for that package.
+   `packages/rush-config-plugin` has permission-refusal tests that only hold for an unprivileged user; as root (CI containers, root dev shells) run `bash common/scripts/test-unprivileged.sh packages/rush-config-plugin` instead of `rush test` for that package.
 
 3. **Change files are required.** Run
    `node common/scripts/install-run-rush.js change` and commit the file it

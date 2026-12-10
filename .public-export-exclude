@@ -26,4 +26,4 @@ common/hooks/README.md
 somewhere
 
 # Host-specific experimental benchmark; production code/tests remain public.
-packages/worktree-rush/bench
+packages/rush-worktree-plugin/bench

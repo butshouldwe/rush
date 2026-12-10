@@ -1,0 +1,69 @@
+{
+  "name": "@butshouldwe/rush-worktree-plugin",
+  "version": "0.3.0",
+  "description": "Rush plugin for fast, fully inherited git worktrees with creation, bootstrap, and proof-bearing cleanup commands.",
+  "keywords": [
+    "agents",
+    "monorepo",
+    "rush",
+    "rush-plugin",
+    "worktree"
+  ],
+  "homepage": "https://github.com/butshouldwe/rush/tree/main/packages/rush-worktree-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/butshouldwe/rush/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butshouldwe/rush.git",
+    "directory": "packages/rush-worktree-plugin"
+  },
+  "bin": {
+    "worktree-rush": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "rush-plugin-manifest.json",
+    "command-line.json",
+    "WORKTREE-INHERITANCE.md",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "_phase:build": "tsdown",
+    "_phase:typecheck": "tsc --noEmit",
+    "_phase:lint": "oxlint .",
+    "_phase:test": "vitest run",
+    "_phase:publish-check": "publint --pack npm --strict && attw --pack . --profile esm-only"
+  },
+  "dependencies": {
+    "@rushstack/node-core-library": "5.25.4"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.5",
+    "@rushstack/rush-sdk": "5.182.1",
+    "@types/node": "22.20.1",
+    "oxlint": "1.74.0",
+    "publint": "0.3.22",
+    "tsdown": "0.22.9",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

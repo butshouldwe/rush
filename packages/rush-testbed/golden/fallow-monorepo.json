@@ -1,5 +1,5 @@
 {
-  "generator": "@butshouldwe/fallow-rush",
+  "generator": "@butshouldwe/rush-fallow-plugin",
   "fallowVersion": "3.54.0",
   "gitSha": "<sha>",
   "changedSince": null,

@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Renamed from `@butshouldwe/worktree-rush` to `@butshouldwe/rush-worktree-plugin`, following Rush's `rush-*-plugin` naming. The plugin name is now `rush-worktree-plugin`, and its options file is `common/config/rush-plugins/rush-worktree-plugin.json`.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}

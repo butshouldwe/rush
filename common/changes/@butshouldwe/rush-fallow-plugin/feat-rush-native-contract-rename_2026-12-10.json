@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Renamed from `@butshouldwe/fallow-rush` to `@butshouldwe/rush-fallow-plugin`, following Rush's `rush-*-plugin` naming. The plugin name is now `rush-fallow-plugin`.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

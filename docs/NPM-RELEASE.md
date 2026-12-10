@@ -3,16 +3,17 @@
 The npm registry is the record of what is published. The Publish workflow
 processes this repository's packages in this order:
 
-1. `@butshouldwe/config-rush`
-2. `@butshouldwe/fallow-rush`
-3. `@butshouldwe/sbom-rush`
-4. `@butshouldwe/worktree-rush`
+1. `@butshouldwe/rush-config-plugin`
+2. `@butshouldwe/rush-fallow-plugin`
+3. `@butshouldwe/rush-sbom-plugin`
+4. `@butshouldwe/rush-worktree-plugin`
 
-Before worktree-rush exists on npm, do not dispatch a live (`dry_run: false`)
-release. The job publishes the earlier packages first, then reaches
-worktree-rush; without a published version and trusted publisher that step can
-fail after the earlier packages are already public. Complete the first-publish
-steps below first.
+These names replace `@butshouldwe/config-rush`, `@butshouldwe/fallow-rush`,
+`@butshouldwe/sbom-rush` and `@butshouldwe/worktree-rush`. Until a package
+exists on npm under its current name, do not dispatch a live (`dry_run: false`)
+release that includes it. The job publishes the packages in order; a package
+without a published version and trusted publisher can fail after the earlier
+packages are already public. Complete the first-publish steps below first.
 
 ## Protect the release environment
 
@@ -33,8 +34,9 @@ steps below first.
 
 1. Dispatch **Publish** from `main` with `dry_run: true` and `packages`
    naming only the approved package directories. The input is a
-   space-separated list; the default is all four. For the first
-   worktree-rush release, use `packages/worktree-rush`. The build job has no
+   space-separated list; the default is all four. For a package's first
+   release under its current name, name only that package's directory, for
+   example `packages/rush-worktree-plugin`. The build job has no
    OIDC permission. A dry run does not publish to npm or prove publish
    authorization or reviewer enforcement. It verifies an existing version's
    bytes and skips it, so an already-published package does not fail the run.

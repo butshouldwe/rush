@@ -1,0 +1,16 @@
+export { run, type RunContext } from './cliMain.js';
+export { runSbom, UsageError, type RunOptions, type RunResult } from './run.js';
+export { generateSbom, shippedProjectInfos, type GenerateOutcome } from './generate.js';
+export {
+  buildLockfileBom,
+  GENERATOR,
+  missingShippedProjects,
+  type WorkspaceProjectInfo,
+} from './lockfileBom.js';
+export { parseLockfile, readWorkspaceLockfile, rushWorkspaceRoot } from './lockfile.js';
+export { stampBom, type StampInfo } from './stamp.js';
+export { validateCycloneDx, ntiaMinimumElements } from './validate.js';
+export { discoverScenarios, resolveTargetFolder, readExtractorMetadata } from './scenarios.js';
+export { findRushRepo, packageManagerRefusal } from './rushRepo.js';
+export { parseJsonc } from './jsonc.js';
+export type * from './types.js';

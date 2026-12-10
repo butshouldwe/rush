@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush-plugin-manifest.schema.json",
+  "plugins": [
+    {
+      "pluginName": "rush-sbom-plugin",
+      "description": "Adds the `rush sbom` custom command: one CycloneDX SBOM per rush deploy scenario.",
+      "entryPoint": "./dist/plugin.cjs",
+      "associatedCommands": ["sbom"],
+      "commandLineJsonFilePath": "command-line.json"
+    }
+  ]
+}

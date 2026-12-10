@@ -2,13 +2,23 @@
   "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush-plugins.schema.json",
   "plugins": [
     {
-      "packageName": "@butshouldwe/sbom-rush",
-      "pluginName": "sbom-rush-plugin",
+      "packageName": "@butshouldwe/rush-config-plugin",
+      "pluginName": "rush-config-plugin",
       "autoinstallerName": "rush-plugins"
     },
     {
-      "packageName": "@butshouldwe/fallow-rush",
-      "pluginName": "fallow-rush-plugin",
+      "packageName": "@butshouldwe/rush-sbom-plugin",
+      "pluginName": "rush-sbom-plugin",
+      "autoinstallerName": "rush-plugins"
+    },
+    {
+      "packageName": "@butshouldwe/rush-fallow-plugin",
+      "pluginName": "rush-fallow-plugin",
+      "autoinstallerName": "rush-plugins"
+    },
+    {
+      "packageName": "@butshouldwe/rush-worktree-plugin",
+      "pluginName": "rush-worktree-plugin",
       "autoinstallerName": "rush-plugins"
     }
   ]

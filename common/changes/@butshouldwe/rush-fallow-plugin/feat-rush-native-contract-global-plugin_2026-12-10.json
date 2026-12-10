@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Commands now run in-process through Rush's `globalPlugin` API, which needs Rush 5.172.0 or later. Parameter values are passed to the plugin as an argument array and never through a shell. The plugin no longer has to live in an autoinstaller named `rush-plugins`.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}
