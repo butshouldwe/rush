@@ -1,6 +1,15 @@
 # Change Log - @butshouldwe/rush-config-plugin
 
-This log was last generated on Sun, 22 Nov 2026 18:27:27 GMT and should not be manually modified.
+This log was last generated on Thu, 10 Dec 2026 20:58:09 GMT and should not be manually modified.
+
+## 0.3.0
+Thu, 10 Dec 2026 20:58:09 GMT
+
+### Minor changes
+
+- Paths are now reported at their physical location: a repository reached through a symbolic link (macOS /var is /private/var) previews and applies the same plan whichever spelling the caller used. Plan ordering is ordinal instead of locale-dependent, so a plan previewed under one locale applies under another. Apply revalidation keeps the diagnostic of whatever failed: a configuration error introduced after preview keeps its own code, file and pointer (exit 2), and a stale preview names the input or target that drifted. Re-applying an already-applied create now reports FILE_EXISTS. Workspace metadata (rush.json, the registry and every package.json) and compiled schema validators are read once per invocation instead of once per project and domain, so validate, preview and apply grow linearly with the number of projects. Plans created by 0.2.x are stale under this version; preview again.
+- Commands now run in-process through Rush's `globalPlugin` API, which needs Rush 5.172.0 or later. Parameter values are passed to the plugin as an argument array and never through a shell. Rush now also reads the registry as the plugin's options file before a command runs, so a registry with a syntax error that JSON5 cannot parse fails with Rush's own error and exit 1 instead of `INVALID_JSONC` and exit 2.
+- Renamed from `@butshouldwe/config-rush` to `@butshouldwe/rush-config-plugin`, following Rush's `rush-*-plugin` naming. The plugin name is now `rush-config-plugin`, and its options file is `common/config/rush-plugins/rush-config-plugin.json`.
 
 ## 0.2.1
 Sun, 22 Nov 2026 18:27:27 GMT
