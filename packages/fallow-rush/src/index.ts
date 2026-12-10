@@ -1,4 +1,14 @@
-export { scan, type ScanOptions, type ProcessRunner } from './scan.js';
+export {
+  scan,
+  scanPooled,
+  DEFAULT_PASS_TIMEOUT_MS,
+  type ScanOptions,
+  type PoolOptions,
+  type ProcessRunner,
+  type AsyncProcessRunner,
+  type ProcessResult,
+} from './scan.js';
+export { resolveNativeEngine, type NativeEngine } from './engine.js';
 export {
   aggregateFindings,
   buildRollup,

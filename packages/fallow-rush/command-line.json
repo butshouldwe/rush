@@ -50,6 +50,20 @@
       "associatedCommands": ["fallow-report"]
     },
     {
+      "parameterKind": "string",
+      "longName": "--concurrency",
+      "argumentName": "COUNT",
+      "description": "Project passes to run at once: a positive integer, a percentage of the cores (\"50%\"), or \"max\". Default: RUSH_PARALLELISM if set, else the core count (less one on Windows).",
+      "associatedCommands": ["fallow-report"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--pass-timeout",
+      "argumentName": "SECONDS",
+      "description": "Seconds each fallow run may take before it is killed and the scan fails with FALLOW_RUSH_TIMEOUT (default 600).",
+      "associatedCommands": ["fallow-report"]
+    },
+    {
       "parameterKind": "flag",
       "longName": "--fail-on-findings",
       "description": "Exit 3 when any attributed finding or unsupported Fallow category exists.",

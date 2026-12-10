@@ -26,6 +26,8 @@ rush fallow-report --changed-since main     # PR mode: only files changed since 
 rush fallow-report --fail-on-findings       # CI gate: exit 3 when findings exist
 rush fallow-report --json                   # rollup JSON on stdout
 rush fallow-report --out reports/fallow     # override report dir (default common/temp/fallow-rush)
+rush fallow-report --concurrency 50%        # project passes at once (default: RUSH_PARALLELISM, else all cores)
+rush fallow-report --pass-timeout 120       # seconds per Fallow run before it is killed (default 600)
 ```
 
 ### Command names (why not `rush fallow`)
@@ -147,8 +149,21 @@ Semantics worth knowing:
   stdout banner. Pipe-friendly options: exec the autoinstaller bin directly
   (`common/autoinstallers/rush-plugins/node_modules/.bin/fallow-rush --json`)
   or read `<report-dir>/monorepo.json`.
-- **Scale**: the per-project pass runs serially - fine below ~50 projects;
-  file an issue if you need a concurrency pool before we do.
+- **Scale**: Fallow's native binary is verified once per scan, with Fallow's
+  own verifier (Ed25519, ML-DSA-65 and SHA-256, or a SHA-256 against its
+  cached verdict), before any pass runs; a
+  binary that fails is never run (`FALLOW_RUSH_ENGINE_ERROR`). The root pass
+  then runs alone, and the per-project passes run in a bounded pool
+  (`--concurrency`, parsed like Rush's `--parallelism`: an integer, `50%`, or
+  `max`; default `RUSH_PARALLELISM`, else the core count, less one on
+  Windows), each with one thread and no incremental cache, so projects no
+  longer get a `.fallow/` directory (the root pass still writes one at the
+  repository root). Every Fallow run has a deadline (`--pass-timeout`,
+  default 600 s); a run past it is killed and the scan fails with
+  `FALLOW_RUSH_TIMEOUT`. Reports are byte-identical to the serial path: the
+  library's `scan()` is that serial reference, `scanPooled()` is what the CLI
+  runs, and a test compares the two on real Fallow output.
+  `bench/pooled-scan.mjs` reproduces the timing on a generated repo.
 
 ## Exit codes
 
@@ -157,19 +172,20 @@ Shared with `@butshouldwe/sbom-rush` - both tools use one family vocabulary:
 | Exit | Meaning |
 |---|---|
 | `0` | ok |
-| `1` | runtime failure: Fallow failed or returned no usable result, a pass's findings do not add up to Fallow's total, or the scan or report write failed |
-| `2` | usage/config error (bad flags, outside a Rush repo, `--out`+`--report` both given, scope-clobber refusal), or Fallow could not apply `--changed-since` |
+| `1` | runtime failure: Fallow failed or returned no usable result, a pass ran past `--pass-timeout`, a pass's findings do not add up to Fallow's total, or the scan or report write failed |
+| `2` | usage/config error (bad flags or `RUSH_PARALLELISM`, outside a Rush repo, `--out`+`--report` both given, scope-clobber refusal), or Fallow could not apply `--changed-since` |
 | `3` | gate tripped - `--fail-on-findings` found attributed findings or nonempty unsupported categories |
 
 Scan failures print a stable code before the message
-(`fallow-rush: FALLOW_RUSH_ENGINE_ERROR: …`); library callers of `scan()` get
+(`fallow-rush: FALLOW_RUSH_ENGINE_ERROR: …`); library callers of `scan()` and `scanPooled()` get
 a `FallowRushError` with `code` and `exitCode`:
 
 | Code | Exit | Meaning | Next step |
 |---|---|---|---|
-| `FALLOW_RUSH_ENGINE_ERROR` | 1 | Fallow failed, printed no JSON, exited with a code other than 0 or 1, or returned the wrong kind of report or an unknown schema version | Read Fallow's message; fix the config it names, or check that the installed Fallow is the pinned one |
+| `FALLOW_RUSH_ENGINE_ERROR` | 1 | Fallow's binary is missing or failed verification, or Fallow failed, printed no JSON, exited with a code other than 0 or 1, or returned the wrong kind of report or an unknown schema version | Read Fallow's message; fix the config it names, or reinstall so the installed Fallow is the pinned, verified one |
 | `FALLOW_RUSH_REF_NOT_APPLIED` | 2 | Fallow ignored `--changed-since` | Fetch the ref (CI: full history), or drop the flag |
 | `FALLOW_RUSH_ACCOUNTING_MISMATCH` | 1 | A pass's categories do not add up to Fallow's total | The installed Fallow does not match the pin; reinstall the autoinstaller |
+| `FALLOW_RUSH_TIMEOUT` | 1 | A Fallow run took longer than `--pass-timeout` and was killed | Raise `--pass-timeout`; the message names the run and directory |
 
 ## The two-pass model (why not just run fallow once?)
 

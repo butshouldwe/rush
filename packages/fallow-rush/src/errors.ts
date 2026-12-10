@@ -6,7 +6,9 @@ export type FallowRushErrorCode =
   | 'FALLOW_RUSH_REF_NOT_APPLIED'
   /** fallow's total for a pass does not match the findings the plugin can
    * account for, so the report would be incomplete. */
-  | 'FALLOW_RUSH_ACCOUNTING_MISMATCH';
+  | 'FALLOW_RUSH_ACCOUNTING_MISMATCH'
+  /** A fallow pass ran past `--pass-timeout` and was killed. */
+  | 'FALLOW_RUSH_TIMEOUT';
 
 /**
  * A scan failure with a stable, machine-readable code. The CLI prints the

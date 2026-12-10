@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Pooled scan: verify Fallow's native binary once per scan with Fallow's own verifier (a binary that fails is never run), then run the per-project passes in a bounded pool (--concurrency, parsed like Rush's --parallelism; default RUSH_PARALLELISM, else the core count) with one thread and no incremental cache each, so projects no longer get a .fallow/ directory. Every Fallow run has a deadline (--pass-timeout, default 600 s); a run past it is killed and the scan fails with FALLOW_RUSH_TIMEOUT (exit 1). Reports are byte-identical to the serial path, which stays available as the library's scan(); the CLI runs the new scanPooled().",
+      "type": "minor",
+      "packageName": "@butshouldwe/fallow-rush"
+    }
+  ],
+  "packageName": "@butshouldwe/fallow-rush",
+  "email": "chief@butshouldwe.com"
+}

@@ -5,9 +5,9 @@ import { Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Rollup } from './types.js';
 
-vi.mock('./scan.js', () => ({ scan: vi.fn() }));
+vi.mock('./scan.js', () => ({ scanPooled: vi.fn(), DEFAULT_PASS_TIMEOUT_MS: 600_000 }));
 vi.mock('./fallowBin.js', () => ({ fallowVersion: () => '3.54.0', fallowMcpBin: vi.fn() }));
-import { scan } from './scan.js';
+import { scanPooled } from './scan.js';
 import { cliMain } from './cliMain.js';
 import { writeReports } from './index.js';
 
@@ -68,7 +68,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(external, 'sentinel'), 'outside bytes');
   out = path.join(root, 'common/temp/fallow-rush');
   vi.stubEnv('RUSH_INVOKED_FOLDER', root);
-  vi.mocked(scan).mockReset().mockReturnValue(rollup);
+  vi.mocked(scanPooled).mockReset().mockResolvedValue(rollup);
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -162,7 +162,7 @@ describe('default report symlink boundary', () => {
     expect(result.status).toBe(1);
     expect(result.error).toContain('refusing default report path: symlink component');
     expect(result.error).toContain(component);
-    expect(scan).not.toHaveBeenCalled();
+    expect(scanPooled).not.toHaveBeenCalled();
     expect(() => writeReports(rollup, out)).toThrow('symlink component');
     for (const write of writes) {
       expect(write).not.toHaveBeenCalled();
@@ -208,7 +208,7 @@ describe('default report symlink boundary', () => {
     const result = await run();
     expect(result.status).toBe(1);
     expect(result.error).toContain('cannot inspect component');
-    expect(scan).not.toHaveBeenCalled();
+    expect(scanPooled).not.toHaveBeenCalled();
     expect(snapshot(tmp)).toEqual(before);
   });
 
