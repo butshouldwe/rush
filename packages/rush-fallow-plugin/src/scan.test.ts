@@ -445,3 +445,288 @@ describe('scan fails closed on what fallow reports', () => {
     expect(calls).not.toContain('list');
   });
 });
+
+const MERGE_BASE = 'b'.repeat(40);
+
+/** An audit document as `fallow audit --base` writes it: introduced-only by
+ * default, with fallow's own attribution counted from the entries. */
+function auditDocument(
+  deadCode: Record<string, unknown> | null,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const entries = Object.values(deadCode ?? {})
+    .filter(Array.isArray)
+    .flat() as Array<{
+    introduced?: boolean;
+  }>;
+  return {
+    kind: 'audit',
+    schema_version: 15,
+    base_ref: MERGE_BASE,
+    changed_files_count: deadCode === null ? 0 : 1,
+    summary: { dead_code_issues: entries.length },
+    attribution: {
+      gate: 'new-only',
+      dead_code_introduced: entries.filter((e) => e.introduced === true).length,
+      dead_code_inherited: entries.filter((e) => e.introduced === false).length,
+    },
+    ...(deadCode === null ? {} : { dead_code: { schema_version: 11, ...deadCode } }),
+    ...overrides,
+  };
+}
+
+/** The root audit: one export this change adds, one the merge base had. */
+const ROOT_DEAD_CODE = {
+  total_issues: 2,
+  unused_exports: [
+    { path: 'projects/lib-c/src/index.js', export_name: 'fresh', introduced: true },
+    { path: 'projects/lib-c/src/index.js', export_name: 'old', introduced: false },
+  ],
+  circular_dependencies: [],
+};
+
+/** web-app's audit: a new and an old unused dependency, and an export the
+ * project pass does not own. Other projects changed nothing. */
+const WEB_APP_DEAD_CODE = {
+  total_issues: 3,
+  unused_exports: [{ path: 'src/index.js', export_name: 'notMine', introduced: true }],
+  unused_dependencies: [
+    { package_name: 'mri', path: 'package.json', location: 'dependencies', introduced: true },
+    { package_name: 'is-odd', path: 'package.json', location: 'dependencies', introduced: false },
+  ],
+};
+
+interface BaseCalls {
+  git: string[][];
+  fallow: Array<{ cwd: string; args: string[] }>;
+}
+
+/** A runner for an introduced-only scan. `root` and `project` replace the
+ * audit documents; `mergeBase` replaces git's answer to `merge-base`. */
+function baseExec(
+  calls: BaseCalls,
+  replace: {
+    root?: Record<string, unknown>;
+    project?: Record<string, unknown>;
+    mergeBase?: ReturnType<ProcessRunner>;
+  } = {},
+): ProcessRunner {
+  return (bin, args, cwd) => {
+    if (bin === 'git') {
+      calls.git.push(args);
+      if (args[0] === 'merge-base') {
+        return replace.mergeBase ?? { status: 0, stdout: `${MERGE_BASE}\n`, stderr: '' };
+      }
+      return { status: 0, stdout: 'c'.repeat(40), stderr: '' };
+    }
+    calls.fallow.push({ cwd, args: args.slice(1) });
+    if (args[1] === 'list') {
+      return { status: 0, stdout: JSON.stringify({ file_count: 0, files: [] }), stderr: '' };
+    }
+    const isProject = cwd.includes(`${path.sep}projects${path.sep}`);
+    const document = isProject
+      ? (replace.project ?? auditDocument(cwd.endsWith('web-app') ? WEB_APP_DEAD_CODE : null))
+      : (replace.root ?? auditDocument(ROOT_DEAD_CODE));
+    return { status: 1, stdout: JSON.stringify(document), stderr: '' };
+  };
+}
+
+function noCalls(): BaseCalls {
+  return { git: [], fallow: [] };
+}
+
+describe('scan --base: introduced findings only', () => {
+  it('audits every pass against the merge base and reports only what the change adds', () => {
+    const calls = noCalls();
+    const rollup = scan(repoFixture(), { base: 'origin/main' }, baseExec(calls));
+
+    expect(calls.git[0]).toEqual(['merge-base', 'origin/main', 'HEAD']);
+    const audit = ['audit', '--base', MERGE_BASE, '--gate', 'new-only', '--only'];
+    expect(calls.fallow[0]!.args).toEqual([
+      ...audit,
+      'dead-code,architecture',
+      '--format',
+      'json',
+      '--quiet',
+    ]);
+    const projectArgs = calls.fallow.slice(1).filter(({ args }) => args[0] === 'audit');
+    expect(projectArgs).toHaveLength(projects.length);
+    for (const { args } of projectArgs) {
+      expect(args).toEqual([...audit, 'dead-code', '--format', 'json', '--quiet']);
+    }
+
+    expect(rollup.base).toEqual({ ref: 'origin/main', mergeBase: MERGE_BASE });
+    expect(rollup.changedSince).toBeNull();
+    const details = rollup.projects.flatMap((p) =>
+      p.findings.map((f) => `${p.project}: ${f.detail}`),
+    );
+    expect(details.join('\n')).toContain('fresh');
+    expect(details.join('\n')).toContain('`mri`');
+    expect(details.join('\n')).not.toMatch(/\bold\b|is-odd|notMine/);
+    expect(rollup.monorepo.accounting.rootPass).toEqual({
+      total: 2,
+      mapped: 1,
+      unsupported: 0,
+      excluded: 0,
+      inherited: 1,
+    });
+    // notMine belongs to the root pass, so it is excluded before the
+    // introduced split; is-odd is inherited.
+    expect(rollup.monorepo.accounting.projectPasses).toEqual({
+      total: 3,
+      mapped: 1,
+      unsupported: 0,
+      excluded: 1,
+      inherited: 1,
+    });
+  });
+
+  it('a change with no changed files is a clean report, not an error', () => {
+    const rollup = scan(
+      repoFixture(),
+      { base: 'origin/main' },
+      baseExec(noCalls(), { root: auditDocument(null), project: auditDocument(null) }),
+    );
+    expect(rollup.projects.flatMap((p) => p.findings)).toEqual([]);
+    for (const pass of Object.values(rollup.monorepo.accounting)) {
+      expect(pass).toEqual({ total: 0, mapped: 0, unsupported: 0, excluded: 0, inherited: 0 });
+    }
+  });
+
+  it('a --base git cannot resolve exits 2 before any fallow pass runs', () => {
+    const calls = noCalls();
+    const error = scanError(() =>
+      scan(
+        repoFixture(),
+        { base: 'nope' },
+        baseExec(calls, {
+          mergeBase: { status: 128, stdout: '', stderr: 'fatal: Not a valid object name nope\n' },
+        }),
+      ),
+    );
+    expect(error.code).toBe('FALLOW_RUSH_REF_NOT_APPLIED');
+    expect(error.exitCode).toBe(2);
+    expect(error.message).toContain('--base "nope" has no merge base with HEAD');
+    expect(error.message).toContain('Not a valid object name nope');
+    expect(error.message).toContain('No report was written');
+    expect(calls.fallow).toEqual([]);
+  });
+
+  it('refuses an empty or option-shaped --base without asking git', () => {
+    for (const base of ['', '  ', '--output=x']) {
+      const calls = noCalls();
+      const error = scanError(() => scan(repoFixture(), { base }, baseExec(calls)));
+      expect(error.exitCode, base).toBe(2);
+      expect(
+        calls.git.filter((args) => args[0] === 'merge-base'),
+        base,
+      ).toEqual([]);
+      expect(calls.fallow, base).toEqual([]);
+    }
+  });
+
+  it('refuses a merge base that is not a full commit id', () => {
+    const error = scanError(() =>
+      scan(
+        repoFixture(),
+        { base: 'origin/main' },
+        baseExec(noCalls(), { mergeBase: { status: 0, stdout: '', stderr: '' } }),
+      ),
+    );
+    expect(error.exitCode).toBe(2);
+  });
+
+  it('refuses --base together with --changed-since', () => {
+    expect(() =>
+      scan(repoFixture(), { base: 'origin/main', changedSince: 'HEAD' }, baseExec(noCalls())),
+    ).toThrow(RangeError);
+  });
+});
+
+describe('scan --base fails closed on what fallow audit reports', () => {
+  const failure = (root: Record<string, unknown>): FallowRushError =>
+    scanError(() => scan(repoFixture(), { base: 'origin/main' }, baseExec(noCalls(), { root })));
+
+  it('rejects an audit that compared against another commit', () => {
+    const error = failure(auditDocument(ROOT_DEAD_CODE, { base_ref: 'origin/main' }));
+    expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect(error.message).toContain(`not the merge base ${MERGE_BASE}`);
+  });
+
+  it('a skipped base snapshot exits 2: nothing tells new findings from old', () => {
+    const error = failure(auditDocument(ROOT_DEAD_CODE, { base_snapshot_skipped: true }));
+    expect(error.code).toBe('FALLOW_RUSH_REF_NOT_APPLIED');
+    expect(error.exitCode).toBe(2);
+    expect(error.message).toContain('skipped its base snapshot');
+  });
+
+  it('rejects an audit gated on every finding', () => {
+    const document = auditDocument(ROOT_DEAD_CODE);
+    const error = failure({
+      ...document,
+      attribution: { ...(document.attribution as object), gate: 'all' },
+    });
+    expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect(error.message).toContain('gated "all" instead of "new-only"');
+  });
+
+  it('rejects an audit that skipped the dead-code analysis', () => {
+    const document = auditDocument(ROOT_DEAD_CODE);
+    const error = failure({
+      ...document,
+      summary: { ...(document.summary as object), dead_code_skipped: true },
+    });
+    expect(error.message).toContain('skipped the dead-code analysis');
+  });
+
+  it('rejects changed files with no dead-code section', () => {
+    const error = failure(auditDocument(null, { changed_files_count: 3 }));
+    expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect(error.message).toContain('no dead-code section for 3 changed file(s)');
+  });
+
+  it('rejects a dead-code section at a schema version this build does not read', () => {
+    const document = auditDocument(ROOT_DEAD_CODE);
+    const error = failure({
+      ...document,
+      dead_code: { ...(document.dead_code as object), schema_version: 12 },
+    });
+    expect(error.message).toMatch(/dead-code section at schema_version 12; this build reads 11/);
+  });
+
+  it('rejects an entry with no introduced flag instead of reading it as either', () => {
+    const error = failure(
+      auditDocument({
+        total_issues: 1,
+        unused_exports: [{ path: 'projects/lib-c/src/index.js', export_name: 'unflagged' }],
+      }),
+    );
+    expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect(error.message).toContain('has no "introduced" flag');
+  });
+
+  it('rejects attribution counts that disagree with the entries', () => {
+    const document = auditDocument(ROOT_DEAD_CODE);
+    const error = failure({
+      ...document,
+      attribution: { gate: 'new-only', dead_code_introduced: 2, dead_code_inherited: 0 },
+    });
+    expect(error.code).toBe('FALLOW_RUSH_ACCOUNTING_MISMATCH');
+    expect(error.message).toContain('attributes 2 introduced and 0 inherited');
+    expect(error.message).toContain('hold 1 and 1');
+  });
+
+  it('applies the same checks to every project pass', () => {
+    const error = scanError(() =>
+      scan(
+        repoFixture(),
+        { base: 'origin/main' },
+        baseExec(noCalls(), {
+          project: auditDocument(WEB_APP_DEAD_CODE, { base_snapshot_skipped: true }),
+        }),
+      ),
+    );
+    expect(error.exitCode).toBe(2);
+    expect(error.message).toMatch(/project pass for "lib-c" skipped its base snapshot/);
+  });
+});

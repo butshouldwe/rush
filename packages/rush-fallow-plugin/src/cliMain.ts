@@ -19,6 +19,16 @@ Options:
                           ref (passed through to fallow). If fallow cannot
                           apply the ref (unknown ref, shallow clone), the run
                           fails with exit 2 and writes no report.
+  --base <ref>            Introduced-only: report only the findings that the
+                          working tree adds relative to the merge base of
+                          <ref> and HEAD (fallow audit). Findings the merge
+                          base already has are counted as inherited, never
+                          reported, so --fail-on-findings gates on new
+                          findings only. A ref with no merge base (unknown
+                          ref, shallow clone) exits 2 and writes no report.
+                          Dependency findings come from projects whose
+                          package.json changed. Dupes and health are not
+                          computed. Cannot be combined with --changed-since.
   --project <name>        Narrow to the named Rush project(s). Repeatable.
                           Narrows project rollups, aggregate counts, and the
                           --fail-on-findings gate; monorepo-wide dupes/health
@@ -38,7 +48,8 @@ Options:
                           --report are given.
   --fail-on-findings      Exit 3 when any attributed finding or unsupported
                           Fallow category exists (CI gate; with --project,
-                          attributed findings gate selected projects only).
+                          attributed findings gate selected projects only;
+                          with --base, introduced findings only).
   --concurrency <n>       Project passes to run at once: a positive integer,
                           a percentage of the cores ("50%"), or "max".
                           Default: RUSH_PARALLELISM if set, else the core
@@ -73,9 +84,9 @@ Exit codes:
      a pass ran past --pass-timeout (FALLOW_RUSH_TIMEOUT), a pass's findings
      do not add up to fallow's total (FALLOW_RUSH_ACCOUNTING_MISMATCH), or
      the scan/report failed
-  2  usage/config error, or fallow could not apply --changed-since
-     (FALLOW_RUSH_REF_NOT_APPLIED)
-  3  findings with --fail-on-findings
+  2  usage/config error, or fallow could not apply --changed-since or
+     --base (FALLOW_RUSH_REF_NOT_APPLIED)
+  3  findings with --fail-on-findings (with --base: introduced findings)
 `;
 
 /** `--pass-timeout` in whole seconds, as milliseconds. */
@@ -180,6 +191,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
 
   let values: {
     'changed-since'?: string;
+    base?: string;
     project?: string[];
     report?: string;
     out?: string;
@@ -194,6 +206,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
       args: argv,
       options: {
         'changed-since': { type: 'string' },
+        base: { type: 'string' },
         project: { type: 'string', multiple: true },
         report: { type: 'string' },
         out: { type: 'string' },
@@ -217,6 +230,14 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
   if (values.out !== undefined && values.report !== undefined) {
     stderr.write(
       `fallow-rush: --out and --report cannot both be given (--report is a deprecated alias of --out) - pick one.\n\n${HELP}`,
+    );
+    return 2;
+  }
+
+  if (values.base !== undefined && values['changed-since'] !== undefined) {
+    stderr.write(
+      'fallow-rush: --base and --changed-since cannot both be given: --base already limits the ' +
+        `report to what the change introduces - pick one.\n\n${HELP}`,
     );
     return 2;
   }
@@ -253,7 +274,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
     if (!explicitOut) guardDefaultReportDir(reportDir);
     const rollup = await scanPooled(
       repo,
-      { changedSince: values['changed-since'], projects: values.project },
+      { changedSince: values['changed-since'], base: values.base, projects: values.project },
       { concurrency, passTimeoutMs },
     );
     if (rollup.monorepo.unsupported.length > 0) {
@@ -268,9 +289,12 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
     if (values.json) {
       stdout.write(`${JSON.stringify(rollup, null, 2)}\n`);
     } else {
+      const { base } = rollup;
       stdout.write(
-        `fallow ${fallowVersion()} · ${rollup.monorepo.totalFindings} attributed finding(s)` +
-          `${rollup.changedSince ? ` since ${terminalText(rollup.changedSince)}` : ''}\n`,
+        `fallow ${fallowVersion()} · ${rollup.monorepo.totalFindings}` +
+          `${base ? ' introduced' : ''} attributed finding(s)` +
+          `${rollup.changedSince ? ` since ${terminalText(rollup.changedSince)}` : ''}` +
+          `${base ? ` since ${base.mergeBase} (merge base of ${terminalText(base.ref)} and HEAD)` : ''}\n`,
       );
       for (const project of rollup.projects) {
         if (project.findings.length === 0) continue;
@@ -286,6 +310,12 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
       if (excluded > 0) {
         stdout.write(
           `  (project passes, excluded under the root config or owned by the root pass: ${excluded})\n`,
+        );
+      }
+      if (base) {
+        const { rootPass, projectPasses } = rollup.monorepo.accounting;
+        stdout.write(
+          `  (inherited from the merge base, not reported: ${rootPass.inherited + projectPasses.inherited})\n`,
         );
       }
       stdout.write(`reports: ${terminalText(reportDir)}\n`);

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { run as runFallow } from './cliMain.js';
+import { fallowBin } from './fallowBin.js';
 import type { Finding, Rollup } from './types.js';
 
 /**
@@ -229,7 +230,7 @@ describe('complete category accounting (real fallow)', () => {
       const accounting = run.rollup?.monorepo.accounting;
       expect(accounting).toBeDefined();
       for (const pass of [accounting!.rootPass, accounting!.projectPasses]) {
-        expect(pass.mapped + pass.unsupported + pass.excluded).toBe(pass.total);
+        expect(pass.mapped + pass.unsupported + pass.excluded + pass.inherited).toBe(pass.total);
       }
       // mri, is-odd, fsevents, chalk-unlisted: every one mapped.
       expect(accounting!.projectPasses).toEqual({
@@ -237,6 +238,7 @@ describe('complete category accounting (real fallow)', () => {
         mapped: 4,
         unsupported: 0,
         excluded: 0,
+        inherited: 0,
       });
     },
     TIMEOUT,
@@ -308,6 +310,185 @@ describe('root-config fidelity in the per-project pass (real fallow)', () => {
       expect(details).toContain('leftpad-missing');
       // ...but the nested manifest is still not app's package.json.
       expect(details).not.toContain('lodash');
+    },
+    TIMEOUT,
+  );
+});
+
+/** baseFiles() plus a dead export the base already has (`oldDead`), with
+ * entry exports counted as the testbed does, so lib's exports are checked. */
+function introducedFiles(): Record<string, FileContent> {
+  return {
+    ...baseFiles(),
+    '.fallowrc.json': {
+      includeEntryExports: true,
+      ignoreExports: [{ file: 'projects/app/src/index.js', exports: ['*'] }],
+    },
+    'projects/lib/src/index.js':
+      'export function used() {\n  return 1;\n}\nexport function oldDead() {\n  return 2;\n}\n',
+  };
+}
+
+function append(repo: string, file: string, text: string): void {
+  fs.appendFileSync(path.join(repo, file), text);
+}
+
+function gitOut(cwd: string, args: string[]): string {
+  return spawnSync('git', args, { cwd, encoding: 'utf8' }).stdout.trim();
+}
+
+function allFindings(rollup: Rollup | undefined): Finding[] {
+  return rollup?.projects.flatMap((p) => p.findings) ?? [];
+}
+
+const PLANTED = 'export function plantedDead() {\n  return 3;\n}\n';
+
+describe('introduced-only gate: --base (real fallow)', () => {
+  it(
+    'positive control: a dead export the change adds fails the gate, and is the only finding',
+    async () => {
+      const repo = rushRepo(projects, introducedFiles());
+      append(repo, 'projects/lib/src/index.js', PLANTED);
+      const run = await runCli(repo, ['--base', 'HEAD', '--fail-on-findings']);
+      expect(run.status, run.stderr).toBe(3);
+      expect(allFindings(run.rollup).map((f) => `${f.project} ${f.type} ${f.detail}`)).toEqual([
+        expect.stringMatching(/^lib unused-export .*plantedDead/),
+      ]);
+      // oldDead sits in the same changed file: fallow sees it, the base had it.
+      expect(run.rollup?.monorepo.accounting.rootPass.inherited).toBeGreaterThanOrEqual(1);
+      expect(run.rollup?.base).toEqual({
+        ref: 'HEAD',
+        mergeBase: gitOut(repo, ['rev-parse', 'HEAD']),
+      });
+      expect(run.stdout).toContain('1 introduced attributed finding');
+      expect(run.stdout).toMatch(/inherited from the merge base, not reported: [1-9]/);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'negative control: touching a file with an old finding passes the gate',
+    async () => {
+      const repo = rushRepo(projects, introducedFiles());
+      append(repo, 'projects/lib/src/index.js', '// touched, nothing added\n');
+      const run = await runCli(repo, ['--base', 'HEAD', '--fail-on-findings']);
+      expect(run.status, run.stderr).toBe(0);
+      expect(allFindings(run.rollup)).toEqual([]);
+      // Not vacuous: the old finding was in scope and was counted.
+      expect(run.rollup?.monorepo.accounting.rootPass.inherited).toBeGreaterThanOrEqual(1);
+      // The same repository without --base still fails on its old findings.
+      const everything = await runCli(repo, ['--fail-on-findings']);
+      expect(everything.status).toBe(3);
+      expect(
+        allFindings(everything.rollup)
+          .map((f) => f.detail)
+          .join('\n'),
+      ).toContain('oldDead');
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'compares with the merge base: a fix on the base branch after the fork is not blamed on the change',
+    async () => {
+      const repo = rushRepo(projects, introducedFiles());
+      const forkPoint = gitOut(repo, ['rev-parse', 'HEAD']);
+      git(repo, ['branch', '-q', '-M', 'main']);
+      git(repo, ['checkout', '-qb', 'feature']);
+      append(repo, 'projects/lib/src/index.js', PLANTED);
+      git(repo, ['commit', '-qam', 'feature: plant a dead export']);
+      git(repo, ['checkout', '-q', 'main']);
+      fs.writeFileSync(
+        path.join(repo, 'projects/lib/src/index.js'),
+        'export function used() {\n  return 1;\n}\n',
+      );
+      git(repo, ['commit', '-qam', 'main: remove oldDead']);
+      git(repo, ['checkout', '-q', 'feature']);
+
+      const run = await runCli(repo, ['--base', 'main', '--fail-on-findings']);
+      expect(run.status, run.stderr).toBe(3);
+      expect(run.rollup?.base).toEqual({ ref: 'main', mergeBase: forkPoint });
+      expect(allFindings(run.rollup).map((f) => f.detail)).toEqual([
+        expect.stringContaining('plantedDead'),
+      ]);
+
+      // Control: audited against the branch tip, fallow itself reads oldDead,
+      // which main removed, as introduced by this change.
+      const tip = spawnSync(
+        process.execPath,
+        [
+          fallowBin(),
+          'audit',
+          '--base',
+          'main',
+          '--gate',
+          'new-only',
+          '--only',
+          'dead-code',
+          '--format',
+          'json',
+          '--quiet',
+        ],
+        { cwd: repo, encoding: 'utf8' },
+      );
+      const tipAudit = JSON.parse(tip.stdout) as { attribution: { dead_code_introduced: number } };
+      expect(tipAudit.attribution.dead_code_introduced).toBe(2);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'a --base git cannot resolve exits 2 and writes no report, with or without --fail-on-findings',
+    async () => {
+      const repo = rushRepo(projects, introducedFiles());
+      for (const args of [[], ['--fail-on-findings']]) {
+        // eslint-disable-next-line no-await-in-loop -- runs share process.env and must not overlap.
+        const run = await runCli(repo, ['--base', 'no-such-ref-xyz', ...args]);
+        expect(run.status, `args ${JSON.stringify(args)}`).toBe(2);
+        expect(run.stderr).toContain('FALLOW_RUSH_REF_NOT_APPLIED');
+        expect(run.stderr).toContain('--base "no-such-ref-xyz" has no merge base with HEAD');
+        expect(run.stdout).not.toContain('attributed finding');
+        expect(run.rollup).toBeUndefined();
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'still gates new findings only when the repository config sets audit.gate to "all"',
+    async () => {
+      const files = introducedFiles();
+      const repo = rushRepo(projects, {
+        ...files,
+        '.fallowrc.json': { ...(files['.fallowrc.json'] as object), audit: { gate: 'all' } },
+      });
+      append(repo, 'projects/lib/src/index.js', PLANTED);
+      const run = await runCli(repo, ['--base', 'HEAD', '--fail-on-findings']);
+      expect(run.status, run.stderr).toBe(3);
+      expect(allFindings(run.rollup).map((f) => f.detail)).toEqual([
+        expect.stringContaining('plantedDead'),
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'a dependency the change declares and never imports fails the gate; the old one does not',
+    async () => {
+      const repo = rushRepo(projects, introducedFiles());
+      const manifest = path.join(repo, 'projects/app/package.json');
+      const app = JSON.parse(fs.readFileSync(manifest, 'utf8')) as {
+        dependencies: Record<string, string>;
+      };
+      app.dependencies['left-pad'] = '1.3.0';
+      fs.writeFileSync(manifest, `${JSON.stringify(app, null, 2)}\n`);
+      const run = await runCli(repo, ['--base', 'HEAD', '--fail-on-findings']);
+      expect(run.status, run.stderr).toBe(3);
+      expect(findingsOf(run.rollup, 'app').map((f) => `${f.type} ${f.detail}`)).toEqual([
+        expect.stringMatching(/^unused-dependency .*left-pad/),
+      ]);
+      // mri was already declared and unused at the base.
+      expect(run.rollup?.monorepo.accounting.projectPasses.inherited).toBeGreaterThanOrEqual(1);
     },
     TIMEOUT,
   );

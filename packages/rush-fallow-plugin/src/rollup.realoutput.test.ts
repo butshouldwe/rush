@@ -75,7 +75,9 @@ describe('against recorded fallow 3.54.0 output', () => {
   it('accounts for every finding in both recorded passes', () => {
     const { rootPass, projectPasses } = rollup.monorepo.accounting;
     expect(rootPass.total).toBe(combined.check?.total_issues);
-    expect(rootPass.mapped + rootPass.unsupported + rootPass.excluded).toBe(rootPass.total);
+    expect(rootPass.mapped + rootPass.unsupported + rootPass.excluded + rootPass.inherited).toBe(
+      rootPass.total,
+    );
     expect(rootPass.excluded).toBe(0);
     // The recording is an unfiltered dead-code run: its one dependency
     // finding (ms) is mapped; its file and export findings belong to the
@@ -85,6 +87,7 @@ describe('against recorded fallow 3.54.0 output', () => {
       mapped: 1,
       unsupported: 0,
       excluded: deadCode.total_issues - 1,
+      inherited: 0,
     });
   });
 

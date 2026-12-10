@@ -17,6 +17,7 @@ const rollup: Rollup = {
   generatedAt: '2026-11-13T08:00:00Z',
   gitSha: 'a'.repeat(40),
   changedSince: null,
+  base: null,
   projectsFilter: null,
   monorepo: {
     totalFindings: 0,
@@ -27,8 +28,8 @@ const rollup: Rollup = {
     rushPlumbing: [],
     unattributed: [],
     accounting: {
-      rootPass: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
-      projectPasses: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+      rootPass: { total: 0, mapped: 0, unsupported: 0, excluded: 0, inherited: 0 },
+      projectPasses: { total: 0, mapped: 0, unsupported: 0, excluded: 0, inherited: 0 },
     },
   },
   projects: [{ project: 'app', projectFolder: 'apps/app', counts: {}, findings: [] }],

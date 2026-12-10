@@ -25,6 +25,13 @@
       "associatedCommands": ["fallow-report"]
     },
     {
+      "parameterKind": "string",
+      "longName": "--base",
+      "argumentName": "REF",
+      "description": "Introduced-only: report only the findings the working tree adds relative to the merge base of REF and HEAD; --fail-on-findings then gates on those alone. Cannot be combined with --changed-since.",
+      "associatedCommands": ["fallow-report"]
+    },
+    {
       "parameterKind": "stringList",
       "longName": "--project",
       "argumentName": "NAME",
@@ -62,7 +69,7 @@
     {
       "parameterKind": "flag",
       "longName": "--fail-on-findings",
-      "description": "Exit 3 when any attributed finding or unsupported Fallow category exists.",
+      "description": "Exit 3 when any attributed finding or unsupported Fallow category exists; with --base, when the change introduces one.",
       "associatedCommands": ["fallow-report"]
     },
     {

@@ -3,6 +3,7 @@
   "fallowVersion": "3.54.0",
   "gitSha": "<sha>",
   "changedSince": null,
+  "base": null,
   "projectsFilter": null,
   "monorepo": {
     "totalFindings": 5,
@@ -70,13 +71,15 @@
         "total": 8,
         "mapped": 7,
         "unsupported": 1,
-        "excluded": 0
+        "excluded": 0,
+        "inherited": 0
       },
       "projectPasses": {
         "total": 2,
         "mapped": 2,
         "unsupported": 0,
-        "excluded": 0
+        "excluded": 0,
+        "inherited": 0
       }
     }
   },

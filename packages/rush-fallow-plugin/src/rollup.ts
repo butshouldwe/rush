@@ -2,6 +2,7 @@ import path from 'node:path';
 import { checkCategories, PROJECT_PASS_CATEGORIES } from './categories.js';
 import { FallowRushError } from './errors.js';
 import type {
+  BaseComparison,
   FallowCheckSection,
   FallowCombinedOutput,
   FallowDeadCodeOutput,
@@ -14,6 +15,16 @@ import type {
 
 export const RUSH_PLUMBING = '(rush)';
 export const UNATTRIBUTED = '(repo)';
+
+/**
+ * Ordinal string order: UTF-16 code units, the same on every machine.
+ * `localeCompare` consults the process locale, so the same findings could be
+ * written in a different order, and a report diff would show changes that
+ * are not there. Mirrors @butshouldwe/rush-config-plugin's `compareOrdinal`
+ * (src/order.ts) rather than importing it, per the zero-workspace-imports
+ * contract.
+ */
+export const compareOrdinal = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * Attribute a repo-relative path to a Rush project by folder prefix.
@@ -148,7 +159,9 @@ export function findingsFromCheck(
 
   for (const entry of check.duplicate_exports ?? []) {
     const files = entry.locations.map((location) => normalizePath(location.path));
-    const involved = [...new Set(files.map((file) => attributePath(file, projects)))].toSorted();
+    const involved = [...new Set(files.map((file) => attributePath(file, projects)))].toSorted(
+      compareOrdinal,
+    );
     for (const project of involved) {
       findings.push({
         type: 'duplicate-export',
@@ -206,7 +219,9 @@ export function findingsFromCheck(
 
   for (const cycle of check.circular_dependencies ?? []) {
     const files = (cycle.files ?? []).map(normalizePath);
-    const involved = [...new Set(files.map((f) => attributePath(f, projects)))].toSorted();
+    const involved = [...new Set(files.map((f) => attributePath(f, projects)))].toSorted(
+      compareOrdinal,
+    );
     for (const project of involved) {
       findings.push({
         type: 'circular-dependency',
@@ -278,6 +293,44 @@ export interface BuildRollupInput {
    * only when {@link projectPassNeedsRootFiles} is true for some pass;
    * without it every use site is kept. */
   rootFiles?: ReadonlySet<string>;
+  /** Set for an introduced-only run: every pass is a `fallow audit` against
+   * `mergeBase`, each entry carries `introduced`, and only introduced entries
+   * become findings. The others are counted as inherited. */
+  base?: BaseComparison | null;
+}
+
+/**
+ * Count an audit pass's entries the change introduced and the ones the base
+ * already had, over every registry category. An entry without a boolean
+ * `introduced` cannot be told apart from an inherited one, so the pass
+ * fails instead of guessing. fallow omits the flag when it compares nothing
+ * against a base, for example under `audit.gate: "all"`.
+ */
+export function introducedCounts(
+  check: FallowCheckSection,
+  where: string,
+): { introduced: number; inherited: number } {
+  let introduced = 0;
+  let inherited = 0;
+  for (const category of checkCategories()) {
+    for (const entry of entriesOf(check, category)) {
+      const flag = (entry as { introduced?: unknown } | null)?.introduced;
+      if (typeof flag !== 'boolean') {
+        throw new FallowRushError(
+          'FALLOW_RUSH_ENGINE_ERROR',
+          `${where}: a "${category}" entry has no "introduced" flag, so it cannot be told apart ` +
+            'from a finding the base already had. No report was written.',
+        );
+      }
+      if (flag) introduced += 1;
+      else inherited += 1;
+    }
+  }
+  return { introduced, inherited };
+}
+
+function isIntroduced(entry: unknown): boolean {
+  return (entry as { introduced?: unknown } | null)?.introduced === true;
 }
 
 /** A project pass's own manifest, relative to the project folder. */
@@ -335,7 +388,7 @@ function inProjectScope(
 }
 
 function emptyAccounting(total = 0): PassAccounting {
-  return { total, mapped: 0, unsupported: 0, excluded: 0 };
+  return { total, mapped: 0, unsupported: 0, excluded: 0, inherited: 0 };
 }
 
 function addAccounting(into: PassAccounting, pass: PassAccounting): void {
@@ -343,40 +396,66 @@ function addAccounting(into: PassAccounting, pass: PassAccounting): void {
   into.mapped += pass.mapped;
   into.unsupported += pass.unsupported;
   into.excluded += pass.excluded;
+  into.inherited += pass.inherited;
 }
 
 function addCount(counts: Map<string, number>, category: string, count: number): void {
   if (count > 0) counts.set(category, (counts.get(category) ?? 0) + count);
 }
 
-/** Root pass: every category is mapped or unsupported. */
+/**
+ * Sort `entries` into what the pass reports: all of them, or for an
+ * introduced-only run the introduced ones, with the rest counted as
+ * inherited. The entries have been checked by {@link introducedCounts}.
+ */
+function takeEntries(
+  entries: unknown[],
+  introducedOnly: boolean,
+  accounting: PassAccounting,
+): unknown[] {
+  if (!introducedOnly) return entries;
+  const taken = entries.filter(isIntroduced);
+  accounting.inherited += entries.length - taken.length;
+  return taken;
+}
+
+/** Root pass: every category is mapped or unsupported (or, introduced-only,
+ * inherited). Returns the check section to map. */
 function accountRootPass(
-  check: FallowCheckSection,
+  rootCheck: FallowCheckSection,
   unsupported: Map<string, number>,
-): PassAccounting {
-  assertAccountable(check, 'root pass');
-  const accounting = emptyAccounting(check.total_issues);
+  introducedOnly: boolean,
+): { check: FallowCheckSection; accounting: PassAccounting } {
+  assertAccountable(rootCheck, 'root pass');
+  if (introducedOnly) introducedCounts(rootCheck, 'root pass');
+  const accounting = emptyAccounting(rootCheck.total_issues);
+  const check: FallowCheckSection = { total_issues: rootCheck.total_issues };
   for (const category of checkCategories()) {
-    const count = entriesOf(check, category).length;
+    const taken = takeEntries(entriesOf(rootCheck, category), introducedOnly, accounting);
     if (MAPPED_CHECK_CATEGORIES.has(category)) {
-      accounting.mapped += count;
+      accounting.mapped += taken.length;
+      check[category] = taken;
     } else {
-      accounting.unsupported += count;
-      addCount(unsupported, category, count);
+      accounting.unsupported += taken.length;
+      addCount(unsupported, category, taken.length);
     }
   }
-  return accounting;
+  return { check, accounting };
 }
 
 /** Project pass: keep the in-scope dependency entries; everything else is
- * excluded (and counted). Returns the check section to map. */
+ * excluded (and counted), and introduced-only, an in-scope entry the base
+ * already had is inherited. Returns the check section to map. */
 function accountProjectPass(
   output: FallowDeadCodeOutput,
   project: RushProject,
   rootFiles: ReadonlySet<string> | undefined,
   unsupported: Map<string, number>,
+  introducedOnly: boolean,
 ): { check: FallowCheckSection; accounting: PassAccounting } {
-  assertAccountable(output, `project pass for "${project.packageName}"`);
+  const where = `project pass for "${project.packageName}"`;
+  assertAccountable(output, where);
+  if (introducedOnly) introducedCounts(output, where);
   const folder = normalizePath(project.projectFolder);
   const fileInScope = (file: string): boolean =>
     rootFiles === undefined || rootFiles.has(path.posix.join(folder, file));
@@ -394,21 +473,27 @@ function accountProjectPass(
       .map((entry) => inProjectScope(category, entry, fileInScope))
       .filter((entry) => entry !== undefined);
     accounting.excluded += entries.length - inScope.length;
+    const taken = takeEntries(inScope, introducedOnly, accounting);
     if (MAPPED_CHECK_CATEGORIES.has(category)) {
-      accounting.mapped += inScope.length;
-      check[category] = inScope;
+      accounting.mapped += taken.length;
+      check[category] = taken;
     } else {
-      accounting.unsupported += inScope.length;
-      addCount(unsupported, category, inScope.length);
+      accounting.unsupported += taken.length;
+      addCount(unsupported, category, taken.length);
     }
   }
   return { check, accounting };
 }
 
 export function buildRollup(input: BuildRollupInput): Rollup {
-  const rootCheck = input.rootPass.check ?? (input.rootPass as unknown as FallowCheckSection);
+  const base = input.base ?? null;
+  const introducedOnly = base !== null;
   const unsupportedCounts = new Map<string, number>();
-  const rootAccounting = accountRootPass(rootCheck, unsupportedCounts);
+  const { check: rootCheck, accounting: rootAccounting } = accountRootPass(
+    input.rootPass.check ?? (input.rootPass as unknown as FallowCheckSection),
+    unsupportedCounts,
+    introducedOnly,
+  );
   const rootFindings = findingsFromCheck(rootCheck, input.projects, 'root-pass');
 
   const projectAccounting = emptyAccounting();
@@ -425,6 +510,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
       project,
       input.rootFiles,
       unsupportedCounts,
+      introducedOnly,
     );
     addAccounting(projectAccounting, accounting);
     for (const finding of findingsFromCheck(check, [project], 'project-pass')) {
@@ -441,9 +527,9 @@ export function buildRollup(input: BuildRollupInput): Rollup {
 
   const all = [...rootFindings, ...projectFindings].toSorted(
     (a, b) =>
-      a.project.localeCompare(b.project) ||
-      a.type.localeCompare(b.type) ||
-      a.path.localeCompare(b.path),
+      compareOrdinal(a.project, b.project) ||
+      compareOrdinal(a.type, b.type) ||
+      compareOrdinal(a.path, b.path),
   );
 
   const rushPlumbing = all.filter((f) => f.project === RUSH_PLUMBING);
@@ -453,7 +539,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
   const { totalFindings, byType } = aggregateFindings(attributed);
   const unsupported = [...unsupportedCounts]
     .map(([category, count]) => ({ category, count }))
-    .toSorted((a, b) => a.category.localeCompare(b.category));
+    .toSorted((a, b) => compareOrdinal(a.category, b.category));
 
   const projectRollups: ProjectRollup[] = input.projects
     .map((project) => {
@@ -467,7 +553,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
         findings,
       };
     })
-    .toSorted((a, b) => a.project.localeCompare(b.project));
+    .toSorted((a, b) => compareOrdinal(a.project, b.project));
 
   // fallow's dupes section has no `summary` (confirmed unchanged through
   // 3.54.0); the numbers live in dupes.stats. Whitelist the metrics that
@@ -501,6 +587,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
     generatedAt: new Date().toISOString(),
     gitSha: input.gitSha,
     changedSince: input.changedSince,
+    base,
     projectsFilter: input.projectsFilter,
     monorepo: {
       totalFindings,
