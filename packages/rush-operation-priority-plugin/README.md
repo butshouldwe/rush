@@ -1,4 +1,4 @@
-# @butshouldwe/operation-priority-rush
+# @butshouldwe/rush-operation-priority-plugin
 
 A [Rush](https://rushjs.io) plugin that starts the longest operations of a phased command first,
 so a big `rush test` does not end with one long suite that started late. It changes the order in
@@ -61,7 +61,7 @@ Add the package to a `rush-plugins` autoinstaller and register the plugin:
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@butshouldwe/operation-priority-rush": "^0.1.0",
+    "@butshouldwe/rush-operation-priority-plugin": "^0.1.0",
   },
 }
 ```
@@ -71,8 +71,8 @@ Add the package to a `rush-plugins` autoinstaller and register the plugin:
 {
   "plugins": [
     {
-      "packageName": "@butshouldwe/operation-priority-rush",
-      "pluginName": "operation-priority-rush-plugin",
+      "packageName": "@butshouldwe/rush-operation-priority-plugin",
+      "pluginName": "rush-operation-priority-plugin",
       "autoinstallerName": "rush-plugins",
     },
   ],
@@ -84,8 +84,11 @@ every phased command; it acts only on phases its options list.
 
 ## Configure
 
-Required. `common/config/rush-plugins/operation-priority-rush-plugin.json`, validated against
-[`schemas/options.schema.json`](./schemas/options.schema.json):
+`common/config/rush-plugins/rush-operation-priority-plugin.json`. Without it, or with a value the
+plugin cannot use, the plugin is off and prints one warning that says why; Rush and every command
+run as if it were not installed. The plugin checks the file itself rather than through an
+`optionsSchema` in its manifest: Rush refuses every command, `rush install` included, when a
+plugin that loads for every command declares a schema and its options file is missing.
 
 ```json
 {
@@ -127,7 +130,7 @@ Verified against Rush 5.181.0 and 5.182.1. Rush 5.166.0 fails facts 1 to 3 (its 
 did not reach dependencies, and its graph had no `configureIteration` over execution records), so
 this plugin does not support it. To verify a new Rush version, clone this repository, set its
 `rushVersion` in `rush.json`, run `node common/scripts/install-run-rush.js test --to
-@butshouldwe/operation-priority-rush`, and add the version to your `supportedRushVersions` once
+@butshouldwe/rush-operation-priority-plugin`, and add the version to your `supportedRushVersions` once
 the contract tests pass.
 
 ## Package shape
@@ -135,8 +138,11 @@ the contract tests pass.
 - No runtime dependencies. The Rush types it touches are declared structurally in `src/index.ts`.
 - Built to CommonJS (`dist/index.cjs`) on purpose: Rush loads a plugin's `entryPoint` with
   `require()`, and `require()` of an ES module needs Node 22.12 or later, while this family
-  supports every Node 22. The other plugins in this repository add commands rather than an entry
-  point, so they ship as ES modules.
+  supports every Node 22. The plugins in this repository that add commands ship their API as ES
+  modules and a separate CommonJS entry point (`dist/plugin.cjs`) for Rush. This one has nothing
+  that needs ESM, so the whole package is CommonJS and its entry point is its main.
+- Rush loads it for every command, since it has no associated commands, and it acts only inside
+  phased commands. Loading it reads one small file and no dependencies.
 
 ## License
 

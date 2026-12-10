@@ -1,6 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
-import OperationPriorityRushPlugin, {
+import RushOperationPriorityPlugin, {
   type OperationPriorityOptions,
   type RushSessionLike,
 } from './index.js';
@@ -63,7 +67,7 @@ const OPTIONS: OperationPriorityOptions = {
  * iteration of configureIteration, the queue sort (`sort`), and beforeExecuteIterationAsync.
  */
 async function runCommand(
-  plugin: OperationPriorityRushPlugin,
+  plugin: RushOperationPriorityPlugin,
   rushVersion: string | undefined,
   records: ExecutionRecordLike[],
   sort: (records: ExecutionRecordLike[]) => void = () => {},
@@ -86,32 +90,61 @@ async function runCommand(
   return { lines, runAnyPhasedCommand, graph, bail };
 }
 
-describe('OperationPriorityRushPlugin', () => {
+describe('RushOperationPriorityPlugin', () => {
   it('does nothing and warns on a Rush version it was not verified against', async () => {
-    const plugin = new OperationPriorityRushPlugin(OPTIONS);
+    const plugin = new RushOperationPriorityPlugin(OPTIONS);
     const { lines, runAnyPhasedCommand } = await runCommand(plugin, '5.166.0', []);
     expect(runAnyPhasedCommand.taps).toHaveLength(0);
     expect(lines.warning[0]).toMatch(/Off: verified for Rush 5\.181\.0, this repo runs 5\.166\.0/);
-    expect(lines.warning[0]).toContain('operation-priority-rush-plugin.json');
+    expect(lines.warning[0]).toContain('rush-operation-priority-plugin.json');
   });
 
   it('is off when it cannot read the Rush version', async () => {
-    const plugin = new OperationPriorityRushPlugin(OPTIONS);
+    const plugin = new RushOperationPriorityPlugin(OPTIONS);
     const { lines, runAnyPhasedCommand } = await runCommand(plugin, undefined, []);
     expect(runAnyPhasedCommand.taps).toHaveLength(0);
     expect(lines.warning[0]).toMatch(/this repo runs \(unknown\)/);
   });
 
   it('is off when no Rush version is listed', async () => {
-    const { lines } = await runCommand(new OperationPriorityRushPlugin(), VERSION, []);
+    const plugin = new RushOperationPriorityPlugin({ priorities: OPTIONS.priorities });
+    const { lines, runAnyPhasedCommand } = await runCommand(plugin, VERSION, []);
+    expect(runAnyPhasedCommand.taps).toHaveLength(0);
     expect(lines.warning[0]).toMatch(/verified for Rush \(none\)/);
+  });
+
+  // Failure class: a repo registers the plugin before it commits the options file. Rush passes
+  // {} (the manifest has no optionsSchema), and the plugin must stay off without failing Rush.
+  it.each([
+    ['no options at all', undefined],
+    ['the {} Rush passes for a missing file', {}],
+  ])('is off, with a warning that names the file, given %s', async (_name, options) => {
+    const plugin = new RushOperationPriorityPlugin(options);
+    const { lines, runAnyPhasedCommand } = await runCommand(plugin, VERSION, []);
+    expect(runAnyPhasedCommand.taps).toHaveLength(0);
+    expect(lines.warning).toEqual([
+      '[operation-priority] Off: no options. Add supportedRushVersions and priorities to ' +
+        'common/config/rush-plugins/rush-operation-priority-plugin.json.',
+    ]);
+  });
+
+  it('is off, and lists the problems, when the options are not valid', async () => {
+    const invalid = { supportedRushVersions: [VERSION], priorities: { '_phase:test': { a: -5 } } };
+    const plugin = new RushOperationPriorityPlugin(invalid as unknown as OperationPriorityOptions);
+    const { lines, runAnyPhasedCommand } = await runCommand(plugin, VERSION, []);
+    expect(runAnyPhasedCommand.taps).toHaveLength(0);
+    expect(lines.warning).toHaveLength(1);
+    expect(lines.warning[0]).toContain(
+      'Off: common/config/rush-plugins/rush-operation-priority-plugin.json is not valid: ' +
+        '"priorities._phase:test.a" must be a whole number of seconds, 0 or more.',
+    );
   });
 
   it('taps both graph hooks after the built-ins, prioritizes, restores weights, logs the order', async () => {
     const records = ['e', 'a', 'd', 'b', 'c', 'z'].map((name) => record(name));
     let weightsAtSort: unknown[] = [];
     const { lines, graph, bail } = await runCommand(
-      new OperationPriorityRushPlugin(OPTIONS),
+      new RushOperationPriorityPlugin(OPTIONS),
       VERSION,
       records,
       (rs) => {
@@ -133,7 +166,7 @@ describe('OperationPriorityRushPlugin', () => {
   it('leaves an iteration extension alone, since its queue is already sorted', async () => {
     const records = [record('a')];
     const { lines } = await runCommand(
-      new OperationPriorityRushPlugin(OPTIONS),
+      new RushOperationPriorityPlugin(OPTIONS),
       VERSION,
       records,
       () => {},
@@ -146,7 +179,7 @@ describe('OperationPriorityRushPlugin', () => {
   it('warns when Rush did not order the prioritized operations', async () => {
     const records = [record('a')];
     const { lines } = await runCommand(
-      new OperationPriorityRushPlugin(OPTIONS),
+      new RushOperationPriorityPlugin(OPTIONS),
       VERSION,
       records,
       (rs) => {
@@ -159,8 +192,46 @@ describe('OperationPriorityRushPlugin', () => {
   });
 
   it('stays quiet when nothing listed is selected', async () => {
-    const plugin = new OperationPriorityRushPlugin(OPTIONS);
+    const plugin = new RushOperationPriorityPlugin(OPTIONS);
     const { lines } = await runCommand(plugin, VERSION, [record('z')]);
     expect(lines).toEqual({ line: [], warning: [] });
+  });
+});
+
+const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+function readPackageJson(file: string): Record<string, unknown> {
+  return JSON.parse(fs.readFileSync(path.join(packageRoot, file), 'utf8')) as Record<
+    string,
+    unknown
+  >;
+}
+
+// Failure class: the manifest drifts from the code, or regains an optionsSchema. With a schema,
+// Rush refuses every command, `rush install` included, in a repo that has no options file yet,
+// because this plugin has no associated commands and loads for all of them (Rush 5.181.0).
+describe('published contract', () => {
+  const pkg = readPackageJson('package.json') as { name: string; files: string[] };
+  const manifest = readPackageJson('rush-plugin-manifest.json') as {
+    plugins: Array<Record<string, unknown>>;
+  };
+
+  it('declares one plugin, named as the code names it, with no optionsSchema', () => {
+    expect(pkg.name).toBe('@butshouldwe/rush-operation-priority-plugin');
+    expect(manifest.plugins).toHaveLength(1);
+    const [plugin] = manifest.plugins;
+    expect(plugin!.pluginName).toBe(new RushOperationPriorityPlugin().pluginName);
+    expect(plugin).not.toHaveProperty('optionsSchema');
+  });
+
+  it('loads for every phased command: no associated commands and no command-line.json', () => {
+    const [plugin] = manifest.plugins;
+    expect(plugin).not.toHaveProperty('associatedCommands');
+    expect(plugin).not.toHaveProperty('commandLineJsonFilePath');
+  });
+
+  it('points its entry point at the published CommonJS build', () => {
+    const [plugin] = manifest.plugins;
+    expect(plugin!.entryPoint).toBe('dist/index.cjs');
+    expect(pkg.files).toContain('dist');
   });
 });

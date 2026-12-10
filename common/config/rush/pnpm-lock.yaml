@@ -18,30 +18,6 @@ importers:
 
   .: {}
 
-  ../../packages/operation-priority-rush:
-    devDependencies:
-      '@arethetypeswrong/cli':
-        specifier: 0.18.5
-        version: 0.18.5
-      '@types/node':
-        specifier: 22.20.1
-        version: 22.20.1
-      oxlint:
-        specifier: 1.74.0
-        version: 1.74.0
-      publint:
-        specifier: 0.3.22
-        version: 0.3.22
-      tsdown:
-        specifier: 0.22.9
-        version: 0.22.9(@arethetypeswrong/core@0.18.5)(oxc-resolver@11.21.3)(publint@0.3.22)(typescript@7.0.2)
-      typescript:
-        specifier: 7.0.2
-        version: 7.0.2
-      vitest:
-        specifier: 4.1.12
-        version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
-
   ../../packages/rush-config-plugin:
     dependencies:
       '@rushstack/rig-package':
@@ -106,6 +82,30 @@ importers:
       marked:
         specifier: 9.1.6
         version: 9.1.6
+      oxlint:
+        specifier: 1.74.0
+        version: 1.74.0
+      publint:
+        specifier: 0.3.22
+        version: 0.3.22
+      tsdown:
+        specifier: 0.22.9
+        version: 0.22.9(@arethetypeswrong/core@0.18.5)(oxc-resolver@11.21.3)(publint@0.3.22)(typescript@7.0.2)
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 4.1.12
+        version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
+
+  ../../packages/rush-operation-priority-plugin:
+    devDependencies:
+      '@arethetypeswrong/cli':
+        specifier: 0.18.5
+        version: 0.18.5
+      '@types/node':
+        specifier: 22.20.1
+        version: 22.20.1
       oxlint:
         specifier: 1.74.0
         version: 1.74.0

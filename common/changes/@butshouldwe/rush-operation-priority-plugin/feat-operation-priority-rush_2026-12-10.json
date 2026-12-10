@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "First release: a Rush plugin that starts the longest operations of a phased command first, from a table of expected durations in common/config/rush-plugins/rush-operation-priority-plugin.json, and restores each operation's concurrency weight before anything is dispatched. Verified against Rush 5.181.0 and 5.182.1; off, with a warning, on any version not listed in supportedRushVersions, and when the options file is missing or invalid, while Rush runs as usual.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-operation-priority-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-operation-priority-plugin",
+  "email": "chief@butshouldwe.com"
+}

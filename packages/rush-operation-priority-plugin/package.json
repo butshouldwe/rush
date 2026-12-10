@@ -1,5 +1,5 @@
 {
-  "name": "@butshouldwe/operation-priority-rush",
+  "name": "@butshouldwe/rush-operation-priority-plugin",
   "version": "0.0.0",
   "description": "Rush plugin that starts the longest operations first, from a table of expected durations, without changing how many run at once.",
   "keywords": [
@@ -8,7 +8,7 @@
     "rush-plugin",
     "scheduling"
   ],
-  "homepage": "https://github.com/butshouldwe/rush/tree/main/packages/operation-priority-rush#readme",
+  "homepage": "https://github.com/butshouldwe/rush/tree/main/packages/rush-operation-priority-plugin#readme",
   "bugs": {
     "url": "https://github.com/butshouldwe/rush/issues"
   },
@@ -16,11 +16,10 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/butshouldwe/rush.git",
-    "directory": "packages/operation-priority-rush"
+    "directory": "packages/rush-operation-priority-plugin"
   },
   "files": [
     "dist",
-    "schemas",
     "rush-plugin-manifest.json",
     "LICENSE",
     "README.md",

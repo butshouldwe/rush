@@ -14,7 +14,7 @@ the private testbed that integration-tests them against real Rush machinery.
 | [`@butshouldwe/rush-fallow-plugin`](packages/rush-fallow-plugin/README.md) | `rush fallow-report` — Fallow codebase intelligence with per-project attribution; also exposes Fallow's bundled MCP server |
 | [`@butshouldwe/rush-worktree-plugin`](packages/rush-worktree-plugin/README.md) | `rush worktree-create` — fast, fully-inherited git worktrees (git worktree + dependency materialization + agent-state bootstrap) |
 | [`@butshouldwe/rush-oxfmt-plugin`](packages/rush-oxfmt-plugin/README.md) | `rush oxfmt` / `rush oxfmt-check` — oxfmt for the whole repo, staged files, or files changed since a base branch |
-| [`@butshouldwe/operation-priority-rush`](packages/operation-priority-rush/README.md) | Starts the longest operations of a phased command first, from a table of expected durations, without changing how many run at once |
+| [`@butshouldwe/rush-operation-priority-plugin`](packages/rush-operation-priority-plugin/README.md) | Starts the longest operations of a phased command first, from a table of expected durations, without changing how many run at once |
 | [`rush-testbed`](packages/rush-testbed/README.md) | private — synthetic Rush monorepo fixture + spawn-based integration harness; invokes the plugins, never imports them |
 
 The packages follow Rush's `rush-*-plugin` naming. The first four were published as

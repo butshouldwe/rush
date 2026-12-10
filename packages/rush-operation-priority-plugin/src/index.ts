@@ -1,29 +1,21 @@
+import { readOptions, type OperationPriorityOptions } from './options.js';
 import {
   applyPriorities,
   restoreWeights,
   type AppliedPriority,
   type ExecutionRecordLike,
-  type PrioritiesByPhase,
 } from './priority.js';
 
+export { readOptions } from './options.js';
+export type { OperationPriorityOptions, OptionsResult } from './options.js';
 export { applyPriorities, restoreWeights } from './priority.js';
 export type { AppliedPriority, ExecutionRecordLike, PrioritiesByPhase } from './priority.js';
 
-const HOOK_NAME = 'OperationPriorityRushPlugin';
+const HOOK_NAME = 'RushOperationPriorityPlugin';
 const LOG_PREFIX = '[operation-priority]';
-const OPTIONS_FILE = 'common/config/rush-plugins/operation-priority-rush-plugin.json';
+const OPTIONS_FILE = 'common/config/rush-plugins/rush-operation-priority-plugin.json';
 // After Rush's built-in taps on the graph hooks, which register at the default stage (0).
 const STAGE = 1000;
-
-/** Options read from `common/config/rush-plugins/operation-priority-rush-plugin.json`. */
-export interface OperationPriorityOptions {
-  /** Rush versions this plugin has been verified against. On any other version it stays off. */
-  readonly supportedRushVersions?: readonly string[];
-  /** Where the durations came from: the query, its time window and when it was read. */
-  readonly source?: string;
-  /** Expected duration in whole seconds, by phase name, then by package name. */
-  readonly priorities?: PrioritiesByPhase;
-}
 
 // Structural views of the rush-sdk types this plugin touches. The package keeps zero runtime
 // dependencies, so it does not import @rushstack/rush-sdk; the contract test pins the shapes.
@@ -66,17 +58,31 @@ export interface RushConfigurationLike {
  * Rush plugin: starts the longest operations first, by expected duration, without changing how
  * many operations run at once.
  */
-export default class OperationPriorityRushPlugin {
-  readonly pluginName = 'operation-priority-rush-plugin';
-  readonly #options: OperationPriorityOptions;
+export default class RushOperationPriorityPlugin {
+  readonly pluginName = 'rush-operation-priority-plugin';
+  /** What Rush passed: the options file's parsed content, unchecked, or `{}` when it is missing. */
+  readonly #rawOptions: unknown;
 
   constructor(options?: OperationPriorityOptions) {
-    this.#options = options ?? {};
+    this.#rawOptions = options;
   }
 
   apply(rushSession: RushSessionLike, rushConfiguration: RushConfigurationLike): void {
     const { terminal } = rushSession.getLogger(this.pluginName);
-    const { priorities = {}, supportedRushVersions = [] } = this.#options;
+    const read = readOptions(this.#rawOptions);
+    if (!read.ok) {
+      terminal.writeWarningLine(
+        `${LOG_PREFIX} Off: ${OPTIONS_FILE} is not valid: ${read.problems.join('; ')}.`,
+      );
+      return;
+    }
+    if (Object.keys(read.options).length === 0) {
+      terminal.writeWarningLine(
+        `${LOG_PREFIX} Off: no options. Add supportedRushVersions and priorities to ${OPTIONS_FILE}.`,
+      );
+      return;
+    }
+    const { priorities = {}, supportedRushVersions = [] } = read.options;
     // rushVersion in rush.json is the version the checked-in installer runs.
     const rushVersion = rushConfiguration.rushConfigurationJson?.rushVersion ?? '(unknown)';
 

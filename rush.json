@@ -43,8 +43,8 @@
       "shouldPublish": true
     },
     {
-      "packageName": "@butshouldwe/operation-priority-rush",
-      "projectFolder": "packages/operation-priority-rush",
+      "packageName": "@butshouldwe/rush-operation-priority-plugin",
+      "projectFolder": "packages/rush-operation-priority-plugin",
       "versionPolicyName": "plugins",
       "shouldPublish": true
     },
