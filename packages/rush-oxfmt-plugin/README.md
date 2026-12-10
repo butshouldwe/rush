@@ -57,10 +57,15 @@ Error: #/commands/0/commandKind
 |---|---|
 | Rush | 5.172.0 or later. This is the first release with `globalPlugin` commands. |
 | Node.js | 22 or later |
-| oxfmt | `>=0.55.0 <1`, a peer dependency: you choose the version |
+| oxfmt | `>=0.67.0 <1`, a peer dependency: you choose the version |
 | git | any version that supports `git diff -z` and `git ls-files -z` |
 
-The tests run against oxfmt 0.55.0 and 0.82.0, and against Rush 5.172.0 and 5.182.1.
+The tests run against oxfmt 0.67.0 and 0.82.0, and against Rush 5.172.0 and 5.182.1.
+
+Why 0.67.0: every earlier oxfmt pins `tinypool@2.1.0`, which two critical advisories cover
+(GHSA-5gmw-xhrv-c9v3 and GHSA-85c8-ppgw-ccpr, fixed in tinypool 2.1.2). The flags the plugin
+relies on are older than that, so older oxfmt would still work, but the plugin does not
+support an install that pulls in those advisories.
 
 ## Install
 

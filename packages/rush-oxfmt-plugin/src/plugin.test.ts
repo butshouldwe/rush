@@ -75,7 +75,7 @@ describe('published contract', () => {
       peerDependencies?: Record<string, string>;
     };
     expect(pkg.dependencies?.oxfmt).toBeUndefined();
-    expect(pkg.peerDependencies?.oxfmt).toMatch(/^>=0\.55\.0/);
+    expect(pkg.peerDependencies?.oxfmt).toMatch(/^>=0\.67\.0/);
   });
 });
 

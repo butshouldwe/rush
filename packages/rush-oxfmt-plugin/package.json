@@ -56,7 +56,7 @@
     "@rushstack/rush-sdk": "5.182.1",
     "@types/node": "22.20.1",
     "oxfmt": "0.82.0",
-    "oxfmt-floor": "npm:oxfmt@0.55.0",
+    "oxfmt-floor": "npm:oxfmt@0.67.0",
     "oxlint": "1.74.0",
     "publint": "0.3.22",
     "tsdown": "0.22.9",
@@ -64,7 +64,7 @@
     "vitest": "4.1.12"
   },
   "peerDependencies": {
-    "oxfmt": ">=0.55.0 <1"
+    "oxfmt": ">=0.67.0 <1"
   },
   "engines": {
     "node": ">=22"

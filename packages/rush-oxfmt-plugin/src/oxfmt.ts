@@ -45,7 +45,7 @@ export interface OxfmtResult {
 }
 
 /**
- * The formatter as this plugin uses it. oxfmt's exit codes (0.55 and later):
+ * The formatter as this plugin uses it. oxfmt's exit codes (0.67 and later, the supported floor):
  * `0` clean; `1` unformatted files (with `--check`/`--list-different`) or an
  * unreadable config; `2` a file could not be parsed. `--list-different`
  * prints each unformatted path on its own stdout line (plus status lines when
