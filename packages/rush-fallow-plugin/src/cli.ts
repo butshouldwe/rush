@@ -1,3 +1,6 @@
 #!/usr/bin/env node
-import { cliMain } from './cliMain.js';
-process.exitCode = await cliMain(process.argv.slice(2));
+import { run } from './cliMain.js';
+process.exitCode = await run(process.argv.slice(2), {
+  invokedFolder: process.env.RUSH_INVOKED_FOLDER ?? process.cwd(),
+  parallelism: process.env.RUSH_PARALLELISM,
+});

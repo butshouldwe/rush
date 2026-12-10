@@ -110,18 +110,40 @@ function terminalText(text: string): string {
 }
 
 /**
- * The CLI's testable core: parses argv, runs fallow-rush, and writes to the
- * given streams. Split out of `cli.ts` so unit tests can drive it in-process
- * (no dist build, no child process) while `cli.ts` stays a thin bin shim. The
- * `mcp` subcommand keeps using real `spawn` — it stays here untouched, since
- * it is a stdio passthrough rather than something that writes to
- * stdout/stderr itself.
+ * Where a run happens. The caller supplies everything that depends on how the
+ * command was started; `run` reads no working directory or environment of its
+ * own.
  */
-export async function cliMain(
-  argv: string[],
-  stdout: Writable = process.stdout,
-  stderr: Writable = process.stderr,
-): Promise<number> {
+export interface RunContext {
+  /**
+   * The Rush repository root (the folder that holds rush.json). The Rush
+   * plugin passes Rush's own. When it is set, the scan and the default report
+   * directory use this repository, and `mcp` starts Fallow's server here.
+   */
+  repoRoot?: string;
+  /**
+   * The folder the command was started from. Without `repoRoot`, the
+   * repository is found by walking up from here.
+   */
+  invokedFolder: string;
+  /** The `RUSH_PARALLELISM` value, the default for `--concurrency`. */
+  parallelism?: string;
+  /** Defaults to `process.stdout`. */
+  stdout?: Writable;
+  /** Defaults to `process.stderr`. */
+  stderr?: Writable;
+}
+
+/**
+ * Parses argv, runs fallow-rush, and resolves to the exit code. Shared by the
+ * `fallow-rush` bin and the Rush plugin. It never exits the process, changes
+ * its working directory or writes to its environment. The `mcp` subcommand
+ * spawns Fallow's bundled server with inherited stdio, so the server talks to
+ * the caller's stdin and stdout directly.
+ */
+export async function run(argv: string[], context: RunContext): Promise<number> {
+  const stdout = context.stdout ?? process.stdout;
+  const stderr = context.stderr ?? process.stderr;
   if (argv[0] === 'mcp') {
     // Thin exec passthrough to fallow's bundled MCP server: no wrapping, no
     // re-serving — the MCP client speaks to fallow-mcp directly over
@@ -132,7 +154,7 @@ export async function cliMain(
     } catch {
       stderr.write(
         'fallow-rush mcp: the pinned fallow engine is not installed next to this plugin. ' +
-          'Run any rush command (e.g. `rush update`) to prepare the rush-plugins autoinstaller, ' +
+          "Run any rush command (e.g. `rush update`) to prepare the plugin's autoinstaller, " +
           'then retry. Wiring notes: HERMES-WIRING.md in @butshouldwe/rush-fallow-plugin.\n',
       );
       return 2;
@@ -140,8 +162,13 @@ export async function cliMain(
     // bin is fallow-mcp's own `#!/usr/bin/env node` launcher script (see
     // fallowBin.ts): launch it through this process's node (process.execPath)
     // rather than executing it directly, so the shebang isn't relied on
-    // (POSIX-only; a direct shell:false spawn of it fails on Windows).
-    const child = spawn(process.execPath, [bin, ...argv.slice(1)], { stdio: 'inherit' });
+    // (POSIX-only; a direct shell:false spawn of it fails on Windows). Fallow
+    // analyzes the folder its server starts in: the repository root when the
+    // caller names one, else the caller's own working directory.
+    const child = spawn(process.execPath, [bin, ...argv.slice(1)], {
+      stdio: 'inherit',
+      cwd: context.repoRoot,
+    });
     return await new Promise<number>((resolve) => {
       child.on('exit', (code) => resolve(code ?? 1));
       child.on('error', (err) => {
@@ -197,7 +224,7 @@ export async function cliMain(
   let concurrency: number;
   let passTimeoutMs: number;
   try {
-    concurrency = parseConcurrency(values.concurrency ?? process.env.RUSH_PARALLELISM);
+    concurrency = parseConcurrency(values.concurrency ?? context.parallelism);
     passTimeoutMs = parsePassTimeout(values['pass-timeout']);
   } catch (err) {
     stderr.write(`fallow-rush: ${err instanceof Error ? err.message : String(err)}\n\n${HELP}`);
@@ -210,7 +237,7 @@ export async function cliMain(
   // the two error classes don't get conflated.
   let repo: ReturnType<typeof findRushRepo>;
   try {
-    repo = findRushRepo(process.env.RUSH_INVOKED_FOLDER ?? process.cwd());
+    repo = findRushRepo(context.repoRoot ?? context.invokedFolder);
   } catch (err) {
     stderr.write(`fallow-rush: ${err instanceof Error ? err.message : String(err)}\n`);
     return 2;

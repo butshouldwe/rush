@@ -14,10 +14,23 @@ project.
 
 ## Install
 
-Same pattern as its sibling `@butshouldwe/rush-sbom-plugin`: install into an
-autoinstaller named **`rush-plugins`**, register in
-`common/config/rush/rush-plugins.json` (`pluginName: "rush-fallow-plugin"`),
-then `rush update-autoinstaller --name rush-plugins` and one `rush update`.
+Add the plugin to an autoinstaller (any name; the examples here use
+`rush-plugins`), register it in `common/config/rush/rush-plugins.json`, then
+run `rush update-autoinstaller --name rush-plugins` and one `rush update`:
+
+```json
+{
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "pluginName": "rush-fallow-plugin",
+  "autoinstallerName": "rush-plugins"
+}
+```
+
+Both commands are Rush `globalPlugin` commands. Rush loads the plugin's entry
+point (`dist/plugin.cjs`) only when `rush fallow-report` or `rush fallow-mcp`
+runs, and the command runs inside the Rush process rather than in a shell
+that Rush starts: Rush hands the parameter values to the plugin as an argument
+array. Every other `rush` command leaves the plugin unloaded.
 
 ## Use
 
@@ -31,6 +44,11 @@ rush fallow-report --out reports/fallow     # override report dir (default commo
 rush fallow-report --concurrency 50%        # project passes at once (default: RUSH_PARALLELISM, else all cores)
 rush fallow-report --pass-timeout 120       # seconds per Fallow run before it is killed (default 600)
 ```
+
+Run it from any folder in the repository: the scan, the default report
+directory and a relative `--out` all resolve from the repository root that
+Rush found, so a run from `projects/web-app` writes the same report to the
+same place as a run from the root.
 
 ### Command names (why not `rush fallow`)
 
@@ -51,8 +69,8 @@ as shown in [HERMES-WIRING.md](./HERMES-WIRING.md).
 
 ### Living beside a repo that pins another Fallow
 
-The plugin's Fallow is resolved from the plugin's own `node_modules` in the
-`rush-plugins` autoinstaller, never from `PATH` or from a project. A repo
+The plugin's Fallow is resolved from the plugin's own `node_modules` in its
+autoinstaller, never from `PATH` or from a project. A repo
 whose projects pin `fallow@^2` keeps running 2.x in its own scripts, and
 `rush fallow-report` runs the plugin's 3.54.0. Nothing is shared and neither
 install changes the other. The two engines do read the same repository
@@ -149,8 +167,8 @@ Semantics worth knowing:
   This protects against checkout content, not concurrent directory swaps.
 - **Machine consumption**: `rush fallow-report --json` is polluted by Rush's own
   stdout banner. Pipe-friendly options: exec the autoinstaller bin directly
-  (`common/autoinstallers/rush-plugins/node_modules/.bin/fallow-rush --json`)
-  or read `<report-dir>/monorepo.json`.
+  (`common/autoinstallers/rush-plugins/node_modules/.bin/fallow-rush --json`,
+  with your autoinstaller's name) or read `<report-dir>/monorepo.json`.
 - **Scale**: Fallow's native binary is verified once per scan, with Fallow's
   own verifier (Ed25519, ML-DSA-65 and SHA-256, or a SHA-256 against its
   cached verdict), before any pass runs; a
@@ -241,8 +259,10 @@ implemented against a synthetic fixture.
 
 `fallow-rush mcp` (and `rush fallow-mcp` for interactive smoke tests) is a
 thin exec passthrough to Fallow's **bundled** MCP server - no wrapping, no
-re-serving. For agent configs, exec the autoinstaller bin directly; Rush's
-stdout banner breaks MCP framing through `rush fallow-mcp`. The verified
+re-serving. `rush fallow-mcp` starts the server at the repository root from
+any folder; the bin starts it in its own working directory. For agent
+configs, exec the autoinstaller bin directly; Rush's stdout banner breaks MCP
+framing through `rush fallow-mcp`. The verified
 `mcpServers` snippet lives in [HERMES-WIRING.md](./HERMES-WIRING.md)
 (paste-only; this plugin never writes to any agent's configuration).
 
@@ -252,6 +272,10 @@ stdout banner breaks MCP framing through `rush fallow-mcp`. The verified
 decide what to delete.
 
 ## Requirements
+
+Rush 5.172.0 or later. On older Rush every `rush` command in the repo fails
+with `commandKind must be equal to one of the allowed values`, so upgrade Rush
+before the plugin.
 
 Node ≥ 22 · a Rush repository (any package manager - the scan doesn't touch
 installs; git required for `--changed-since`).

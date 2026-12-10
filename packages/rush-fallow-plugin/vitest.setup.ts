@@ -1,9 +1,10 @@
 import { beforeEach } from 'vitest';
 
 // Under `rush test`, Rush sets RUSH_INVOKED_FOLDER for custom-command context.
-// The plugin CLIs consult it for repo discovery (correct in production), so
-// clear it before each unit test — tests drive discovery via cwd/args, and the
-// few that exercise the RUSH_INVOKED_FOLDER path set it explicitly themselves.
+// The `fallow-rush` bin consults it for repo discovery (correct in
+// production), so clear it before each unit test - tests pass the folder to
+// `run` through its context, and the dist smoke that exercises the variable
+// sets it explicitly itself.
 beforeEach(() => {
   delete process.env.RUSH_INVOKED_FOLDER;
 });

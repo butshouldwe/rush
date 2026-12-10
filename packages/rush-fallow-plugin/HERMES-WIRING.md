@@ -15,7 +15,9 @@ including `analyze`, `trace_export`, `trace_dependency`, `trace_file`,
 ## The snippet
 
 Paste into your agent's MCP configuration (`.mcp.json` / `mcp_servers` shape),
-substituting `<repo>` with the absolute path to your Rush repository:
+substituting `<repo>` with the absolute path to your Rush repository, and
+`rush-plugins` with the name of the autoinstaller that holds the plugin if
+yours differs:
 
 ```json
 {
@@ -31,7 +33,7 @@ substituting `<repo>` with the absolute path to your Rush repository:
 
 - `cwd` matters: Fallow analyzes the project it starts in. Point it at the
   repo root so workspace discovery sees every Rush project.
-- The binary exists after any `rush` command has prepared the `rush-plugins`
+- The binary exists after any `rush` command has prepared the plugin's
   autoinstaller (e.g. `rush update`, or one `rush fallow-report` run).
 
 ## Why not `command: "rush", args: ["fallow-mcp"]`?

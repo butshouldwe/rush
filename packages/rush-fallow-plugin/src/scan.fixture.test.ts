@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cliMain } from './cliMain.js';
+import { run as runFallow } from './cliMain.js';
 import type { Finding, Rollup } from './types.js';
 
 /**
@@ -95,21 +95,20 @@ async function runCli(repoDir: string, args: string[]): Promise<CliRun> {
   const out = tmp('fallow-fixture-out-');
   const stdout = captureWriter();
   const stderr = captureWriter();
-  process.env.RUSH_INVOKED_FOLDER = repoDir;
-  try {
-    const status = await cliMain([...args, '--out', out], stdout.stream, stderr.stream);
-    const monorepoJson = path.join(out, 'monorepo.json');
-    return {
-      status,
-      stdout: stdout.text(),
-      stderr: stderr.text(),
-      rollup: fs.existsSync(monorepoJson)
-        ? (JSON.parse(fs.readFileSync(monorepoJson, 'utf8')) as Rollup)
-        : undefined,
-    };
-  } finally {
-    delete process.env.RUSH_INVOKED_FOLDER;
-  }
+  const status = await runFallow([...args, '--out', out], {
+    invokedFolder: repoDir,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+  });
+  const monorepoJson = path.join(out, 'monorepo.json');
+  return {
+    status,
+    stdout: stdout.text(),
+    stderr: stderr.text(),
+    rollup: fs.existsSync(monorepoJson)
+      ? (JSON.parse(fs.readFileSync(monorepoJson, 'utf8')) as Rollup)
+      : undefined,
+  };
 }
 
 function findingsOf(rollup: Rollup | undefined, project: string): Finding[] {

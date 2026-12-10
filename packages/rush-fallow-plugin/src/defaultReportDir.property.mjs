@@ -1,6 +1,6 @@
 // Offline, dependency-free probes of both production guards and writers.
-// Node >=22.18 can load the production .ts. Unused SBOM generation dependencies
-// throw if reached: only writeManifest and its real filesystem helpers run here.
+// Node >=22.18 can load the production .ts. Only the two writers, their
+// guards and their real filesystem helpers are loaded.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,37 +10,20 @@ import { randomBytes } from 'node:crypto';
 import { guardDefaultReportDir, writeReports } from './report.ts';
 import { guardDefaultOutputDir } from '../../rush-sbom-plugin/src/defaultOutputDir.ts';
 
-const unused = {
-  './rushRepo.js': ['findRushRepo', 'pnpmLadderRefusal'],
-  './scenarios.js': ['discoverScenarios', 'readExtractorMetadata', 'resolveTargetFolder'],
-  './generate.js': ['generateSbom'],
-  './stamp.js': ['stampBom'],
-  './validate.js': ['validateCycloneDx', 'ntiaMinimumElements'],
-};
+// The SBOM sources import their siblings as './x.js', as their build expects;
+// point those at the .ts files beside them.
 const hook = registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('/rush-sbom-plugin/src/run.ts')) {
-      if (specifier === './errors.js' || specifier === './defaultOutputDir.js')
-        return next(specifier.replace('.js', '.ts'), context);
-      if (Object.hasOwn(unused, specifier))
-        return {
-          shortCircuit: true,
-          url:
-            'data:text/javascript,' +
-            encodeURIComponent(
-              unused[specifier]
-                .map(
-                  (name) =>
-                    `export function ${name}(){throw new Error('unused dependency reached: ${name}')}`,
-                )
-                .join('\n'),
-            ),
-        };
-    }
+    if (
+      context.parentURL?.includes('/rush-sbom-plugin/src/') &&
+      specifier.startsWith('./') &&
+      specifier.endsWith('.js')
+    )
+      return next(specifier.replace(/\.js$/, '.ts'), context);
     return next(specifier, context);
   },
 });
-const { writeManifest } = await import('../../rush-sbom-plugin/src/run.ts');
+const { writeManifest } = await import('../../rush-sbom-plugin/src/manifest.ts');
 hook.deregister();
 
 const seed = Number(process.env.FALLOW_PROP_SEED ?? randomBytes(4).readUInt32LE());
@@ -85,6 +68,10 @@ const rollup = {
     unsupported: [],
     rushPlumbing: [],
     unattributed: [],
+    accounting: {
+      rootPass: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+      projectPasses: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+    },
   },
   projects: [],
 };

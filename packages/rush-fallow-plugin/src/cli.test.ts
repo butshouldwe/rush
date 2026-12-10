@@ -25,7 +25,7 @@ vi.mock('./scan.js', async (importOriginal) => {
   return { ...actual, scanPooled: vi.fn(actual.scanPooled) };
 });
 
-import { cliMain } from './cliMain.js';
+import { run as runFallow, type RunContext } from './cliMain.js';
 import { FallowRushError } from './errors.js';
 import { fallowMcpBin } from './fallowBin.js';
 import { scanPooled } from './scan.js';
@@ -35,7 +35,7 @@ const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliPath = path.join(pkgDir, 'dist', 'cli.mjs');
 
 /** Captures writes into a string instead of a real stream — lets tests drive
- * `cliMain` in-process, no dist build and no child process required. */
+ * `run` in-process, no dist build and no child process required. */
 function captureWriter(): { stream: Writable; text: () => string } {
   let text = '';
   const stream = new Writable({
@@ -49,18 +49,18 @@ function captureWriter(): { stream: Writable; text: () => string } {
 
 async function runCliInProcess(
   args: string[],
-  cwd?: string,
+  invokedFolder: string = process.cwd(),
+  context: Partial<RunContext> = {},
 ): Promise<{ status: number; stdout: string; stderr: string }> {
   const stdout = captureWriter();
   const stderr = captureWriter();
-  const previousCwd = process.cwd();
-  if (cwd) process.chdir(cwd);
-  try {
-    const status = await cliMain(args, stdout.stream, stderr.stream);
-    return { status, stdout: stdout.text(), stderr: stderr.text() };
-  } finally {
-    if (cwd) process.chdir(previousCwd);
-  }
+  const status = await runFallow(args, {
+    invokedFolder,
+    ...context,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+  });
+  return { status, stdout: stdout.text(), stderr: stderr.text() };
 }
 
 function cliRollup(options: {
@@ -187,7 +187,7 @@ describe('cli contract (in-process, no build required)', () => {
     try {
       const { status, stderr } = await runCliInProcess(['mcp']);
       expect(status).toBe(2);
-      expect(stderr).toContain('rush-plugins autoinstaller');
+      expect(stderr).toContain("prepare the plugin's autoinstaller");
       expect(stderr).not.toContain('at ');
     } finally {
       vi.mocked(fallowMcpBin).mockClear();
@@ -240,29 +240,56 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('passes --concurrency and --pass-timeout to the pooled scan, else RUSH_PARALLELISM and the defaults', async () => {
-    const previous = process.env.RUSH_PARALLELISM;
     try {
       await withRushRepo(async (dir) => {
-        delete process.env.RUSH_PARALLELISM;
         vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
-        const flagged = await runCliInProcess(['--concurrency', '3', '--pass-timeout', '45'], dir);
+        const flagged = await runCliInProcess(['--concurrency', '3', '--pass-timeout', '45'], dir, {
+          parallelism: '1',
+        });
         expect(flagged.status).toBe(0);
         expect(vi.mocked(scanPooled).mock.lastCall?.[2]).toEqual({
           concurrency: 3,
           passTimeoutMs: 45_000,
         });
 
-        process.env.RUSH_PARALLELISM = 'max';
         vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
-        expect((await runCliInProcess([], dir)).status).toBe(0);
+        expect((await runCliInProcess([], dir, { parallelism: 'max' })).status).toBe(0);
         expect(vi.mocked(scanPooled).mock.lastCall?.[2]).toEqual({
           concurrency: os.availableParallelism(),
           passTimeoutMs: 600_000,
         });
       });
     } finally {
-      if (previous === undefined) delete process.env.RUSH_PARALLELISM;
-      else process.env.RUSH_PARALLELISM = previous;
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
+  it('a run from a subfolder writes the same default report as a run from the root', async () => {
+    try {
+      await withRushRepo(async (dir) => {
+        const subfolder = path.join(dir, 'projects', 'app', 'src');
+        fs.mkdirSync(subfolder, { recursive: true });
+        const reportDir = path.join(dir, 'common', 'temp', 'fallow-rush');
+        // The bin's shape (walk up from the invoked folder) and the plugin's
+        // (Rush's repository root, whatever folder Rush was started from).
+        for (const [invokedFolder, context] of [
+          [dir, {}],
+          [subfolder, {}],
+          [subfolder, { repoRoot: dir }],
+          [os.tmpdir(), { repoRoot: dir }],
+        ] as const) {
+          vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+          // eslint-disable-next-line no-await-in-loop -- each run consumes the next mocked scan.
+          const { status, stdout } = await runCliInProcess([], invokedFolder, context);
+          expect(status, invokedFolder).toBe(0);
+          expect(vi.mocked(scanPooled).mock.lastCall?.[0].rushJsonFolder).toBe(dir);
+          expect(stdout).toContain(`reports: ${reportDir}\n`);
+          expect(fs.existsSync(path.join(reportDir, 'monorepo.json'))).toBe(true);
+          expect(fs.existsSync(path.join(subfolder, 'common'))).toBe(false);
+          fs.rmSync(reportDir, { recursive: true });
+        }
+      });
+    } finally {
       vi.mocked(scanPooled).mockClear();
     }
   });
@@ -385,8 +412,13 @@ describe('cli contract (in-process, no build required)', () => {
     function runCliDist(
       args: string[],
       cwd: string = pkgDir,
+      env: NodeJS.ProcessEnv = {},
     ): { status: number | null; stdout: string; stderr: string } {
-      const result = spawnSync(process.execPath, [cliPath, ...args], { cwd, encoding: 'utf8' });
+      const result = spawnSync(process.execPath, [cliPath, ...args], {
+        cwd,
+        encoding: 'utf8',
+        env: { ...process.env, ...env },
+      });
       return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
     }
 
@@ -394,6 +426,33 @@ describe('cli contract (in-process, no build required)', () => {
       const { status, stdout } = runCliDist(['--help']);
       expect(status).toBe(0);
       expect(stdout).toContain('--fail-on-findings');
+    });
+
+    it('the bin looks for rush.json from RUSH_INVOKED_FOLDER when set, else its working directory', async () => {
+      const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+      try {
+        await withRushRepo(async (dir) => {
+          // RUSH_INVOKED_FOLDER wins over the working directory (a Rush repo here).
+          const invoked = runCliDist(['--project', 'none'], dir, {
+            RUSH_INVOKED_FOLDER: elsewhere,
+          });
+          expect(invoked.status).toBe(2);
+          expect(invoked.stderr).toContain(`Could not find rush.json in "${elsewhere}"`);
+          // Without it, the working directory is the start.
+          const env = { ...process.env };
+          delete env.RUSH_INVOKED_FOLDER;
+          const result = spawnSync(process.execPath, [cliPath], {
+            cwd: elsewhere,
+            encoding: 'utf8',
+            env,
+          });
+          expect(result.status).toBe(2);
+          expect(result.stderr).toContain('Could not find rush.json in');
+          expect(result.stderr).toContain(path.basename(elsewhere));
+        });
+      } finally {
+        fs.rmSync(elsewhere, { recursive: true, force: true });
+      }
     });
   });
 });

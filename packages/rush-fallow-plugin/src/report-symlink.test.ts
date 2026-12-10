@@ -8,7 +8,7 @@ import type { Rollup } from './types.js';
 vi.mock('./scan.js', () => ({ scanPooled: vi.fn(), DEFAULT_PASS_TIMEOUT_MS: 600_000 }));
 vi.mock('./fallowBin.js', () => ({ fallowVersion: () => '3.54.0', fallowMcpBin: vi.fn() }));
 import { scanPooled } from './scan.js';
-import { cliMain } from './cliMain.js';
+import { run as runFallow } from './cliMain.js';
 import { writeReports } from './index.js';
 
 const rollup: Rollup = {
@@ -67,12 +67,10 @@ beforeEach(() => {
   fs.writeFileSync(path.join(root, 'rush.json'), '{"projects":[]}');
   fs.writeFileSync(path.join(external, 'sentinel'), 'outside bytes');
   out = path.join(root, 'common/temp/fallow-rush');
-  vi.stubEnv('RUSH_INVOKED_FOLDER', root);
   vi.mocked(scanPooled).mockReset().mockResolvedValue(rollup);
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.unstubAllEnvs();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -89,7 +87,10 @@ async function run(args: string[] = []): Promise<{ status: number; error: string
       callback();
     },
   });
-  return { status: await cliMain(args, sink, stderr), error };
+  // The context the Rush plugin passes: Rush's repository root, and the
+  // folder Rush was started from (here unrelated to the repository).
+  const context = { repoRoot: root, invokedFolder: process.cwd(), stdout: sink, stderr };
+  return { status: await runFallow(args, context), error };
 }
 
 function link(component: string, target: string): void {
@@ -216,7 +217,6 @@ describe('default report symlink boundary', () => {
     root = path.join(tmp, 'repo\x1b[31m\n\x9b');
     fs.mkdirSync(root);
     fs.writeFileSync(path.join(root, 'rush.json'), '{"projects":[]}');
-    vi.stubEnv('RUSH_INVOKED_FOLDER', root);
     link(path.join(root, 'common'), external);
     const before = snapshot(tmp);
     const { status, error } = await run();
