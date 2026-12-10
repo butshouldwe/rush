@@ -1,4 +1,4 @@
-import { AlreadyReportedError } from '@rushstack/node-core-library';
+import { AlreadyReportedError } from './alreadyReportedError.js';
 import type {
   IGlobalCommand,
   IRushPlugin,

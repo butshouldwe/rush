@@ -20,9 +20,6 @@ importers:
 
   ../../packages/rush-config-plugin:
     dependencies:
-      '@rushstack/node-core-library':
-        specifier: 5.25.4
-        version: 5.25.4(@types/node@22.20.1)
       '@rushstack/rig-package':
         specifier: 0.7.3
         version: 0.7.3
@@ -36,6 +33,9 @@ importers:
         specifier: 3.3.1
         version: 3.3.1
     devDependencies:
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
       '@rushstack/rush-sdk':
         specifier: 5.182.1
         version: 5.182.1(@types/node@22.20.1)
@@ -60,9 +60,6 @@ importers:
 
   ../../packages/rush-fallow-plugin:
     dependencies:
-      '@rushstack/node-core-library':
-        specifier: 5.25.4
-        version: 5.25.4(@types/node@22.20.1)
       fallow:
         specifier: 3.54.0
         version: 3.54.0
@@ -73,6 +70,9 @@ importers:
       '@arethetypeswrong/cli':
         specifier: 0.18.5
         version: 0.18.5
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
       '@rushstack/rush-sdk':
         specifier: 5.182.1
         version: 5.182.1(@types/node@22.20.1)
@@ -100,9 +100,6 @@ importers:
 
   ../../packages/rush-sbom-plugin:
     dependencies:
-      '@rushstack/node-core-library':
-        specifier: 5.25.4
-        version: 5.25.4(@types/node@22.20.1)
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -119,6 +116,9 @@ importers:
       '@arethetypeswrong/cli':
         specifier: 0.18.5
         version: 0.18.5
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
       '@rushstack/rush-sdk':
         specifier: 5.182.1
         version: 5.182.1(@types/node@22.20.1)
@@ -181,14 +181,13 @@ importers:
         version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
 
   ../../packages/rush-worktree-plugin:
-    dependencies:
-      '@rushstack/node-core-library':
-        specifier: 5.25.4
-        version: 5.25.4(@types/node@22.20.1)
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 0.18.5
         version: 0.18.5
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
       '@rushstack/rush-sdk':
         specifier: 5.182.1
         version: 5.182.1(@types/node@22.20.1)
