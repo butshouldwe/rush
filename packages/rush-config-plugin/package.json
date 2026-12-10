@@ -36,22 +36,25 @@
     "access": "public"
   },
   "scripts": {
-    "_phase:build": "tsc -p tsconfig.json",
+    "_phase:build": "tsc -p tsconfig.build.json && tsdown",
     "_phase:typecheck": "tsc -p tsconfig.json --noEmit",
     "_phase:lint": "oxlint src tests",
     "_phase:test": "vitest run",
     "_phase:publish-check": "publint --pack npm --strict"
   },
   "dependencies": {
+    "@rushstack/node-core-library": "5.25.4",
     "@rushstack/rig-package": "0.7.3",
     "ajv": "8.20.0",
     "effect": "4.0.6",
     "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
+    "@rushstack/rush-sdk": "5.182.1",
     "@types/node": "22.20.1",
     "oxlint": "1.77.0",
     "publint": "0.3.22",
+    "tsdown": "0.22.9",
     "typescript": "7.0.2",
     "vitest": "4.1.12"
   },

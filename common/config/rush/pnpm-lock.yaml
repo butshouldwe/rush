@@ -20,6 +20,9 @@ importers:
 
   ../../packages/rush-config-plugin:
     dependencies:
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
       '@rushstack/rig-package':
         specifier: 0.7.3
         version: 0.7.3
@@ -33,6 +36,9 @@ importers:
         specifier: 3.3.1
         version: 3.3.1
     devDependencies:
+      '@rushstack/rush-sdk':
+        specifier: 5.182.1
+        version: 5.182.1(@types/node@22.20.1)
       '@types/node':
         specifier: 22.20.1
         version: 22.20.1
@@ -42,6 +48,9 @@ importers:
       publint:
         specifier: 0.3.22
         version: 0.3.22
+      tsdown:
+        specifier: 0.22.9
+        version: 0.22.9(@arethetypeswrong/core@0.18.5)(oxc-resolver@11.21.3)(publint@0.3.22)(typescript@7.0.2)
       typescript:
         specifier: 7.0.2
         version: 7.0.2

@@ -4,9 +4,14 @@ Formerly `@butshouldwe/config-rush`. The `config-rush` binary and the `rush conf
 
 Rig-aware project configuration for Rush: discover exact projects and domains, read validated values, explain sources, validate a selection, and author project-local JSONC through explicit preview/apply operations. The Effect and Promise APIs share the same resolver. This package does not deploy applications or implement classification/reduction-review policy.
 
+## Requirements
+
+Rush 5.172.0 or later.
+On older Rush every `rush` command in the repository fails with `commandKind must be equal to one of the allowed values` once the plugin is registered, so upgrade Rush before you add the plugin.
+
 ## Install through Rush
 
-Add the package (or a packed local tarball before publication) to an autoinstaller named `rush-plugins`. Register it in `common/config/rush/rush-plugins.json`:
+Add the package (or a packed local tarball before publication) to an autoinstaller named `rush-plugins`: admitted `package:` resources and validator packages resolve from `common/autoinstallers/rush-plugins` (see [Repository registration](#repository-registration)). Register it in `common/config/rush/rush-plugins.json`:
 
 ```json
 {
@@ -20,6 +25,10 @@ Add the package (or a packed local tarball before publication) to an autoinstall
 
 Run `rush update-autoinstaller --name rush-plugins`, then `rush update`. Updating the autoinstaller alone does not register the contributed commands in Rush's plugin store. Commit normal consumer lockfiles; local test fixtures may use file-tarball overrides, but production configuration must not reference a developer's scratch directory.
 
+The commands are Rush `globalPlugin` commands and run inside the Rush process: no shell and no second Node process. The plugin manifest names `dist/plugin.cjs` as the entry point and associates it with the thirteen `config-*` commands, so Rush loads it only when one of them runs; `rush list`, `rush build` and every other command never load it. Rush hands each parameter value to the plugin as one argument, exactly as typed. The repository is the one Rush loaded, and relative paths resolve against the folder where `rush` was typed, so a command run from a project folder behaves as it does from the root.
+
+Before a `config-*` command runs, Rush also reads `common/config/rush-plugins/rush-config-plugin.json`, because that is the options-file path for the plugin name. The plugin ignores what Rush reads and loads the registry itself, with its own diagnostics. Rush parses the file as JSON5, so comments, trailing commas and duplicate keys reach the plugin (which reports a duplicate key as `DUPLICATE_KEY`, exit 2), but a syntax error that JSON5 cannot parse fails with Rush's own `Error reading` message and exit 1 before the plugin runs, and no result file is written.
+
 Commands:
 
 ```text
@@ -31,7 +40,7 @@ rush config-validate --project @example/app
 
 Rush adds banners to stdout. CI must use a fresh `--result-file`, check the command exit, verify `resultVersion`, `invocationId`, `scope` and `status`, then consume `data`. The command refuses an existing output path. Parent directories must exist. No banner stripping or stale-success fallback.
 
-The installed `config-rush` binary accepts the read commands `discover`, `get`, `explain`, `validate`, the authoring commands `preview`, `apply`, `status`, `init`, `set`, `unset`, `suppress`, `remove-suppression`, `set-version`, and `--json` for one clean JSON result envelope. It searches the invoking folder's ancestors for `rush.json` unless `--root` is explicit; user-supplied paths (`--root`, `--request-file`, `--plan-file`, `--document-file`, `--result-file`) resolve against `RUSH_INVOKED_FOLDER` when Rush sets it, else the process cwd. `get` and `explain` require exactly one exact project name and domain; `validate` accepts repeated selections. No fuzzy identity or alias resolution. Exit 0 is success, 2 is usage/configuration failure, 3 is a retryable precondition failure before any write (`STALE_PREVIEW`, `WRITER_BUSY`, `INPUT_CHANGED`, `JOURNAL_LIMIT`), 4 is partial or uncertain application (including a precondition failure detected after the journal recorded intent), and 1 is an unexpected execution or result-publication failure before any known configuration write, including a system error other than absence (for example `EACCES`) while reading a request, plan or document file. Empty validation selections fail unless the caller explicitly sets `allowEmpty` / `--allow-empty`.
+The installed `config-rush` binary accepts the read commands `discover`, `get`, `explain`, `validate`, the authoring commands `preview`, `apply`, `status`, `init`, `set`, `unset`, `suppress`, `remove-suppression`, `set-version`, and `--json` for one clean JSON result envelope. It searches the invoking folder's ancestors for `rush.json` unless `--root` is explicit; user-supplied paths (`--root`, `--request-file`, `--plan-file`, `--document-file`, `--result-file`) resolve against `RUSH_INVOKED_FOLDER` when a Rush shell command sets it, else the process cwd. Through `rush config-*`, the repository comes from Rush and paths resolve against the folder where `rush` was typed. The exit codes below are the same either way: `rush config-*` exits with the code the command reports. `get` and `explain` require exactly one exact project name and domain; `validate` accepts repeated selections. No fuzzy identity or alias resolution. Exit 0 is success, 2 is usage/configuration failure, 3 is a retryable precondition failure before any write (`STALE_PREVIEW`, `WRITER_BUSY`, `INPUT_CHANGED`, `JOURNAL_LIMIT`), 4 is partial or uncertain application (including a precondition failure detected after the journal recorded intent), and 1 is an unexpected execution or result-publication failure before any known configuration write, including a system error other than absence (for example `EACCES`) while reading a request, plan or document file. Empty validation selections fail unless the caller explicitly sets `allowEmpty` / `--allow-empty`.
 
 ## Repository registration
 
@@ -202,7 +211,7 @@ The package tests consume emitted `dist` output. The installed-artifact harness 
 
 Each invocation reads workspace metadata once: `rush.json`, every registered `package.json` and the registry. Every project/domain pair it resolves shares that snapshot and one cache of compiled schema validators, keyed by the path and content hash of each schema. Schema files are still read and observed for every pair, so what an operation observes does not depend on the cache. A recording read context (preview and apply) observes each ancestor chain once and re-observes every input when it takes its snapshot. Work therefore grows linearly with the number of projects. `tests/scale.test.mjs` pins this with filesystem-call budgets: each `package.json` is read once per validate or preview and twice per apply (one per revalidating preview), and quadrupling the projects at most quadruples the calls.
 
-`bench/workspace-bench.mjs` times the built CLI against a generated workspace. Each operation runs as a fresh process, as it does under Rush, so the numbers include Node start-up:
+`bench/workspace-bench.mjs` times the built CLI against a generated workspace. Each operation runs as a fresh process of the binary, so the numbers include Node start-up:
 
 ```sh
 node bench/workspace-bench.mjs --projects 350 --domains 2 --runs 5

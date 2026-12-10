@@ -2,121 +2,95 @@
   "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/command-line.schema.json",
   "commands": [
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-discover",
       "summary": "List project configuration domains and exact projects",
       "description": "Lists the registered configuration domains and the exact project names that can be queried or authored. Read-only; validates nothing. Output is JSON with --json.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush discover"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-get",
       "summary": "Read validated effective project configuration",
       "description": "Resolves one domain for one project (exact package name) through its rig, inheritance and suppression chain and prints the effective document. Read-only; exit 2 when the project or domain is unknown or the document is invalid.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush get"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-explain",
       "summary": "Explain configuration sources and failures",
       "description": "Shows where every field of a project's effective document comes from (local, inherited, rig, suppressed) so a value can be traced to the file that set it. Read-only.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush explain"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-validate",
       "summary": "Validate selected project configuration",
       "description": "Validates every registered document offline against the pinned schemas and the applicability policy. Read-only; exit 2 lists every failing file with a diagnostic code.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush validate"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-preview",
       "summary": "Preview project configuration edits without writing",
       "description": "Turns a request file of edits into a plan: the exact bytes each target file would receive, with diagnostics. Writes nothing; the plan is the only input config-apply accepts.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush preview"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-apply",
       "summary": "Apply a previously validated edit plan",
       "description": "Applies a plan produced by config-preview as a whole (no subset selection) after re-checking that no input has changed since the preview. Each file is written atomically; a late failure stops later writes and leaves earlier ones in place, reported as a partial result (exit 4). Journals every write under common/temp; exit 3 when the preview is stale.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush apply"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-status",
       "summary": "Inspect an authoring journal without modifying files",
       "description": "Reports the state of a journaled apply operation (applied, pending, unknown per target; lock owner; staged temporaries) for reconciliation after an interruption. Read-only; never deletes a lock or a file.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush status"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-init",
       "summary": "Plan creation of a project configuration document without writing",
       "description": "Previews the creation of a project's local document for a domain from a document file; refuses to overwrite an existing document. Produces a plan for config-apply.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush init"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-set",
       "summary": "Plan a project configuration value assignment without writing",
       "description": "Previews assigning a value at a JSON pointer in a project's local document. Produces a plan for config-apply; never edits inherited or rig sources.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush set"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-unset",
       "summary": "Plan removal of a project configuration value without writing",
       "description": "Previews removing a locally authored field at a JSON pointer; inherited values can reappear. An absent local field is a no-op with a note.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush unset"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-suppress",
       "summary": "Plan suppression of an inherited project configuration value without writing",
       "description": "Previews suppressing an inherited value at a JSON pointer so it does not apply to this project; suppression is explicit and reversible, not deletion of the shared source.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush suppress"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-remove-suppression",
       "summary": "Plan removal of a project configuration suppression without writing",
       "description": "Previews removing a suppression so the inherited value applies again. No-op with a note when nothing is suppressed at the pointer.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush remove-suppression"
+      "safeForSimultaneousRushProcesses": true
     },
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "config-set-version",
       "summary": "Plan a project configuration contract version change without writing",
       "description": "Previews changing the declared schema version of a project's local document; the document is re-validated against the target version in the plan.",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "config-rush set-version"
+      "safeForSimultaneousRushProcesses": true
     }
   ],
   "parameters": [
