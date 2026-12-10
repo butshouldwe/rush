@@ -1,5 +1,12 @@
-# OSV scanner configuration, read by the osv job in .github/workflows/ci.yml
-# (scripts/osv-gate.mjs) and by OpenSSF Scorecard's Vulnerabilities check.
+# OSV scanner configuration for the osv job in .github/workflows/osv.yml, which
+# passes it with --config before scripts/osv-gate.mjs judges the report.
+#
+# OpenSSF Scorecard's Vulnerabilities check does not read this file. osv-scanner
+# applies an osv-scanner.toml only from the directory of the lockfile it scans,
+# unless --config names one, and Scorecard passes no --config. The lockfile is
+# common/config/rush/pnpm-lock.yaml, and Rush rejects any unrecognized file in
+# that folder, so the file cannot sit beside it. Scorecard therefore reports the
+# advisories ignored below; they are the reason its Vulnerabilities score is 0.
 #
 # Each override ignores one exact package version, not an advisory ID, so the
 # same advisory still fails anywhere else it appears. Every entry is reached
