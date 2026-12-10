@@ -142,7 +142,7 @@ describe('rush config-* (the real custom commands, via the autoinstaller)', () =
 });
 
 /**
- * The bin refuses these parameter combinations before it touches git. Should
+ * The plugin refuses these parameter combinations before it touches git. Should
  * that check ever stop firing, `--from` still points at a folder that does
  * not exist, so the command fails before it can create or remove a worktree
  * of the repository around the fixture.
@@ -165,7 +165,7 @@ describe('rush worktree-* (the real custom commands, via the autoinstaller)', ()
     expect(result.stderr).toContain('Argument "--branch" is required');
   });
 
-  it('worktree-create passes its parameters to the bin, which refuses --base with --start-point', () => {
+  it('worktree-create passes its parameters to the plugin, which refuses --base with --start-point', () => {
     const result = rush([
       'worktree-create',
       '--branch',
@@ -187,7 +187,7 @@ describe('rush worktree-* (the real custom commands, via the autoinstaller)', ()
     expect(result.stderr).toContain('Argument "--branch" is required');
   });
 
-  it('worktree-remove passes its parameters to the bin, which refuses --merged-into with --force', () => {
+  it('worktree-remove passes its parameters to the plugin, which refuses --merged-into with --force', () => {
     const result = rush([
       'worktree-remove',
       '--branch',

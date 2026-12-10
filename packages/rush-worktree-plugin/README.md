@@ -22,9 +22,8 @@ doesn't) is [WORKTREE-INHERITANCE.md](./WORKTREE-INHERITANCE.md).
 
 ## Install
 
-Add the package to a `rush-plugins` autoinstaller and register the plugin
-(the autoinstaller name `rush-plugins` is what the shipped command
-definitions reference):
+Add the package to an autoinstaller and register the plugin. Any
+autoinstaller name works; this example uses `rush-plugins`:
 
 ```jsonc
 // common/autoinstallers/rush-plugins/package.json
@@ -53,6 +52,13 @@ definitions reference):
 
 Then `rush update-autoinstaller --name rush-plugins` and one `rush update`
 (plugin manifests load on the next update).
+
+The commands run inside the Rush process, through Rush's `globalPlugin`
+command API. Rush loads the plugin's entry point, `dist/plugin.cjs`, only
+when `rush worktree-create` or `rush worktree-remove` runs, and hands the
+parsed parameters to worktree-rush as an argument array: no shell and no
+second Node process start in between. Other `rush` commands never load the
+plugin.
 
 ## Configure
 
@@ -87,6 +93,13 @@ anything changes, so a misspelled opt-in never quietly means "on" or "off".
 must use the layout the worktree was created with, which the file
 guarantees and a one-off flag does not.
 
+Rush reads the same file, in the repo it runs in, when it loads the plugin:
+it is Rush's place for plugin options. Rush accepts comments in it, which
+worktree-rush then rejects with exit 2 as above. A file Rush cannot parse at
+all stops `rush worktree-create` and `rush worktree-remove` with Rush's own
+`Error reading` message and exit 1, before the plugin starts; the standalone
+bin reports that file with exit 2.
+
 **Choosing a layout.** `sibling` stays the default because it works in any
 repository without setup and keeps the source checkout's `git status`
 untouched. It is also where every worktree made by 0.2.x already lives, so
@@ -114,6 +127,13 @@ rush worktree-remove --branch feat/my-feature              # proves against the 
 worktree-rush remove feat/my-feature --merged-into release/1.x
 worktree-rush remove feat/my-feature --force               # proof/dirty bypass; identity stays bound
 ```
+
+**Where the command runs.** Without `--from`, the source checkout is the git
+repository around the folder the command was typed in, so `rush
+worktree-create` behaves the same from any folder of the repo. Under `rush`, a
+relative `--from` resolves against the repo root (the folder holding
+`rush.json`) wherever it was typed; the standalone bin resolves it against
+its working directory.
 
 **The base.** A new branch starts from the upstream remote's default branch,
 fetched first: the current branch's upstream remote, else `origin`, else the
@@ -255,12 +275,13 @@ came from) and the resolved target OID when applicable.
 
 ### Exit codes and machine consumption
 
-Exit codes: 0 ok · 1 a stage failed · 2 usage error. `--json` emits the
-stage report as JSON — but note that `rush worktree-create --json` stdout is
-prefixed by Rush's own banner and autoinstaller output. For machine
-consumption either slice from the first `{`, or invoke the installed bin
-directly: `common/autoinstallers/rush-plugins/node_modules/.bin/worktree-rush
-create <branch> --json`.
+Exit codes: 0 ok · 1 a stage failed · 2 usage error, from the standalone bin
+and through `rush` alike. `--json` emits the stage report as JSON on stdout.
+Rush prints no banner of its own when `--json` is on its command line, so
+`rush worktree-create --json` stdout is the report alone. The installed bin
+gives the same report:
+`common/autoinstallers/<autoinstaller>/node_modules/.bin/worktree-rush create
+<branch> --json`.
 
 ### Non-Rush repositories
 
@@ -284,7 +305,9 @@ back) — a directory merely *shaped* like a worktree never receives trust.
 Per-repo wiring (tracked `.claude/settings.json`), guarded so a missing file
 is a no-op. A fresh hand-rolled worktree has no `dist/` output of its own,
 so the command falls back to the source checkout's installed copy (`$r` for
-the in-repo layout, `$s` for the sibling layout):
+the in-repo layout, `$s` for the sibling layout). The path `p` assumes the
+`rush-plugins` autoinstaller from [Install](#install); change it to match
+yours:
 
 ```jsonc
 // .claude/settings.json
@@ -329,6 +352,10 @@ Best-effort, honestly labeled:
   snippet does not run under cmd.exe.
 
 ## Requirements
+
+Rush 5.172.0 or later. On older Rush every `rush` command in the repo fails
+with `commandKind must be equal to one of the allowed values`, so upgrade
+Rush before the plugin.
 
 Node ≥ 22 · git ≥ 2.30 (older may work). The merge-tree-noop proof needs a
 git whose `merge-tree` supports `--write-tree`; without it, proofs fall back

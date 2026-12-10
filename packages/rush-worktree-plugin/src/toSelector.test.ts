@@ -53,7 +53,12 @@ afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 function run(args: string[]): { status: number; stderr: string } {
   const out = sink();
   const err = sink();
-  const status = cliMain(['create', ...args, '--from', repo], out.stream, err.stream);
+  const status = cliMain(['create', ...args, '--from', repo], {
+    invokedFolder: repo,
+    cwd: repo,
+    stdout: out.stream,
+    stderr: err.stream,
+  });
   return { status, stderr: err.text() };
 }
 

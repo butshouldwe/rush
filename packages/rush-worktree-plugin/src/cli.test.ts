@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { cliMain } from './cliMain.js';
+import { cliMain, run } from './cliMain.js';
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliPath = path.join(pkgDir, 'dist', 'cli.mjs');
@@ -30,14 +30,14 @@ function runCliInProcess(
 ): { status: number; stdout: string; stderr: string } {
   const stdout = captureWriter();
   const stderr = captureWriter();
-  const previousCwd = process.cwd();
-  if (cwd) process.chdir(cwd);
-  try {
-    const status = cliMain(args, stdout.stream, stderr.stream);
-    return { status, stdout: stdout.text(), stderr: stderr.text() };
-  } finally {
-    if (cwd) process.chdir(previousCwd);
-  }
+  const folder = cwd ?? process.cwd();
+  const status = cliMain(args, {
+    invokedFolder: folder,
+    cwd: folder,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+  });
+  return { status, stdout: stdout.text(), stderr: stderr.text() };
 }
 
 function initRepo(repo: string): void {
@@ -422,6 +422,67 @@ describe('cli contract (in-process, no build required)', () => {
     expect(stdout).toContain('worktree-rush remove');
     expect(stdout).toContain('--to');
     expect(stdout).toContain('--force');
+  });
+
+  describe('run takes its folders from the context', () => {
+    async function createJson(
+      args: string[],
+      context: { invokedFolder: string; cwd: string; repoRoot?: string },
+    ): Promise<{ status: number; report: { worktreePath: string } }> {
+      const stdout = captureWriter();
+      const stderr = captureWriter();
+      const status = await run(
+        ['create', 'feat/ctx', '--no-install', '--no-warm-claude', '--json', ...args],
+        { ...context, stdout: stdout.stream, stderr: stderr.stream },
+      );
+      if (status !== 0) throw new Error(`exit ${status}: ${stderr.text()}`);
+      return { status, report: JSON.parse(stdout.text()) as { worktreePath: string } };
+    }
+
+    it('discovers the repo around invokedFolder, from a subfolder as from the root', async () => {
+      const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+      try {
+        const repo = path.join(tmp, 'demo');
+        initRepo(repo);
+        const sub = path.join(repo, 'projects', 'app');
+        fs.mkdirSync(sub, { recursive: true });
+        const expected = path.join(tmp, '.worktrees', 'demo', 'feat/ctx');
+
+        const fromRoot = await createJson([], { invokedFolder: repo, cwd: tmp });
+        expect(fromRoot.report.worktreePath).toBe(expected);
+        const fromSub = await createJson([], { invokedFolder: sub, cwd: tmp });
+        expect(fromSub.report.worktreePath).toBe(expected);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('resolves a relative --from against repoRoot when given, else against cwd', async () => {
+      const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+      try {
+        const repo = path.join(tmp, 'demo');
+        initRepo(repo);
+        const sub = path.join(repo, 'projects', 'app');
+        fs.mkdirSync(sub, { recursive: true });
+        const expected = path.join(tmp, '.worktrees', 'demo', 'feat/ctx');
+
+        // Under Rush: relative to the repo root wherever the command was typed.
+        const underRush = await createJson(['--from', '.'], {
+          repoRoot: repo,
+          invokedFolder: sub,
+          cwd: sub,
+        });
+        expect(underRush.report.worktreePath).toBe(expected);
+        // Standalone: relative to the working directory, not the invoked folder.
+        const standalone = await createJson(['--from', 'demo'], {
+          invokedFolder: sub,
+          cwd: tmp,
+        });
+        expect(standalone.report.worktreePath).toBe(expected);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
   });
 
   // One dist smoke per plugin, proving the built bin still works end to end.

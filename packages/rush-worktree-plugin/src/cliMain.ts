@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Writable } from 'node:stream';
 import { formatRemoveReport, removeWorktree } from './remove.js';
@@ -89,15 +90,45 @@ Exit codes: 0 ok · 1 a stage failed · 2 usage error
 `;
 
 /**
- * The CLI's testable core: parses argv, runs worktree-rush, and writes to the
- * given streams. Split out of `cli.ts` so unit tests can drive it in-process
- * (no dist build, no child process) while `cli.ts` stays a thin bin shim.
+ * The folders and streams one run works with. The standalone bin and the Rush
+ * plugin each fill it from their own process, so `run` itself reads no
+ * working directory or environment variable.
  */
-export function cliMain(
-  argv: string[],
-  stdout: Writable = process.stdout,
-  stderr: Writable = process.stderr,
-): number {
+export interface RunContext {
+  /** The folder the command was invoked from. Without `--from`, the source
+   * checkout is the git repository around this folder. */
+  invokedFolder: string;
+  /** The working directory. A relative `--from` resolves against it when
+   * `repoRoot` is absent. */
+  cwd: string;
+  /** The Rush repo root (the folder holding rush.json), when Rush runs the
+   * command. A relative `--from` resolves against it, so a command typed in
+   * a subfolder means what it means at the root. */
+  repoRoot?: string;
+  /** Default: process.stdout. */
+  stdout?: Writable;
+  /** Default: process.stderr. */
+  stderr?: Writable;
+}
+
+/**
+ * Runs one worktree-rush command line (`create|remove [branch] [options]`)
+ * and resolves to its exit code: 0 ok, 1 a stage failed, 2 usage error. The
+ * standalone bin and the Rush plugin both call this. It never exits, changes
+ * directory or writes to the environment.
+ */
+export async function run(argv: string[], context: RunContext): Promise<number> {
+  return cliMain(argv, context);
+}
+
+/**
+ * The synchronous core of `run`: parses argv, runs worktree-rush, and writes
+ * to the context's streams. Unit tests drive it in-process (no dist build, no
+ * child process).
+ */
+export function cliMain(argv: string[], context: RunContext): number {
+  const stdout = context.stdout ?? process.stdout;
+  const stderr = context.stderr ?? process.stderr;
   let verb: 'create' | 'remove' = 'create';
   let positionalBranch: string | undefined;
   let rest = argv;
@@ -220,14 +251,17 @@ export function cliMain(
     return 2;
   }
 
+  const from =
+    values.from === undefined
+      ? undefined
+      : path.resolve(context.repoRoot ?? context.cwd, values.from);
+
   try {
-    const { root: sourceRoot } = findRepoRoot(
-      values.from ?? process.env.RUSH_INVOKED_FOLDER ?? process.cwd(),
-    );
+    const { root: sourceRoot } = findRepoRoot(from ?? context.invokedFolder);
     if (verb === 'remove') {
       const result = removeWorktree(sourceRoot, {
         branch,
-        from: values.from,
+        from,
         force: values.force,
         mergedInto: values['merged-into'],
         offline: values.offline,
@@ -242,7 +276,7 @@ export function cliMain(
     }
     const result = createWorktree(sourceRoot, {
       branch,
-      from: values.from,
+      from,
       startPoint: values['start-point'],
       base: values.base,
       offline: values.offline,

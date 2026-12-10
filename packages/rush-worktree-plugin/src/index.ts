@@ -1,3 +1,4 @@
+export { run, type RunContext } from './cliMain.js';
 export {
   createWorktree,
   formatReport,

@@ -50,8 +50,12 @@
     "_phase:test": "vitest run",
     "_phase:publish-check": "publint --pack npm --strict && attw --pack . --profile esm-only"
   },
+  "dependencies": {
+    "@rushstack/node-core-library": "5.25.4"
+  },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
+    "@rushstack/rush-sdk": "5.182.1",
     "@types/node": "22.20.1",
     "oxlint": "1.74.0",
     "publint": "0.3.22",

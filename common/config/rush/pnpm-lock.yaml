@@ -181,10 +181,17 @@ importers:
         version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
 
   ../../packages/rush-worktree-plugin:
+    dependencies:
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 0.18.5
         version: 0.18.5
+      '@rushstack/rush-sdk':
+        specifier: 5.182.1
+        version: 5.182.1(@types/node@22.20.1)
       '@types/node':
         specifier: 22.20.1
         version: 22.20.1
