@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { run as runFallow } from './cliMain.js';
 import type { Finding, Rollup } from './types.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 /**
  * Fixture tests: the real pinned fallow binary against small generated Rush
@@ -16,7 +16,7 @@ import type { Finding, Rollup } from './types.js';
 
 const tmpDirs: string[] = [];
 function tmp(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = realTmpDir(prefix);
   tmpDirs.push(dir);
   return dir;
 }

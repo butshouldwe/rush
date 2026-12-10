@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,6 +16,7 @@ import {
   testbedRoot,
   type RunResult,
 } from './lib.js';
+import { realTmpDir } from './realTmpDir.js';
 
 /**
  * `rush fallow-report` and `rush fallow-mcp` as Rush's `globalPlugin`
@@ -57,7 +57,7 @@ function normalizedRollup(file: string): Record<string, unknown> {
 
 let scratch: string;
 beforeAll(() => {
-  scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-plugin-testbed-'));
+  scratch = realTmpDir('fallow-plugin-testbed-');
   fs.rmSync(reportDir, { recursive: true, force: true });
   fs.rmSync(subfolderOut, { recursive: true, force: true });
   expectOk(rush(['update-autoinstaller', '--name', 'rush-plugins']), 'rush update-autoinstaller');

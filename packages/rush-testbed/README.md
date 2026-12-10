@@ -43,8 +43,9 @@ Rush refuses to start when it sees a `RUSH_` variable it does not recognize.
 The global setup writes the version into the fixture's `rush.json` (the
 fixture's rush binary then runs that version) and the global teardown restores
 the file. If a run is interrupted, the next run restores it from
-`tmp/fixture-rush.json.orig`. CI runs the suite at the fixture's version and at
-5.172.0.
+`tmp/fixture-rush.json.orig`. CI runs the suite at the fixture's version, at
+5.172.0 (the support floor) and at the latest Rush release (5.182.1; bump the
+lane in `.github/workflows/ci.yml` when Rush ships).
 
 Every suite ends by asserting `git status` is clean for this package — no
 tool run may mutate the repo (fallow caches, rush install state, and the rush

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 vi.mock('./engine.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./engine.js')>();
@@ -30,7 +31,7 @@ import type { RushRepo } from './types.js';
 
 const tmpDirs: string[] = [];
 function tmp(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = realTmpDir(prefix);
   tmpDirs.push(dir);
   return dir;
 }

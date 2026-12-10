@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +6,7 @@ import { SEEDABLE_KEYS } from './claudeState.js';
 import { createWorktree, formatReport, type ProcessRunner } from './worktree.js';
 import { PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
 import { runProcess, UsageError } from './stages.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 /** Opt in to every agent-state copy, as a repo's options file can. */
 const ALL_CLAUDE_STATE = { seedKeys: [...SEEDABLE_KEYS], copySettingsLocal: true };
@@ -58,7 +58,7 @@ let repo: string;
 beforeEach(() => {
   // Physical path: on macOS os.tmpdir() sits behind the /var -> /private/var
   // symlink, and the code under test canonicalizes every path it derives.
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-create-')));
+  tmp = realTmpDir('worktree-create-');
   repo = path.join(tmp, 'myrepo');
   fs.mkdirSync(repo);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });

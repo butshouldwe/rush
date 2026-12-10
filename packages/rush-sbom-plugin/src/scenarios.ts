@@ -3,7 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { parseJsonc } from './jsonc.js';
 import { UsageError } from './errors.js';
-import { compareOrdinal } from './identity.js';
+import { compareOrdinal } from './order.js';
 import type { DeployScenario, ExtractorMetadata, RushRepo } from './types.js';
 
 const deployScenarioSchema = z.object({

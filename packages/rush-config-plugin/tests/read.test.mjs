@@ -1,12 +1,11 @@
 import { expect, test } from 'vitest';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Effect, Exit, Cause } from 'effect';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cli, doc, fixture, registry, saveRegistry } from './support.mjs';
+import { cli, doc, fixture, registry, saveRegistry, scratch } from './support.mjs';
 
 test.each([
   { allOf: [{ type: 'object', additionalProperties: true }] },
@@ -4761,10 +4760,7 @@ test('status reports no temporary for a planted symlink or an out-of-repository 
   fs.symlinkSync(file, staged);
   expect((await f.client.editStatus(id)).targets[0].temporary).toBeNull();
   // A journal whose target escapes the repository must not name a path outside it.
-  const outside = path.join(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'config-rush-outside-')),
-    'notes.json',
-  );
+  const outside = path.join(scratch('config-rush-outside-'), 'notes.json');
   fs.writeFileSync(
     journalPath,
     JSON.stringify({ ...journal, targets: [{ ...journal.targets[0], file: outside }] }),

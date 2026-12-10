@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 // Mocked so the mcp-resolution-failure test below can force `fallowMcpBin`
 // to throw without needing a physically broken install (module resolution
@@ -103,7 +104,7 @@ function cliRollup(options: {
 }
 
 async function withRushRepo(run: (dir: string) => Promise<void>): Promise<void> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+  const dir = realTmpDir('fallow-cli-');
   try {
     fs.writeFileSync(path.join(dir, 'rush.json'), JSON.stringify({ projects: [] }));
     await run(dir);
@@ -143,7 +144,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('outside a Rush repo exits 2 with an actionable message', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    const tmp = realTmpDir('fallow-cli-');
     try {
       const { status, stderr } = await runCliInProcess([], tmp);
       expect(status).toBe(2);
@@ -154,7 +155,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('both --out and --report given exits 2 without running a scan', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    const tmp = realTmpDir('fallow-cli-');
     try {
       const { status, stderr } = await runCliInProcess(['--out', 'a', '--report', 'b'], tmp);
       expect(status).toBe(2);
@@ -168,7 +169,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('--report alone is still accepted (deprecated alias of --out)', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    const tmp = realTmpDir('fallow-cli-');
     try {
       const { status, stderr } = await runCliInProcess(['--report', 'somewhere'], tmp);
       // outside a Rush repo, so this still exits 2 - but via findRushRepo,
@@ -198,7 +199,7 @@ describe('cli contract (in-process, no build required)', () => {
   // cliMain.ts:185 had no test forcing it — a refactor could silently
   // mislabel a scan crash as exit 2 and nothing would catch it.
   it('a generic runtime error during scan (not a ScopeConflictError) exits 1', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    const tmp = realTmpDir('fallow-cli-');
     try {
       fs.writeFileSync(path.join(tmp, 'rush.json'), JSON.stringify({ projects: [] }));
       vi.mocked(scanPooled).mockImplementationOnce(() => {
@@ -214,7 +215,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('a coded scan failure prints its code and exits with its exit code, gate or not', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    const tmp = realTmpDir('fallow-cli-');
     try {
       fs.writeFileSync(path.join(tmp, 'rush.json'), JSON.stringify({ projects: [] }));
       for (const [code, exitCode] of [
@@ -429,7 +430,7 @@ describe('cli contract (in-process, no build required)', () => {
     });
 
     it('the bin looks for rush.json from RUSH_INVOKED_FOLDER when set, else its working directory', async () => {
-      const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+      const elsewhere = realTmpDir('fallow-cli-');
       try {
         await withRushRepo(async (dir) => {
           // RUSH_INVOKED_FOLDER wins over the working directory (a Rush repo here).

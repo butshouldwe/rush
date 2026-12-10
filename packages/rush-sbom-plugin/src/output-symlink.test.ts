@@ -1,7 +1,7 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 vi.mock('./generate.js', () => ({ generateSbom: vi.fn() }));
 import { generateSbom } from './generate.js';
@@ -31,7 +31,7 @@ let external: string;
 let out: string;
 let target: string;
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-symlink-'));
+  tmp = realTmpDir('sbom-symlink-');
   root = path.join(tmp, 'repo');
   external = path.join(tmp, 'external');
   target = path.join(tmp, 'deploy-input');

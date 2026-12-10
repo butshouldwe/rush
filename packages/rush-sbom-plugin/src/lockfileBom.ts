@@ -1,12 +1,6 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import {
-  compareOrdinal,
-  npmPurl,
-  packageKey,
-  packageNameOf,
-  splitPackageName,
-} from './identity.js';
+import { npmPurl, packageKey, packageNameOf, splitPackageName } from './identity.js';
 import {
   dependencyPathOf,
   packageKeyOf,
@@ -15,6 +9,7 @@ import {
   type LockfilePackage,
   type WorkspaceLockfile,
 } from './lockfile.js';
+import { compareOrdinal } from './order.js';
 import { spdxLicenseIds } from './validate.js';
 import type { CdxBom, CdxComponent, CdxDependency } from './types.js';
 

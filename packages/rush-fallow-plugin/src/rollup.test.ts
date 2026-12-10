@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FallowRushError } from './errors.js';
+import { compareOrdinal } from './order.js';
 import {
   attributePath,
   buildRollup,
@@ -133,6 +134,43 @@ describe('findingsFromCheck', () => {
   });
 });
 
+describe('buildRollup ordering', () => {
+  // Each pair below sorts one way by code unit and the other way by localeCompare: "alpha" before
+  // "Zeta" and "b.js" before "B.js" in every locale, and "chat" after "h" under cs_CZ. A report
+  // ordered by locale would change from one machine to the next.
+  const named: RushProject[] = ['h', 'alpha', 'chat', 'Zeta'].map((name) => ({
+    packageName: name,
+    projectFolder: `projects/${name}`,
+  }));
+  const rollup = buildRollup({
+    fallowVersion: '3.54.0',
+    gitSha: 'a'.repeat(40),
+    changedSince: null,
+    projectsFilter: null,
+    projects: named,
+    rootPass: {
+      ...emptyCheck(),
+      total_issues: 8,
+      unused_exports: named.flatMap(({ projectFolder }) =>
+        ['b.js', 'B.js'].map((file) => ({
+          path: `${projectFolder}/src/${file}`,
+          export_name: 'x',
+          line: 1,
+        })),
+      ),
+    },
+    projectPasses: new Map(),
+  });
+
+  it('orders projects and findings by code unit, not by the process locale', () => {
+    expect(rollup.projects.map((p) => p.project)).toEqual(['Zeta', 'alpha', 'chat', 'h']);
+    expect(rollup.projects[0]!.findings.map((f) => f.path)).toEqual([
+      'projects/Zeta/src/B.js',
+      'projects/Zeta/src/b.js',
+    ]);
+  });
+});
+
 describe('buildRollup (the fixture acceptance shape)', () => {
   const rollup = buildRollup({
     fallowVersion: '3.3.0',
@@ -207,7 +245,7 @@ describe('buildRollup (the fixture acceptance shape)', () => {
     const keys = rollup.projects
       .flatMap((p) => p.findings)
       .map((f) => `${f.project}|${f.type}|${f.path}`);
-    expect(keys).toEqual([...keys].toSorted((a, b) => a.localeCompare(b)));
+    expect(keys).toEqual([...keys].toSorted(compareOrdinal));
   });
 
   it('accounts for both passes: reachability entries of a project pass are excluded, counted', () => {

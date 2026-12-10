@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { checkCategories, PROJECT_PASS_CATEGORIES } from './categories.js';
 import { FallowRushError } from './errors.js';
+import { compareOrdinal } from './order.js';
 import type {
   FallowCheckSection,
   FallowCombinedOutput,
@@ -441,9 +442,9 @@ export function buildRollup(input: BuildRollupInput): Rollup {
 
   const all = [...rootFindings, ...projectFindings].toSorted(
     (a, b) =>
-      a.project.localeCompare(b.project) ||
-      a.type.localeCompare(b.type) ||
-      a.path.localeCompare(b.path),
+      compareOrdinal(a.project, b.project) ||
+      compareOrdinal(a.type, b.type) ||
+      compareOrdinal(a.path, b.path),
   );
 
   const rushPlumbing = all.filter((f) => f.project === RUSH_PLUMBING);
@@ -453,7 +454,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
   const { totalFindings, byType } = aggregateFindings(attributed);
   const unsupported = [...unsupportedCounts]
     .map(([category, count]) => ({ category, count }))
-    .toSorted((a, b) => a.category.localeCompare(b.category));
+    .toSorted((a, b) => compareOrdinal(a.category, b.category));
 
   const projectRollups: ProjectRollup[] = input.projects
     .map((project) => {
@@ -467,7 +468,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
         findings,
       };
     })
-    .toSorted((a, b) => a.project.localeCompare(b.project));
+    .toSorted((a, b) => compareOrdinal(a.project, b.project));
 
   // fallow's dupes section has no `summary` (confirmed unchanged through
   // 3.54.0); the numbers live in dupes.stats. Whitelist the metrics that

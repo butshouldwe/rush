@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { guardDefaultOutputDir } from './defaultOutputDir.js';
-import { compareOrdinal } from './identity.js';
+import { compareOrdinal } from './order.js';
 import type { ScenarioResult } from './types.js';
 
 /** Atomic write (temp + rename): concurrent runs never interleave torn JSON. */

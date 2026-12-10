@@ -29,6 +29,15 @@ README.
 | Windows argument quoting | `rush-sbom-plugin` `windowsQuote` (`src/generate.ts`); `rush-worktree-plugin` copy (`src/stages.ts`) | `rush-sbom-plugin` `src/windowsQuoteParity.test.ts` evaluates the sibling source text | none |
 | Output file-name sanitizers | `rush-sbom-plugin` `scenarioFileBase` (`src/run.ts`); `rush-fallow-plugin` `projectFileBase` (`src/report.ts`) | `rush-fallow-plugin` `src/report.test.ts` holds a frozen snapshot of the sibling logic; it does not read the sibling, so drift in the real function passes (source-text conversion is a follow-up) | `rush-fallow-plugin` additionally refuses overwrites across scopes (`ScopeConflictError`) |
 | `rush.json` discovery | `rush-sbom-plugin` and `rush-fallow-plugin` walk up, parse and validate; `rush-config-plugin` walks up and checks existence only; `rush-worktree-plugin` starts from the git toplevel | documented here; no shared pin yet | intended: each plugin needs different facts from the repo |
+| Ordinal string order | `compareOrdinal` in `src/order.ts` of `rush-config-plugin` (source of truth), `rush-fallow-plugin` and `rush-sbom-plugin` | `scripts/family-conventions.test.mjs`: the copies are byte-identical; no shipped source calls `localeCompare` or `Intl.Collator`; and in a child process under `LC_ALL=cs_CZ.UTF-8` every copy orders a corpus by code unit (the test fails by name if Czech collation did not take effect) | `rush-worktree-plugin` sorts no strings into its output, so it carries no copy; the ban still covers it |
+| Temp directories in tests | `realTmpDir(prefix)` in `rush-config-plugin` `tests/realTmpDir.ts` (source of truth), `src/testing/realTmpDir.ts` in the other three plugins, and `rush-testbed` `harness/realTmpDir.ts` | `scripts/family-conventions.test.mjs`: the copies are byte-identical, and no test file calls `mkdtemp` on the OS temp folder directly | `rush-testbed` `harness/benchmark.mjs` is a standalone script, exempt by name in the test |
+
+Ordering and temp directories have one rule each. Anything that reaches
+output, a plan or a hash is sorted with `compareOrdinal` (UTF-16 code units),
+because `localeCompare` follows the process locale. A test takes its temp
+directories from `realTmpDir()`, which returns the physical path: on macOS the
+temp folder is reached through `/var` -> `/private/var`, and code that resolves
+paths reports the physical spelling.
 
 Discovery notes: `rush-sbom-plugin`, `rush-fallow-plugin` and `rush-config-plugin` return the
 nearest ancestor that contains `rush.json`. `rush-worktree-plugin` asks git for the
@@ -90,14 +99,18 @@ processes. Windows quoting is part of that seam.
    registers; state which and why in the pull request.
 6. If you spawn processes: keep an injectable runner seam, and quote Windows
    arguments by the pinned policy.
-7. CLI contract: `2` is the usage and configuration exit code across the
+7. If you sort strings for output, copy `rush-config-plugin/src/order.ts` to
+   your `src/order.ts`. If your tests need temp directories, copy
+   `rush-config-plugin/tests/realTmpDir.ts` beside them. Copy the files
+   whole; the family test compares bytes.
+8. CLI contract: `2` is the usage and configuration exit code across the
    family, `0` is success. Other codes are per package and belong in the
    README. `-h` and `--help` print a help block and exit `0`.
-8. Add a change file and run the gates listed in `CONTRIBUTING.md`.
+9. Add a change file and run the gates listed in `CONTRIBUTING.md`.
 
 ## How pins work
 
-Two shapes:
+Three shapes:
 
 - Source-text evaluation: read the sibling file, evaluate it, and compare
   outcomes. `jsoncParity` strips TypeScript (`node:module`
@@ -109,6 +122,11 @@ Two shapes:
   between the local implementation and the frozen copy; a change to the real
   sibling passes silently. The `report.test.ts` sanitizer block uses this
   shape; converting it to source-text evaluation is a follow-up.
+- Byte-identical copy: `scripts/family-conventions.test.mjs`, outside every
+  workspace package, reads each copy of a small helper as text and compares
+  its bytes with the source of truth. It imports nothing. Use it for helpers
+  short enough to copy whole: change the source of truth, then copy it over.
+  CI runs it in every `unit` leg and before every release pack.
 
 Name the failure the pin prevents in the test header (the family test
 doctrine: identify the failure class, avoid duplicate assertions).

@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CdxBom, ExtractorMetadata } from './types.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 vi.mock('./generate.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./generate.js')>();
@@ -17,7 +17,7 @@ const { generateSbom: realGenerateSbom } =
 
 let tmp: string;
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-run-'));
+  tmp = realTmpDir('sbom-run-');
   vi.mocked(generateSbom).mockReset().mockImplementation(realGenerateSbom);
 });
 afterEach(() => {
@@ -358,7 +358,7 @@ describe('runSbom exit code 3 (audit N7 — --fail-on-invalid)', () => {
 
 describe('runSbom top-level throw classification: UsageError (exit 2) vs plain Error (exit 1) — plan 003', () => {
   it('classifies "not a Rush repo" (findRushRepo failure) as a UsageError', () => {
-    // tmp is a fresh mkdtemp dir under os.tmpdir() with no rush.json in it
+    // tmp is a fresh realTmpDir() dir under os.tmpdir() with no rush.json in it
     // or any parent — findRushRepo's walk-up-to-root throw path.
     try {
       runSbom({ cwd: tmp });

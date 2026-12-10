@@ -1,9 +1,9 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Rollup } from './types.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 vi.mock('./scan.js', () => ({ scanPooled: vi.fn(), DEFAULT_PASS_TIMEOUT_MS: 600_000 }));
 vi.mock('./fallowBin.js', () => ({ fallowVersion: () => '3.54.0', fallowMcpBin: vi.fn() }));
@@ -59,7 +59,7 @@ let root: string;
 let out: string;
 let external: string;
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-symlink-'));
+  tmp = realTmpDir('fallow-symlink-');
   root = path.join(tmp, 'repo');
   external = path.join(tmp, 'external');
   fs.mkdirSync(root);

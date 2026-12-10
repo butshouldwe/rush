@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -7,6 +6,7 @@ import { deleteBranchAtomically, removeWorktree, formatRemoveReport } from './re
 import { runProcess, type ProcessRunner } from './stages.js';
 import { createWorktree } from './worktree.js';
 import { SEEDABLE_KEYS } from './claudeState.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 /** Opt in to every agent-state copy, as a repo's options file can. */
 const ALL_CLAUDE_STATE = { seedKeys: [...SEEDABLE_KEYS], copySettingsLocal: true };
@@ -42,7 +42,7 @@ function gitIn(cwd: string, ...args: string[]): string {
 let tmp: string;
 let repo: string;
 beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-remove-')));
+  tmp = realTmpDir('worktree-remove-');
   repo = path.join(tmp, 'myrepo');
   fs.mkdirSync(repo);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });

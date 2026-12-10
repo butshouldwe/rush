@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Reports order projects, findings and unsupported categories by code unit instead of the process locale, so the same scan writes the same report on every machine.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

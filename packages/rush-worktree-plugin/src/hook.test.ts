@@ -1,15 +1,15 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SEEDABLE_KEYS } from './claudeState.js';
 import { isLinkedWorktreeOf, locateWorktree, selfHeal, sourceRootForWorktree } from './hook.js';
 import { PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 let tmp: string;
 beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-hook-')));
+  tmp = realTmpDir('worktree-hook-');
 });
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 

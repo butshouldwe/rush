@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scan, type ProcessRunner } from './scan.js';
@@ -7,6 +6,7 @@ import { PROJECT_PASS_FILTER_ARGS } from './categories.js';
 import { FallowRushError } from './errors.js';
 import { fallowBin } from './fallowBin.js';
 import type { RushRepo } from './types.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 const projects = [
   { packageName: 'lib-c', projectFolder: 'projects/lib-c' },
@@ -16,7 +16,7 @@ const projects = [
 
 const tmpDirs: string[] = [];
 function tmp(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-scan-'));
+  const dir = realTmpDir('fallow-scan-');
   tmpDirs.push(dir);
   return dir;
 }

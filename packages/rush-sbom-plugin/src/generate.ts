@@ -11,7 +11,8 @@ import {
   type WorkspaceProjectInfo,
 } from './lockfileBom.js';
 import { assertDeployContained } from './scenarios.js';
-import { compareOrdinal, packageKey, packageNameOf } from './identity.js';
+import { packageKey, packageNameOf } from './identity.js';
+import { compareOrdinal } from './order.js';
 
 export interface GenerateOutcome {
   bom: CdxBom;

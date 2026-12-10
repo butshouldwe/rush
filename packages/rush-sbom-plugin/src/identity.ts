@@ -42,13 +42,3 @@ export function npmPurl(fullName: string, version: string): string {
 export function packageKey(fullName: string, version: string): string {
   return `${fullName}@${version}`;
 }
-
-/**
- * Locale-independent string order (UTF-16 code units, the same order as
- * `Array.prototype.sort` with no comparator). `localeCompare` follows the
- * runtime locale, so the same input sorted differently on differently
- * configured machines.
- */
-export function compareOrdinal(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
