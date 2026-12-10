@@ -89,10 +89,17 @@ export class RushWorktreePlugin implements IRushPlugin {
             command.getCustomParametersByLongName(longName).appendToArgList(argv);
           }
           const runCommand = await this.#loadRun();
+          const entry = process.argv[1];
           const exitCode = await runCommand(argv, {
             repoRoot: rushConfiguration.rushJsonFolder,
             invokedFolder: process.cwd(),
             cwd: process.cwd(),
+            // The script Node started is the Rush launcher (an install-run
+            // engine or the global version selector). A create re-enters it
+            // for the worktree's install instead of installing another engine.
+            ...(entry === undefined
+              ? {}
+              : { invokingRush: { entry, repoRoot: rushConfiguration.rushJsonFolder } }),
           });
           if (exitCode !== 0) {
             // Rush resets the exit code when a hook returns. On a thrown

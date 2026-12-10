@@ -173,9 +173,14 @@ timed and reported:
    and whether it was fetched, fresh, offline, or a warning fallback.
 2. **git-worktree-add** — runs `git worktree add <path> -b <branch> <oid>`
    and records the base in git config (an existing
-   branch is checked out instead of `-b`-created; stale worktree
-   registrations are pruned first; transient git lock contention from
-   parallel creates is retried).
+   branch is checked out instead of `-b`-created; transient git lock
+   contention from parallel creates is retried). A worktree deleted by hand
+   leaves a registration behind that blocks the add. Only the registrations
+   that block *this* add are deleted: the one at the target path, and one
+   elsewhere that still holds the branch. Each must be stale by git's own
+   prune rule (its `.git` is gone) and unlocked. No repo-wide
+   `git worktree prune` runs, so a worktree that is only unreachable for now,
+   such as one on an unmounted volume, keeps its registration.
 3. **claude-bootstrap** — copies only what the options file opts in to (see
    [What gets copied](#what-gets-copied)). With no opt-in it copies nothing
    and says so. `--no-warm-claude` skips the stage even when the file opts
@@ -189,10 +194,21 @@ timed and reported:
    monorepo: cold 9.5s → 0.7s all-from-cache. Sharing is an optimization,
    never a gate: if linking fails (see Windows notes) the install just runs
    cold, with a legible warning.
-5. **rush-install** — dependency materialization via the repo's own
-   `install-run-rush.js`, run with the same Node binary as worktree-rush
-   (`--no-install` skips; `--to <project>` narrows the install to a
-   project's dependency graph while the checkout stays full).
+5. **rush-install** — dependency materialization with the repo's Rush, run
+   with the same Node binary as worktree-rush (`--no-install` skips;
+   `--to <project>` narrows the install to a project's dependency graph
+   while the checkout stays full). `common/temp` is gitignored, so a new
+   worktree has no Rush engine of its own, and `install-run-rush.js` would
+   npm-install one into it on every create. An engine already installed for
+   the worktree's `rushVersion` and this Node runs instead, read in place and
+   never copied or linked. In order: the worktree's own (a converge, or a
+   shared `RUSH_TEMP_FOLDER`); the Rush launcher running `rush worktree-create`;
+   the source checkout's install-run engine; and only then
+   `install-run-rush.js`, which installs one. The detail and the JSON
+   `engine` field say which ran. A worktree whose engine was reused has an
+   empty `common/temp/install-run`, so the first
+   `node common/scripts/install-run-rush.js` typed inside it still installs
+   one. The global `rush` never needs it.
 
 ### What gets copied
 
@@ -267,8 +283,24 @@ the ref is restored at the exact OID via compare-and-create
 (never overwriting a branch recreated by another actor) and the removal
 refuses. Successful
 removal deletes the
-worktree and branch, prunes the seeded `~/.claude.json` entry and the
-recorded base, and runs `git worktree prune`; JSON reports `removalProof`
+worktree and branch, and prunes the seeded `~/.claude.json` entry and the
+recorded base. It deletes only that worktree's registration, never runs a
+repo-wide `git worktree prune`, and clears the registration a worktree
+deleted by hand leaves behind, so its branch can still be deleted.
+
+Removal returns without waiting for the files to go. Unless forced, the
+tree is checked clean once more; then `git worktree move` renames it into
+`<source>/.git/rush-worktree-recycler/`, its registration is deleted through
+its authenticated `gitdir` backlink, and a detached Node process deletes the
+files. A rename takes milliseconds whatever the tree holds; deleting an
+installed tree takes seconds. Inside `.git` the entry is invisible to
+`git status`. Anything git will not move (a locked worktree, one with
+submodules, a recycler on another volume) and a tree found dirty at that
+moment go to `git worktree remove` in place instead, which applies git's own
+refusals. A delete that was stopped is finished by the next create or
+remove, once the entry is ten minutes old; only entry names this plugin
+writes are ever deleted. JSON reports `recycled` (the entry) when the tree
+went to the recycler, and `removalProof`
 (`ancestry`, `tree-equivalent`, `merge-tree-noop`, `forced`, or
 `not-needed`), `mergeTarget` (ref, commit, fetch outcome and where the target
 came from) and the resolved target OID when applicable.
@@ -345,6 +377,10 @@ Best-effort, honestly labeled:
   creation proceeds and installs run cold — a warning, never a failure.
 - The PATH fallback for `rush` (used only when a checkout has no
   `install-run-rush.js`) goes through the shell so `.cmd` shims work.
+- The recycler's rename and its detached delete are not exercised on native
+  Windows by the tests. A file held open in the worktree makes the rename
+  fail; removal then falls back to `git worktree remove`, which meets the
+  same lock.
 - Branch names that are valid git refnames but unrepresentable as Windows
   paths (`<>|"`, reserved device names like `con`, `nul`) are rejected up
   front on every platform.
