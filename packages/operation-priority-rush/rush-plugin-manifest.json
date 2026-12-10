@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush-plugin-manifest.schema.json",
+  "plugins": [
+    {
+      "pluginName": "operation-priority-rush-plugin",
+      "description": "Starts the longest operations of a phased command first, using expected durations from common/config/rush-plugins/operation-priority-rush-plugin.json, and keeps each operation's concurrency weight as configured.",
+      "entryPoint": "dist/index.cjs",
+      "optionsSchema": "schemas/options.schema.json"
+    }
+  ]
+}

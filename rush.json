@@ -43,6 +43,12 @@
       "shouldPublish": true
     },
     {
+      "packageName": "@butshouldwe/operation-priority-rush",
+      "projectFolder": "packages/operation-priority-rush",
+      "versionPolicyName": "plugins",
+      "shouldPublish": true
+    },
+    {
       // Private testbed. Never published. Its `fixture/` subfolder is a
       // SEPARATE, self-contained Rush workspace used only as integration-test
       // data — it is deliberately not a project of this outer repo, and the

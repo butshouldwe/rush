@@ -1,0 +1,143 @@
+# @butshouldwe/operation-priority-rush
+
+A [Rush](https://rushjs.io) plugin that starts the longest operations of a phased command first,
+so a big `rush test` does not end with one long suite that started late. It changes the order in
+which Rush starts operations, not how many run at once.
+
+## Why
+
+Rush starts the ready operation with the highest _critical path length_: its own `weight` plus
+the longest chain of operations that depend on it. Test operations usually have no dependents, so
+every one of them scores 1 and Rush breaks the tie by insertion order. When a run has more test
+suites than concurrency slots, a long suite can be one of the last to start, and the step ends
+when it does.
+
+`weight` in `rush-project.json` cannot fix this. The same number is also how many concurrency
+slots an operation takes, and Rush caps it at the run's parallelism, so a large weight takes slots
+away from other operations and every capped suite ties again.
+
+This plugin raises the sort key without touching the slot count. It helps runs that are bound by
+slots (more ready suites than parallelism). A run bound by its single longest suite does not get
+shorter, because that suite already starts at once. This README publishes no speed-up figure:
+none has been measured in this repository yet.
+
+## How it works
+
+Rush runs a phased command as an operation graph. For each iteration it creates one execution
+record per operation, copying the operation's weight onto it (0 for a no-op, else capped at the
+parallelism), then builds a queue that sorts the records by critical path length. The plugin taps
+the graph through `onGraphCreatedAsync`:
+
+| Graph hook                    | When                                                                  | What the plugin does                                                                                                |
+| ----------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `configureIteration`          | after Rush creates the execution records, before it builds the queue | sets each listed record's `weight` to its expected duration in seconds, so the queue sorts longest first            |
+| `beforeExecuteIterationAsync` | after the queue is sorted, before anything is dispatched              | puts back the weight Rush gave each record, and checks that Rush ordered the listed operations                      |
+
+It raises the record rather than the operation because Rush would cap an operation's weight at
+the parallelism, and every listed suite would then tie. It raises only the listed operation: Rush
+adds a consumer's critical path length to its dependencies, so the build a prioritized test waits
+for, and the builds upstream of it, inherit the priority. Disabled records and no-ops are left
+alone, and so is an iteration that Rush extends while it is already dispatching, since its queue
+is already sorted.
+
+It prints one line per iteration, for example:
+
+```
+[operation-priority] Longest first: app-web (test), @scope/ui-kit (test), docs-site (test) and 12 more
+```
+
+If Rush did not order them (a changed hook order), it prints a warning instead; concurrency
+weights are restored either way. On a Rush version not listed in `supportedRushVersions`, the
+plugin is off and says so.
+
+## Install
+
+Add the package to a `rush-plugins` autoinstaller and register the plugin:
+
+```jsonc
+// common/autoinstallers/rush-plugins/package.json
+{
+  "name": "rush-plugins",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@butshouldwe/operation-priority-rush": "^0.1.0",
+  },
+}
+```
+
+```jsonc
+// common/config/rush/rush-plugins.json
+{
+  "plugins": [
+    {
+      "packageName": "@butshouldwe/operation-priority-rush",
+      "pluginName": "operation-priority-rush-plugin",
+      "autoinstallerName": "rush-plugins",
+    },
+  ],
+}
+```
+
+Then `rush update-autoinstaller --name rush-plugins` and one `rush update`. The plugin loads for
+every phased command; it acts only on phases its options list.
+
+## Configure
+
+Required. `common/config/rush-plugins/operation-priority-rush-plugin.json`, validated against
+[`schemas/options.schema.json`](./schemas/options.schema.json):
+
+```json
+{
+  "supportedRushVersions": ["5.181.0"],
+  "source": "median test duration per project, CI, 14 days to 2026-12-01",
+  "priorities": {
+    "_phase:test": {
+      "app-web": 191,
+      "@scope/ui-kit": 157,
+      "docs-site": 64
+    }
+  }
+}
+```
+
+| Field                   | Meaning                                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `supportedRushVersions` | Rush versions whose scheduler you have verified with the contract tests (see Upgrading Rush). On any other version: off.      |
+| `priorities`            | Expected duration in whole seconds, by phase name, then by package name. Higher starts first. Values of 1 or less are ignored. |
+| `source`                | Optional. Where the durations came from, so the next person can refresh them.                                                 |
+
+Only the order matters, so rounded medians are enough. List the suites that are long enough to
+end a run late (for example a median of 20 s or more); everything unlisted keeps Rush's own order.
+Any source of per-operation durations works: your CI's Rush telemetry, timing logs, or a few
+`rush test --timeline` runs.
+
+## Upgrading Rush
+
+The plugin relies on four facts about Rush's scheduler. `src/rushLibContract.test.ts` checks them
+against the rush-lib the repo's checked-in installer runs:
+
+1. the queue sorts records by a critical path length computed from their weights when it is
+   built, and carries a consumer's length to its dependencies;
+2. a record copies its weight from the operation when it is created;
+3. `configureIteration` receives the records before the queue is built;
+4. the queue is built before `beforeExecuteIterationAsync`.
+
+Verified against Rush 5.181.0 and 5.182.1. Rush 5.166.0 fails facts 1 to 3 (its critical path
+did not reach dependencies, and its graph had no `configureIteration` over execution records), so
+this plugin does not support it. To verify a new Rush version, clone this repository, set its
+`rushVersion` in `rush.json`, run `node common/scripts/install-run-rush.js test --to
+@butshouldwe/operation-priority-rush`, and add the version to your `supportedRushVersions` once
+the contract tests pass.
+
+## Package shape
+
+- No runtime dependencies. The Rush types it touches are declared structurally in `src/index.ts`.
+- Built to CommonJS (`dist/index.cjs`) on purpose: Rush loads a plugin's `entryPoint` with
+  `require()`, and `require()` of an ES module needs Node 22.12 or later, while this family
+  supports every Node 22. The other plugins in this repository add commands rather than an entry
+  point, so they ship as ES modules.
+
+## License
+
+MIT

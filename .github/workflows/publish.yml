@@ -25,6 +25,7 @@ on:
         default: >-
           packages/rush-config-plugin packages/rush-fallow-plugin packages/rush-sbom-plugin
           packages/rush-worktree-plugin packages/rush-oxfmt-plugin
+          packages/operation-priority-rush
 
 concurrency:
   group: npm-release
@@ -49,8 +50,8 @@ jobs:
           package-manager-cache: false
       - run: node common/scripts/install-run-rush.js install
       - run: node --test scripts/release-npm.test.mjs
-      - run: node common/scripts/install-run-rush.js build --only @butshouldwe/rush-config-plugin --only @butshouldwe/rush-fallow-plugin --only @butshouldwe/rush-sbom-plugin --only @butshouldwe/rush-worktree-plugin --only @butshouldwe/rush-oxfmt-plugin
-      - run: node common/scripts/install-run-rush.js publish-check --only @butshouldwe/rush-config-plugin --only @butshouldwe/rush-fallow-plugin --only @butshouldwe/rush-sbom-plugin --only @butshouldwe/rush-worktree-plugin --only @butshouldwe/rush-oxfmt-plugin
+      - run: node common/scripts/install-run-rush.js build --only @butshouldwe/rush-config-plugin --only @butshouldwe/rush-fallow-plugin --only @butshouldwe/rush-sbom-plugin --only @butshouldwe/rush-worktree-plugin --only @butshouldwe/rush-oxfmt-plugin --only @butshouldwe/operation-priority-rush
+      - run: node common/scripts/install-run-rush.js publish-check --only @butshouldwe/rush-config-plugin --only @butshouldwe/rush-fallow-plugin --only @butshouldwe/rush-sbom-plugin --only @butshouldwe/rush-worktree-plugin --only @butshouldwe/rush-oxfmt-plugin --only @butshouldwe/operation-priority-rush
       - name: Pack and record exact release bytes
         id: pack
         env:
