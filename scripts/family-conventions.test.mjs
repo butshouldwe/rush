@@ -5,8 +5,8 @@
 // 1. A plugin orders output by the process locale, so the same input gives different output on
 //    differently configured machines (Czech collates "ch" after "h").
 // 2. A copy of either helper drifts from its siblings.
-// 3. A test builds a temp directory from os.tmpdir() without resolving it, so it passes where the
-//    temp folder is a real directory and fails where it is reached through a link (macOS).
+// 3. Code builds a temp directory from os.tmpdir() without resolving it, so a test passes where
+//    the temp folder is a real directory and fails where it is reached through a link (macOS).
 //
 // The copies are read as source text, never imported, so the zero-workspace-imports contract
 // holds. Every scanner below is first driven into its failing state, so a pattern that stops
@@ -21,11 +21,21 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const COMPARATOR = 'packages/rush-config-plugin/src/order.ts';
 const TMP_HELPER = 'packages/rush-config-plugin/tests/realTmpDir.ts';
-// Standalone `node` scripts that run outside vitest and cannot import a TypeScript helper on
-// every supported Node. Each entry names why it is exempt.
+// Code that may create a temp directory without realTmpDir(), each with the reason. Everything
+// else in the family, tests and their support modules wherever they live, uses the helper.
 const TMP_EXEMPT = new Map([
-  ['packages/rush-testbed/harness/benchmark.mjs', 'a standalone benchmark script, not a test'],
+  [
+    'packages/rush-worktree-plugin/src/proof.ts',
+    'shipped code: a throwaway git object store whose path is never compared',
+  ],
+  [
+    'packages/rush-fallow-plugin/src/defaultReportDir.property.mjs',
+    'a standalone property script, run with node outside vitest',
+  ],
+  ['packages/rush-testbed/harness/benchmark.mjs', 'a standalone benchmark script, run with node'],
 ]);
+/** Benchmarks (`bench/`) are standalone node scripts that report timings, not paths. */
+const isBenchmark = (file) => /^packages\/[^/]+\/bench\//.test(file);
 
 // Tracked files plus new ones not yet added, so a copy created locally is checked before commit.
 const listed = spawnSync(
@@ -54,10 +64,9 @@ const isShippedSource = (file) =>
   !/\.test\.ts$/.test(file) &&
   !file.includes('/src/testing/');
 
-/** Files vitest collects, and the support modules beside them. */
-const isTestFile = (file) =>
-  /\.(ts|mjs|js)$/.test(file) &&
-  (/\.test\.[cm]?[jt]s$/.test(file) || /^packages\/[^/]+\/(tests|harness)\//.test(file));
+/** Every script or module in a package, minus fixture data the tools read as input. */
+const isCode = (file) =>
+  /\.[cm]?[jt]s$/.test(file) && !/\/(fixture|golden|__fixtures__)\//.test(file);
 
 /** 1-based line numbers where `text` compares strings by locale. */
 function localeSites(text) {
@@ -125,10 +134,19 @@ test('every realTmpDir is a byte-identical copy of the family helper', () => {
   }
 });
 
-test('tests take temp directories from realTmpDir()', () => {
-  for (const file of TMP_EXEMPT.keys()) assert.ok(files.includes(file), `stale exemption: ${file}`);
+test('temp directories come from realTmpDir()', () => {
+  for (const file of TMP_EXEMPT.keys()) {
+    assert.ok(files.includes(file), `stale exemption: ${file}`);
+    assert.ok(rawTmpSites(read(file)).length > 0, `stale exemption: ${file} makes no temp dir`);
+  }
   const sites = files
-    .filter((file) => isTestFile(file) && !file.endsWith('/realTmpDir.ts') && !TMP_EXEMPT.has(file))
+    .filter(
+      (file) =>
+        isCode(file) &&
+        !file.endsWith('/realTmpDir.ts') &&
+        !TMP_EXEMPT.has(file) &&
+        !isBenchmark(file),
+    )
     .flatMap((file) => rawTmpSites(read(file)).map((line) => `${file}:${line}`));
   assert.deepEqual(sites, [], 'use realTmpDir(prefix) from the package copy of realTmpDir.ts');
 });

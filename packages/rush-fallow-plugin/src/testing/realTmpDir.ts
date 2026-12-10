@@ -11,8 +11,8 @@ import path from 'node:path';
  * caller's job.
  *
  * Each package keeps its own copy of this file, byte for byte, so no test imports across
- * packages. `scripts/family-conventions.test.mjs` fails when a copy drifts, and when a test
- * creates a temp directory without it.
+ * packages. `scripts/family-conventions.test.mjs` fails when a copy drifts, and when code in the
+ * family creates a temp directory without it.
  */
 export function realTmpDir(prefix: string): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
