@@ -1,6 +1,18 @@
 # Change Log - @butshouldwe/worktree-rush
 
-This log was last generated on Wed, 09 Dec 2026 02:35:44 GMT and should not be manually modified.
+This log was last generated on Thu, 10 Dec 2026 04:43:09 GMT and should not be manually modified.
+
+## 0.4.0
+Thu, 10 Dec 2026 04:43:09 GMT
+
+### Minor changes
+
+- Breaking: a new branch now starts from the upstream remote's default branch, fetched first (`git fetch <remote> refs/heads/<branch>`, no credential prompt, skipped when that exact tip was fetched within `base.fetchMaxAgeSeconds`, bounded by `base.fetchTimeoutSeconds`), instead of the source checkout's HEAD. A failed or timed-out fetch falls back to the last-known remote-tracking ref with a warning; a repository with no remote still uses HEAD. `--base <ref>` and `base.ref` in the options file pick another base, `--base HEAD` restores the 0.3 behaviour, and `--offline` never fetches. The new branch does not track its base; the base is recorded as `branch.<name>.worktreeBase` and `branch.<name>.worktreeBaseOid` in git config. The report gains a `resolve-base` stage.
+- Breaking: remove proves a branch against a remote-aware merge target (`--merged-into`, else the recorded base, else `base.ref`, else the upstream remote's default branch, fetched first) with a three-rung ladder: ancestry, tree equality with the target or its last 1,000 first-parent commits, and a `git merge-tree --write-tree` merge that changes nothing. Squash-merged branches now prove without `--force`, and the merge writes its objects to a scratch directory, so proofs leave nothing in the repository. Without a recorded base or `--merged-into`, a repository with a remote proves against that remote's default branch rather than the local HEAD; pass `--merged-into HEAD` for a branch merged only locally. `removalProof` adds `merge-tree-noop`, and the result adds `mergeTarget`.
+
+### Patches
+
+- Fix: `.claude/settings.local.json` is written under a staging name and published with a no-clobber hard link, so a copy that fails mid-write no longer leaves a truncated file that every later converge reports as already present. Cleanup of a failed copy no longer depends on a descriptor-relative path, which never resolved on macOS. `install-run-rush.js` now runs under the same Node binary as worktree-rush instead of the first `node` on PATH.
 
 ## 0.3.0
 Wed, 09 Dec 2026 02:35:44 GMT

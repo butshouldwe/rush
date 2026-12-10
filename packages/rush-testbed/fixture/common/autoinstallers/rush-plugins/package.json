@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "dependencies": {
-    "@butshouldwe/sbom-rush": "file:../../../../tmp/butshouldwe-sbom-rush-0.1.3.tgz",
-    "@butshouldwe/fallow-rush": "file:../../../../tmp/butshouldwe-fallow-rush-0.2.0.tgz"
+    "@butshouldwe/sbom-rush": "file:../../../../tmp/butshouldwe-sbom-rush-0.2.0.tgz",
+    "@butshouldwe/fallow-rush": "file:../../../../tmp/butshouldwe-fallow-rush-0.3.0.tgz"
   }
 }
