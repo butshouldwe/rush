@@ -2,13 +2,11 @@
   "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/command-line.schema.json",
   "commands": [
     {
-      "commandKind": "global",
+      "commandKind": "globalPlugin",
       "name": "sbom",
       "summary": "Generate one CycloneDX SBOM per deployed artifact from rush deploy output",
-      "description": "Discovers rush deploy scenarios (common/config/rush/deploy-*.json), locates each scenario's deploy output, and generates one validated CycloneDX 1.6 SBOM per scenario plus a manifest.json index. Requires `rush deploy` to have run first. This plugin must be installed in an autoinstaller named \"rush-plugins\".",
-      "safeForSimultaneousRushProcesses": true,
-      "autoinstallerName": "rush-plugins",
-      "shellCommand": "sbom-rush"
+      "description": "Discovers rush deploy scenarios (common/config/rush/deploy-*.json), locates each scenario's deploy output, and generates one validated CycloneDX 1.6 SBOM per scenario plus a manifest.json index. Requires `rush deploy` to have run first.",
+      "safeForSimultaneousRushProcesses": true
     }
   ],
   "parameters": [

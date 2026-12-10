@@ -52,6 +52,7 @@
     "_phase:publish-check": "publint --pack npm --strict && attw --pack . --profile esm-only"
   },
   "dependencies": {
+    "@rushstack/node-core-library": "5.25.4",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "js-yaml": "5.2.2",
@@ -59,6 +60,7 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
+    "@rushstack/rush-sdk": "5.182.1",
     "@types/node": "22.20.1",
     "oxlint": "1.74.0",
     "publint": "0.3.22",

@@ -158,18 +158,43 @@ describe('runSbom end to end from the workspace lockfile', () => {
 });
 
 describe('runSbom orchestration', () => {
-  it('resolves a relative --target-folder against RUSH_INVOKED_FOLDER, not cwd (audit S2)', () => {
+  it('resolves a relative --target-folder against the invoked folder, not the Rush root (audit S2)', () => {
     const repoDir = writeNpmRepo();
     writeDeployOutput(repoDir, 'deploy-x', 'app-a');
     const invoked = path.join(repoDir, 'apps', 'app-a');
     fs.mkdirSync(invoked, { recursive: true });
-    process.env.RUSH_INVOKED_FOLDER = invoked;
-    const run = runSbom({ cwd: repoDir, targetFolder: '../../common/deploy-x' });
+    const run = runSbom({ cwd: invoked, repoRoot: repoDir, targetFolder: '../../common/deploy-x' });
     // The deploy output was found and read (the npm refusal comes from
     // generation, after the metadata), proving resolution against the
     // invoked folder.
     expect(run.results[0]?.mainProject).toBe('app-a');
     expect(run.results[0]?.error).toMatch(/uses npm/);
+    expect(run.outDir).toBe(path.join(repoDir, 'common', 'deploy-sbom'));
+  });
+
+  it('reads locations from its options only, never from RUSH_INVOKED_FOLDER', () => {
+    const repoDir = writeNpmRepo();
+    writeDeployOutput(repoDir, 'deploy-x', 'app-a');
+    const elsewhere = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    vi.stubEnv('RUSH_INVOKED_FOLDER', elsewhere);
+    try {
+      const run = runSbom({ cwd: repoDir, targetFolder: 'common/deploy-x' });
+      expect(run.results[0]?.mainProject).toBe('app-a');
+      expect(run.outDir).toBe(path.join(repoDir, 'common', 'deploy-sbom'));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('finds the repository by walking up from cwd when repoRoot is absent', () => {
+    const repoDir = writeNpmRepo();
+    writeDeployOutput(repoDir, 'deploy-x', 'app-a');
+    const invoked = path.join(repoDir, 'apps', 'app-a');
+    fs.mkdirSync(invoked, { recursive: true });
+    const run = runSbom({ cwd: invoked, targetFolder: '../../common/deploy-x', out: 'out' });
+    expect(run.results[0]?.mainProject).toBe('app-a');
+    expect(run.outDir).toBe(path.join(repoDir, 'out'));
   });
 
   it('routes --target-folder metadata failures through the scenario error path, exit 1 (audit N5)', () => {

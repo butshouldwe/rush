@@ -21,8 +21,8 @@ back to the packages materialized in the selected deploy output.
 
 ## Install
 
-The plugin expects to live in an autoinstaller named **`rush-plugins`**
-(that name is how its command finds its own binary on PATH):
+Add the plugin to an autoinstaller. Any autoinstaller name works; the
+examples use `rush-plugins`:
 
 ```jsonc
 // common/autoinstallers/rush-plugins/package.json
@@ -50,6 +50,12 @@ The plugin expects to live in an autoinstaller named **`rush-plugins`**
 Then `rush update-autoinstaller --name rush-plugins` and one `rush update`
 (Rush loads newly registered plugin manifests on the next update).
 
+`rush sbom` runs inside the Rush process through Rush's documented plugin API
+(`commandKind: "globalPlugin"`): Rush loads the plugin's entry point,
+`dist/plugin.cjs`, only when you run `rush sbom`, and the plugin hands Rush's
+parsed parameters, as an argument array, to the same code the `sbom-rush` bin
+runs. No extra shell or Node.js process starts.
+
 ## Use
 
 ```bash
@@ -76,8 +82,9 @@ the output identity `default` and `common/deploy`, while the explicitly named
 config uses `default--explicit` and `common/deploy-default`.
 
 Output (default `common/deploy-sbom/`, override with `--out`; relative `--out`
-resolves from the repo root, relative `--target-folder` from where you
-invoked the command). The implicit output refuses symbolic links at the Rush
+resolves from the repo root, relative `--target-folder` from the folder you
+ran the command in, so `rush sbom` behaves the same from a project subfolder
+as from the root). The implicit output refuses symbolic links at the Rush
 root, `common`, or `deploy-sbom`, before generation or filesystem writes.
 An explicit `--out` remains your chosen path and may traverse symbolic links.
 This check covers static checkout content, not concurrent directory swaps.
@@ -120,15 +127,14 @@ and never affect the exit code, matching generation's own contract.
 `rush sbom validate <file>`. Rush's `command-line.json` parameter schema has
 no positional-argument kind: every parameter needs a `--dash-delimited`
 `longName` (`parameterKind: flag | choice | string | integer | stringList |
-integerList | choiceList`, all matching `^-(-[a-z0-9]+)+$`), and
-`GlobalScriptAction` only forwards declared parameter values to the
-underlying `shellCommand` - never raw/unrecognized argv. There's no way to
-express a bare positional file path through that contract without changing
-the verb into a flag (e.g. `rush sbom --validate <file>`), which would be a
-different, non-symmetric CLI shape from the standalone `validate <file>`
-verb documented above. Run the autoinstaller's binary directly instead:
-`common/autoinstallers/rush-plugins/node_modules/.bin/sbom-rush validate
-<file>`.
+integerList | choiceList`, all matching `^-(-[a-z0-9]+)+$`), and Rush hands
+the plugin only the parameters declared there - never raw/unrecognized argv.
+There's no way to express a bare positional file path through that contract
+without changing the verb into a flag (e.g. `rush sbom --validate <file>`),
+which would be a different, non-symmetric CLI shape from the standalone
+`validate <file>` verb documented above. Run the autoinstaller's binary
+directly instead: `common/autoinstallers/<autoinstaller>/node_modules/.bin/sbom-rush
+validate <file>`.
 
 ## How the SBOM is generated
 
@@ -242,19 +248,22 @@ different bytes or edge topology cannot be told apart by this check.
 
 ## Requirements
 
+- Rush 5.172.0 or later. On older Rush, every `rush` command in the repo
+  fails with `commandKind must be equal to one of the allowed values`, so
+  upgrade Rush before you add the plugin.
 - Node ≥ 22
 - A Rush repo on pnpm (`pnpmVersion` in `rush.json`) whose
   `common/temp/pnpm-lock.yaml` is lockfile v9 (run `rush install` first).
   Lockfiles written by pnpm 10.30.3, 11.11.0 and 12.6.0 are tested; repos on
   npm or yarn are refused. No pnpm needs to be on PATH.
 - `rush deploy` output whose `extractor-metadata.json` has a `files` list
-  (Rush 5.166.0 and 5.177.2 write one; those are the versions checked).
+  (Rush 5.172.0 and 5.177.2 write one; those are the versions checked).
 
 ## Exit codes
 
 Shared with `@butshouldwe/rush-fallow-plugin` - both tools use one family vocabulary.
-Applies identically to `rush sbom` (generation) and `sbom-rush validate`
-(third-party validation):
+Applies identically to `rush sbom` (generation), the standalone `sbom-rush`
+bin, and `sbom-rush validate` (third-party validation):
 
 | Exit | Meaning |
 |---|---|

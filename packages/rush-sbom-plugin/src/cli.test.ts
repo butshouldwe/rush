@@ -6,16 +6,16 @@ import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
-// Mocked so the "--json output shape" test below can hand cliMain a
+// Mocked so the "--json output shape" test below can hand run() a
 // synthetic successful RunResult without a real `rush deploy` or lockfile,
-// applied at the runSbom boundary since cliMain's signature (argv, stdout,
-// stderr) takes no runner or generator of its own.
+// applied at the runSbom boundary since run's signature (argv, context)
+// takes no runner or generator of its own.
 vi.mock('./run.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./run.js')>();
   return { ...actual, runSbom: vi.fn(actual.runSbom) };
 });
 
-import { cliMain } from './cliMain.js';
+import { run } from './cliMain.js';
 import { runSbom } from './run.js';
 import type { RunResult } from './run.js';
 
@@ -23,7 +23,7 @@ const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliPath = path.join(pkgDir, 'dist', 'cli.mjs');
 
 /** Captures writes into a string instead of a real stream — lets tests drive
- * `cliMain` in-process, no dist build and no child process required. */
+ * `run` in-process, no dist build and no child process required. */
 function captureWriter(): { stream: Writable; text: () => string } {
   let text = '';
   const stream = new Writable({
@@ -35,48 +35,47 @@ function captureWriter(): { stream: Writable; text: () => string } {
   return { stream, text: () => text };
 }
 
-function runCliInProcess(
+/** Runs the CLI with `cwd` as the invoked folder. */
+async function runCliInProcess(
   args: string[],
-  cwd?: string,
-): { status: number; stdout: string; stderr: string } {
+  cwd: string = process.cwd(),
+): Promise<{ status: number; stdout: string; stderr: string }> {
   const stdout = captureWriter();
   const stderr = captureWriter();
-  const previousCwd = process.cwd();
-  if (cwd) process.chdir(cwd);
-  try {
-    const status = cliMain(args, stdout.stream, stderr.stream);
-    return { status, stdout: stdout.text(), stderr: stderr.text() };
-  } finally {
-    if (cwd) process.chdir(previousCwd);
-  }
+  const status = await run(args, {
+    invokedFolder: cwd,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+  });
+  return { status, stdout: stdout.text(), stderr: stderr.text() };
 }
 
 describe('cli contract (in-process, no build required)', () => {
-  it('--help exits 0 and documents every accepted flag', () => {
-    const { status, stdout } = runCliInProcess(['--help']);
+  it('--help exits 0 and documents every accepted flag', async () => {
+    const { status, stdout } = await runCliInProcess(['--help']);
     expect(status).toBe(0);
     for (const flag of ['--scenario', '--target-folder', '--out', '--fail-on-invalid', '--json']) {
       expect(stdout).toContain(flag);
     }
   });
 
-  it('--help documents the validate subcommand', () => {
-    const { status, stdout } = runCliInProcess(['--help']);
+  it('--help documents the validate subcommand', async () => {
+    const { status, stdout } = await runCliInProcess(['--help']);
     expect(status).toBe(0);
     expect(stdout).toContain('validate');
   });
 
-  it('unknown flags exit 2 (usage error) with help on stderr', () => {
-    const { status, stderr } = runCliInProcess(['--no-such-flag']);
+  it('unknown flags exit 2 (usage error) with help on stderr', async () => {
+    const { status, stderr } = await runCliInProcess(['--no-such-flag']);
     expect(status).toBe(2);
     expect(stderr).toContain('--no-such-flag');
     expect(stderr).toContain('Usage');
   });
 
-  it('outside a Rush repo exits 2 with an actionable message', () => {
+  it('outside a Rush repo exits 2 with an actionable message', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-cli-'));
     try {
-      const { status, stderr } = runCliInProcess([], tmp);
+      const { status, stderr } = await runCliInProcess([], tmp);
       expect(status).toBe(2);
       expect(stderr).toContain('rush.json');
     } finally {
@@ -99,11 +98,11 @@ describe('cli contract (in-process, no build required)', () => {
       );
     }
 
-    it('--target-folder combined with more than one --scenario exits 2 (usage error)', () => {
+    it('--target-folder combined with more than one --scenario exits 2 (usage error)', async () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-cli-usage-'));
       try {
         writeRushRepo(tmp);
-        const { status, stderr } = runCliInProcess(
+        const { status, stderr } = await runCliInProcess(
           ['--target-folder', 'x', '--scenario', 'a', '--scenario', 'b'],
           tmp,
         );
@@ -114,7 +113,7 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
-    it('a malformed scenario config file (JSONC parse failure) exits 1 (runtime failure, not usage)', () => {
+    it('a malformed scenario config file (JSONC parse failure) exits 1 (runtime failure, not usage)', async () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-cli-runtime-'));
       try {
         writeRushRepo(tmp);
@@ -122,7 +121,7 @@ describe('cli contract (in-process, no build required)', () => {
           path.join(tmp, 'common', 'config', 'rush', 'deploy-bad.json'),
           '{ not valid json',
         );
-        const { status, stderr } = runCliInProcess([], tmp);
+        const { status, stderr } = await runCliInProcess([], tmp);
         expect(status).toBe(1);
         expect(stderr).toContain('deploy-bad.json');
       } finally {
@@ -130,13 +129,13 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
-    it('a --target-folder that is not deploy output exits 1 via run.exitCode (no throw at all)', () => {
+    it('a --target-folder that is not deploy output exits 1 via run.exitCode (no throw at all)', async () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-cli-not-deploy-'));
       try {
         writeRushRepo(tmp);
         const notDeploy = path.join(tmp, 'empty');
         fs.mkdirSync(notDeploy);
-        const { status, stdout } = runCliInProcess(['--target-folder', notDeploy], tmp);
+        const { status, stdout } = await runCliInProcess(['--target-folder', notDeploy], tmp);
         expect(status).toBe(1);
         expect(stdout).toContain('extractor-metadata.json');
       } finally {
@@ -145,7 +144,7 @@ describe('cli contract (in-process, no build required)', () => {
     });
   });
 
-  it('--json output shape on a fake-runner success: no results[].bom, exitCode passed through', () => {
+  it('--json output shape on a fake-runner success: no results[].bom, exitCode passed through', async () => {
     const fakeResult: RunResult = {
       outDir: '/repo/common/deploy-sbom',
       gitSha: 'a'.repeat(40),
@@ -166,7 +165,7 @@ describe('cli contract (in-process, no build required)', () => {
     };
     vi.mocked(runSbom).mockReturnValueOnce(fakeResult);
     try {
-      const { status, stdout } = runCliInProcess(['--json']);
+      const { status, stdout } = await runCliInProcess(['--json']);
       expect(status).toBe(0);
       const parsed = JSON.parse(stdout) as {
         exitCode: number;
@@ -243,10 +242,10 @@ describe('cli contract (in-process, no build required)', () => {
       return { dir, file };
     }
 
-    it('a schema-valid document exits 0 and reports VALID + an NTIA summary', () => {
+    it('a schema-valid document exits 0 and reports VALID + an NTIA summary', async () => {
       const { dir, file } = tmpFile('valid.cdx.json', validBom());
       try {
-        const { status, stdout } = runCliInProcess(['validate', file]);
+        const { status, stdout } = await runCliInProcess(['validate', file]);
         expect(status).toBe(0);
         expect(stdout).toContain('VALID');
         expect(stdout).toContain('NTIA minimum elements');
@@ -255,10 +254,10 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
-    it('a schema-invalid document exits 0 without --fail-on-invalid, reporting INVALID + errors', () => {
+    it('a schema-invalid document exits 0 without --fail-on-invalid, reporting INVALID + errors', async () => {
       const { dir, file } = tmpFile('invalid.cdx.json', invalidBom());
       try {
-        const { status, stdout } = runCliInProcess(['validate', file]);
+        const { status, stdout } = await runCliInProcess(['validate', file]);
         expect(status).toBe(0);
         expect(stdout).toContain('INVALID');
         expect(stdout).toContain('schema:');
@@ -267,10 +266,10 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
-    it('a schema-invalid document exits 3 with --fail-on-invalid (the gate)', () => {
+    it('a schema-invalid document exits 3 with --fail-on-invalid (the gate)', async () => {
       const { dir, file } = tmpFile('invalid.cdx.json', invalidBom());
       try {
-        const { status, stdout } = runCliInProcess(['validate', file, '--fail-on-invalid']);
+        const { status, stdout } = await runCliInProcess(['validate', file, '--fail-on-invalid']);
         expect(status).toBe(3);
         expect(stdout).toContain('INVALID');
       } finally {
@@ -278,12 +277,12 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
-    it('NTIA gaps alone (schema-valid) never trip --fail-on-invalid', () => {
+    it('NTIA gaps alone (schema-valid) never trip --fail-on-invalid', async () => {
       const bom = validBom();
       delete (bom.metadata as Record<string, unknown>).timestamp; // an NTIA gap, still schema-valid
       const { dir, file } = tmpFile('ntia-gap.cdx.json', bom);
       try {
-        const { status, stdout } = runCliInProcess(['validate', file, '--fail-on-invalid']);
+        const { status, stdout } = await runCliInProcess(['validate', file, '--fail-on-invalid']);
         expect(status).toBe(0);
         expect(stdout).toContain('not satisfied');
       } finally {
@@ -291,8 +290,8 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
-    it('a missing file exits 1 (runtime failure) with an actionable stderr message', () => {
-      const { status, stderr } = runCliInProcess([
+    it('a missing file exits 1 (runtime failure) with an actionable stderr message', async () => {
+      const { status, stderr } = await runCliInProcess([
         'validate',
         '/nonexistent/does-not-exist.cdx.json',
       ]);
@@ -300,10 +299,10 @@ describe('cli contract (in-process, no build required)', () => {
       expect(stderr).toContain('cannot read');
     });
 
-    it('a file that is not valid JSON exits 1 (runtime failure)', () => {
+    it('a file that is not valid JSON exits 1 (runtime failure)', async () => {
       const { dir, file } = tmpFile('bad.json', '{ not valid json');
       try {
-        const { status, stderr } = runCliInProcess(['validate', file]);
+        const { status, stderr } = await runCliInProcess(['validate', file]);
         expect(status).toBe(1);
         expect(stderr).toContain('not valid JSON');
       } finally {
@@ -311,16 +310,16 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
-    it('a missing <file> argument exits 2 (usage error)', () => {
-      const { status, stderr } = runCliInProcess(['validate']);
+    it('a missing <file> argument exits 2 (usage error)', async () => {
+      const { status, stderr } = await runCliInProcess(['validate']);
       expect(status).toBe(2);
       expect(stderr).toContain('missing <file>');
     });
 
-    it('more than one positional argument exits 2 (usage error)', () => {
+    it('more than one positional argument exits 2 (usage error)', async () => {
       const { dir, file } = tmpFile('valid.cdx.json', validBom());
       try {
-        const { status, stderr } = runCliInProcess(['validate', file, 'extra-arg']);
+        const { status, stderr } = await runCliInProcess(['validate', file, 'extra-arg']);
         expect(status).toBe(2);
         expect(stderr).toContain('exactly one');
       } finally {
@@ -328,22 +327,22 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
-    it('an unknown flag exits 2 (usage error) with help on stderr', () => {
-      const { status, stderr } = runCliInProcess(['validate', '--no-such-flag']);
+    it('an unknown flag exits 2 (usage error) with help on stderr', async () => {
+      const { status, stderr } = await runCliInProcess(['validate', '--no-such-flag']);
       expect(status).toBe(2);
       expect(stderr).toContain('Usage');
     });
 
-    it('validate --help exits 0 and shows help mentioning the verb', () => {
-      const { status, stdout } = runCliInProcess(['validate', '--help']);
+    it('validate --help exits 0 and shows help mentioning the verb', async () => {
+      const { status, stdout } = await runCliInProcess(['validate', '--help']);
       expect(status).toBe(0);
       expect(stdout).toContain('validate');
     });
 
-    it('--json prints a structured {file, valid, errors, ntia} shape', () => {
+    it('--json prints a structured {file, valid, errors, ntia} shape', async () => {
       const { dir, file } = tmpFile('valid.cdx.json', validBom());
       try {
-        const { status, stdout } = runCliInProcess(['validate', file, '--json']);
+        const { status, stdout } = await runCliInProcess(['validate', file, '--json']);
         expect(status).toBe(0);
         const parsed = JSON.parse(stdout) as {
           file: string;
@@ -360,10 +359,10 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
-    it('a JSON null document reports INVALID and exits 3 with --fail-on-invalid', () => {
+    it('a JSON null document reports INVALID and exits 3 with --fail-on-invalid', async () => {
       const { dir, file } = tmpFile('null.cdx.json', null);
       try {
-        const { status, stdout, stderr } = runCliInProcess([
+        const { status, stdout, stderr } = await runCliInProcess([
           'validate',
           file,
           '--json',
@@ -387,10 +386,10 @@ describe('cli contract (in-process, no build required)', () => {
     it.each([
       ['a non-array components value', { ...validBom(), components: {} }],
       ['a null component entry', { ...validBom(), components: [null] }],
-    ])('%s reports INVALID instead of aborting validation', (_name, bom) => {
+    ])('%s reports INVALID instead of aborting validation', async (_name, bom) => {
       const { dir, file } = tmpFile('malformed-shape.cdx.json', bom);
       try {
-        const { status, stdout, stderr } = runCliInProcess([
+        const { status, stdout, stderr } = await runCliInProcess([
           'validate',
           file,
           '--json',
@@ -411,12 +410,12 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
-    it('does not require a Rush repository (validate has no rush.json dependency)', () => {
+    it('does not require a Rush repository (validate has no rush.json dependency)', async () => {
       const { dir, file } = tmpFile('valid.cdx.json', validBom());
       try {
         // Unlike the no-verb path, `validate` never calls findRushRepo — a
         // bare tmpdir with no rush.json must still work.
-        const { status } = runCliInProcess(['validate', file], dir);
+        const { status } = await runCliInProcess(['validate', file], dir);
         expect(status).toBe(0);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -440,6 +439,31 @@ describe('cli contract (in-process, no build required)', () => {
       const { status, stdout } = runCliDist(['--help']);
       expect(status).toBe(0);
       expect(stdout).toContain('--fail-on-invalid');
+    });
+
+    it('finds the repository from RUSH_INVOKED_FOLDER when it is set, else from cwd', () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-bin-'));
+      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-bin-repo-'));
+      fs.writeFileSync(path.join(repo, 'rush.json'), '{"projects":[]}');
+      try {
+        const env: NodeJS.ProcessEnv = { ...process.env };
+        delete env.RUSH_INVOKED_FOLDER;
+        const spawn = (extra: NodeJS.ProcessEnv) =>
+          spawnSync(process.execPath, [cliPath], {
+            cwd: outside,
+            encoding: 'utf8',
+            env: { ...env, ...extra },
+          });
+        const fromCwd = spawn({});
+        expect(fromCwd.status).toBe(2);
+        expect(fromCwd.stderr).toContain('Could not find rush.json');
+        const fromInvokedFolder = spawn({ RUSH_INVOKED_FOLDER: repo });
+        expect(fromInvokedFolder.status).toBe(2);
+        expect(fromInvokedFolder.stderr).toContain('No deploy scenarios found');
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
     });
   });
 });

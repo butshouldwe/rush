@@ -4,6 +4,8 @@
     {
       "pluginName": "rush-sbom-plugin",
       "description": "Adds the `rush sbom` custom command: one CycloneDX SBOM per rush deploy scenario.",
+      "entryPoint": "./dist/plugin.cjs",
+      "associatedCommands": ["sbom"],
       "commandLineJsonFilePath": "command-line.json"
     }
   ]

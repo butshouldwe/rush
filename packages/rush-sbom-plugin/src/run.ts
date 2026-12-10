@@ -20,7 +20,17 @@ import { guardDefaultOutputDir } from './defaultOutputDir.js';
 import { writeManifest } from './manifest.js';
 
 export interface RunOptions {
+  /**
+   * The folder the command was invoked from. A relative `targetFolder`
+   * resolves here, and without `repoRoot` the Rush repository is found by
+   * walking up from here.
+   */
   cwd: string;
+  /**
+   * The Rush repository root (the folder that holds rush.json). When given,
+   * the repository is read from here instead of being searched for from `cwd`.
+   */
+  repoRoot?: string;
   scenarios?: string[];
   targetFolder?: string;
   out?: string;
@@ -86,13 +96,12 @@ function jobsForScenario(scenario: DeployScenario): SbomJob[] {
 }
 
 export function runSbom(options: RunOptions): RunResult {
-  // Rush runs global commands with cwd = the rush.json folder and records the
-  // user's actual location in RUSH_INVOKED_FOLDER — user-relative paths must
-  // resolve against the latter.
-  const invokedFolder = process.env.RUSH_INVOKED_FOLDER ?? options.cwd;
+  // User-relative paths (--target-folder) resolve against the invoked folder;
+  // repo-relative ones (--out, the default output) against the Rush root.
+  const invokedFolder = options.cwd;
   let repo: RushRepo;
   try {
-    repo = findRushRepo(invokedFolder);
+    repo = findRushRepo(options.repoRoot ?? invokedFolder);
   } catch (err) {
     // Not-in-a-Rush-repo / malformed rush.json is usage/config-shaped (exit
     // 2), not a generation/runtime failure — preserve the original message.

@@ -19,14 +19,12 @@ Options:
                           most one, used as the output name.
   --target-folder <path>  Scan this rush deploy output folder directly,
                           bypassing scenario discovery. Relative paths resolve
-                          from where you invoked the command (Rush sets
-                          RUSH_INVOKED_FOLDER).
+                          from the folder you ran the command in.
   --out <dir>             Output directory (default: common/deploy-sbom;
                           relative paths resolve from the repo root).
   --fail-on-invalid       Exit 3 if any SBOM fails CycloneDX 1.6 validation.
-  --json                  Print the run result as JSON on stdout. Note: \`rush
-                          sbom --json\` is polluted by Rush's own banner - for
-                          machine consumption read manifest.json instead.
+  --json                  Print the run result as JSON on stdout (Rush prints
+                          nothing else there when --json is given).
   -h, --help              Show this help.
 
 Subcommand:
@@ -58,22 +56,41 @@ Exit codes: 0 ok · 1 generation/read failure · 2 usage error · 3 invalid SBOM
 (with --fail-on-invalid) - the same vocabulary applies to \`validate\`.
 `;
 
+/** Where a run happens. Every location `run` uses comes from here. */
+export interface RunContext {
+  /**
+   * The folder the command was invoked from. A relative `--target-folder`
+   * resolves here, and without `repoRoot` the Rush repository is found by
+   * walking up from here.
+   */
+  invokedFolder: string;
+  /**
+   * The Rush repository root (the folder that holds rush.json). A relative
+   * `--out` and the default output directory resolve here.
+   */
+  repoRoot?: string;
+  /** The folder a relative `validate <file>` resolves against. Default: `invokedFolder`. */
+  cwd?: string;
+  /** Default: `process.stdout`. */
+  stdout?: Writable;
+  /** Default: `process.stderr`. */
+  stderr?: Writable;
+}
+
 /**
- * The CLI's testable core: parses argv, runs sbom-rush, and writes to the
- * given streams. Split out of `cli.ts` so unit tests can drive it in-process
- * (no dist build, no child process) while `cli.ts` stays a thin bin shim.
- * The `validate` verb is detected here (mirrors fallow-rush's `mcp` verb at
- * rush-fallow-plugin/src/cliMain.ts) before the no-verb `parseArgs` runs, so a
- * bare `sbom-rush validate <file>` never falls through to the generation
- * path's strict (no-positionals) parser.
+ * The one entry point shared by the `sbom-rush` bin and the `rush sbom`
+ * plugin: parses argv, runs sbom-rush, writes to the context's streams and
+ * resolves to the exit code. It never exits, changes directory or touches
+ * the environment, so it can run inside the Rush process.
+ * The `validate` verb is detected here before the no-verb `parseArgs` runs,
+ * so a bare `sbom-rush validate <file>` never falls through to the
+ * generation path's strict (no-positionals) parser.
  */
-export function cliMain(
-  argv: string[],
-  stdout: Writable = process.stdout,
-  stderr: Writable = process.stderr,
-): number {
+export async function run(argv: string[], context: RunContext): Promise<number> {
+  const stdout = context.stdout ?? process.stdout;
+  const stderr = context.stderr ?? process.stderr;
   if (argv[0] === 'validate') {
-    return runValidate(argv.slice(1), stdout, stderr);
+    return runValidate(argv.slice(1), context.cwd ?? context.invokedFolder, stdout, stderr);
   }
 
   let values: {
@@ -107,8 +124,9 @@ export function cliMain(
   }
 
   try {
-    const run = runSbom({
-      cwd: process.cwd(),
+    const outcome = runSbom({
+      cwd: context.invokedFolder,
+      ...(context.repoRoot === undefined ? {} : { repoRoot: context.repoRoot }),
       scenarios: values.scenario,
       targetFolder: values['target-folder'],
       out: values.out,
@@ -116,12 +134,12 @@ export function cliMain(
     });
 
     if (values.json) {
-      const { results, ...rest } = run;
+      const { results, ...rest } = outcome;
       stdout.write(
         `${JSON.stringify({ ...rest, results: results.map(({ bom: _bom, ...r }) => r) }, null, 2)}\n`,
       );
     } else {
-      for (const result of run.results) {
+      for (const result of outcome.results) {
         if (result.error) {
           stdout.write(`✗ ${result.scenario}: ${result.error}\n`);
           continue;
@@ -139,9 +157,9 @@ export function cliMain(
           if (!field.present) stdout.write(`    NTIA gap: ${field.field} - ${field.detail}\n`);
         }
       }
-      stdout.write(`manifest: ${path.join(run.outDir, 'manifest.json')}\n`);
+      stdout.write(`manifest: ${path.join(outcome.outDir, 'manifest.json')}\n`);
     }
-    return run.exitCode;
+    return outcome.exitCode;
   } catch (err) {
     stderr.write(`sbom-rush: ${err instanceof Error ? err.message : String(err)}\n`);
     return err instanceof UsageError ? 2 : 1;
@@ -164,7 +182,7 @@ export function cliMain(
  *   - missing/extra <file> arg, unknown flag     -> 2 (usage, via UsageError)
  *   - file unreadable or not valid JSON          -> 1 (runtime)
  */
-function runValidate(argv: string[], stdout: Writable, stderr: Writable): number {
+function runValidate(argv: string[], cwd: string, stdout: Writable, stderr: Writable): number {
   let values: { 'fail-on-invalid'?: boolean; json?: boolean; help?: boolean };
   let positionals: string[];
   try {
@@ -199,7 +217,7 @@ function runValidate(argv: string[], stdout: Writable, stderr: Writable): number
       );
     }
 
-    const filePath = path.resolve(positionals[0]!);
+    const filePath = path.resolve(cwd, positionals[0]!);
     let raw: string;
     try {
       raw = fs.readFileSync(filePath, 'utf8');

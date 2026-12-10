@@ -17,8 +17,9 @@ const rushJsonSchema = z.object({
 });
 
 /**
- * Walk up from `startDir` to find rush.json. Rush sets RUSH_INVOKED_FOLDER
- * for global commands; standalone runs walk up from process.cwd().
+ * Walk up from `startDir` to find rush.json. Under `rush sbom` the caller
+ * passes the Rush root itself; the standalone bin walks up from the folder it
+ * was invoked from.
  */
 export function findRushRepo(startDir: string): RushRepo {
   let dir = path.resolve(startDir);
