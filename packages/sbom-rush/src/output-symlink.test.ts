@@ -44,7 +44,11 @@ beforeEach(() => {
   );
   out = path.join(root, 'common/deploy-sbom');
   vi.stubEnv('RUSH_INVOKED_FOLDER', root);
-  vi.mocked(generateSbom).mockReset().mockReturnValue({ attempts: [] });
+  vi.mocked(generateSbom)
+    .mockReset()
+    .mockImplementation(() => {
+      throw new Error('fixture: no SBOM');
+    });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -185,9 +189,8 @@ describe('SBOM default output boundary (F2)', () => {
 
   it.each([false, true])('publishes generated SBOMs with explicitOut=%s', (explicit) => {
     vi.mocked(generateSbom).mockReturnValue({
-      attempts: [],
-      rung: 1,
-      method: 'fixture',
+      generator: 'fixture',
+      notes: [],
       bom: { bomFormat: 'CycloneDX', specVersion: '1.6', version: 1, components: [] },
     });
     if (explicit) link('deploy-sbom');

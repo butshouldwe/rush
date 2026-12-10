@@ -3,12 +3,22 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CdxBom, ExtractorMetadata } from './types.js';
+
+vi.mock('./generate.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./generate.js')>();
+  return { ...actual, generateSbom: vi.fn(actual.generateSbom) };
+});
+import { generateSbom } from './generate.js';
 import { runSbom, scenarioFileBase, UsageError } from './run.js';
-import type { CommandRunner } from './generate.js';
+
+const { generateSbom: realGenerateSbom } =
+  await vi.importActual<typeof import('./generate.js')>('./generate.js');
 
 let tmp: string;
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-run-'));
+  vi.mocked(generateSbom).mockReset().mockImplementation(realGenerateSbom);
 });
 afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -29,8 +39,8 @@ describe('scenarioFileBase (audit N1)', () => {
   });
 });
 
-/** A rush repo where the pnpm ladder is blocked (npm), so runSbom exercises
- * orchestration without spawning pnpm. */
+/** A Rush repo on npm, which sbom-rush refuses once it reaches generation:
+ * the refusal proves runSbom found and read the deploy output first. */
 function writeNpmRepo(): string {
   const repoDir = path.join(tmp, 'repo');
   fs.mkdirSync(path.join(repoDir, 'common', 'config', 'rush'), { recursive: true });
@@ -44,36 +54,45 @@ function writeNpmRepo(): string {
   return repoDir;
 }
 
-/** A rush repo where the pnpm ladder is NOT blocked (pnpm >= 11), so an
- * injected {@link CommandRunner} actually gets exercised instead of every
- * rung reporting "unavailable". */
-function writePnpmRepo(): string {
+/** A Rush repo on pnpm with a v9 workspace lockfile that has one importer per
+ * project and no registry dependencies. */
+function writePnpmRepo(projects: string[] = ['app-a']): string {
   const repoDir = path.join(tmp, 'repo-pnpm');
   fs.mkdirSync(path.join(repoDir, 'common', 'config', 'rush'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'common', 'temp'), { recursive: true });
+  const folders = projects.map((name) => ({
+    packageName: name,
+    projectFolder: path.posix.join('apps', name.replace(/^@[^/]+\//, '')),
+  }));
   fs.writeFileSync(
     path.join(repoDir, 'rush.json'),
-    JSON.stringify({
-      pnpmVersion: '11.11.0',
-      projects: [{ packageName: 'app-a', projectFolder: 'apps/app-a' }],
-    }),
+    JSON.stringify({ pnpmVersion: '11.11.0', projects: folders }),
   );
-  const pnpmBin = path.join(repoDir, 'common', 'temp', 'pnpm-local', 'node_modules', '.bin');
-  fs.mkdirSync(pnpmBin, { recursive: true });
-  fs.writeFileSync(path.join(pnpmBin, 'pnpm'), 'test-only pinned pnpm shim');
+  const importers = folders.map((p) => `  ../../${p.projectFolder}: {}\n`).join('');
+  fs.writeFileSync(
+    path.join(repoDir, 'common', 'temp', 'pnpm-lock.yaml'),
+    `lockfileVersion: '9.0'\nimporters:\n${importers}`,
+  );
+  for (const p of folders) {
+    fs.mkdirSync(path.join(repoDir, p.projectFolder), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, p.projectFolder, 'package.json'),
+      JSON.stringify({ name: p.packageName, version: '1.0.0' }),
+    );
+  }
   return repoDir;
 }
 
 function writeDeployOutput(repoDir: string, folder: string, mainProject: string): string {
   const target = path.join(repoDir, 'common', folder);
-  const projectPath = path.join('apps', mainProject.replace(/^@[^/]+\//, ''));
+  const projectPath = path.posix.join('apps', mainProject.replace(/^@[^/]+\//, ''));
   fs.mkdirSync(path.join(target, projectPath), { recursive: true });
-  fs.writeFileSync(
-    path.join(target, 'extractor-metadata.json'),
-    JSON.stringify({
-      mainProjectName: mainProject,
-      projects: [{ projectName: mainProject, path: projectPath }],
-    }),
-  );
+  const meta: ExtractorMetadata = {
+    mainProjectName: mainProject,
+    projects: [{ projectName: mainProject, path: projectPath }],
+    files: [`${projectPath}/package.json`],
+  };
+  fs.writeFileSync(path.join(target, 'extractor-metadata.json'), JSON.stringify(meta));
   fs.writeFileSync(
     path.join(target, projectPath, 'package.json'),
     JSON.stringify({ name: mainProject, version: '1.0.0' }),
@@ -81,7 +100,64 @@ function writeDeployOutput(repoDir: string, folder: string, mainProject: string)
   return target;
 }
 
-describe('runSbom orchestration (ladder-blocked repo, no pnpm spawned)', () => {
+/** A minimal CycloneDX 1.6 BOM rooted at `mainProject`; `valid: false` drops
+ * the required `bomFormat` so the document fails schema validation. */
+function bomFor(mainProject: string, { valid = true } = {}): CdxBom {
+  const bom: Record<string, unknown> = {
+    bomFormat: 'CycloneDX',
+    specVersion: '1.6',
+    version: 1,
+    metadata: {
+      timestamp: '2026-07-18T00:00:00.000Z',
+      component: {
+        type: 'application',
+        name: mainProject,
+        version: '1.0.0',
+        purl: `pkg:npm/${mainProject}@1.0.0`,
+        'bom-ref': `pkg:npm/${mainProject}@1.0.0`,
+      },
+    },
+    components: [],
+    dependencies: [],
+  };
+  if (!valid) delete bom.bomFormat;
+  return bom as CdxBom;
+}
+
+/** Stand in for generation with a fixed BOM for whichever project is deployed,
+ * for tests about what runSbom does with a generated SBOM. */
+function generateFixedBom(options: { valid?: boolean } = {}): void {
+  vi.mocked(generateSbom).mockImplementation((_repo, _scenario, _target, meta) => ({
+    bom: bomFor(meta.mainProjectName, options),
+    generator: 'fixture',
+    notes: [],
+  }));
+}
+
+const readManifest = (repoDir: string) =>
+  JSON.parse(
+    fs.readFileSync(path.join(repoDir, 'common', 'deploy-sbom', 'manifest.json'), 'utf8'),
+  ) as { scenarios: Record<string, { file: string; sha256: string; generator: string | null }> };
+
+describe('runSbom end to end from the workspace lockfile', () => {
+  it('stamps generator lockfile-v9 and records it in the manifest', () => {
+    const repoDir = writePnpmRepo();
+    const target = writeDeployOutput(repoDir, 'deploy-x', 'app-a');
+    const run = runSbom({ cwd: repoDir, targetFolder: target });
+    expect(run.results[0]?.error).toBeUndefined();
+    expect(run.exitCode).toBe(0);
+    expect(run.results[0]?.generator).toBe('lockfile-v9');
+    expect(run.results[0]?.valid).toBe(true);
+    const props = Object.fromEntries(
+      (run.results[0]?.bom?.metadata?.properties ?? []).map((p) => [p.name, p.value]),
+    );
+    expect(props['sbom-rush:generator']).toBe('lockfile-v9');
+    expect(props).not.toHaveProperty('sbom-rush:ladder-rung');
+    expect(readManifest(repoDir).scenarios['app-a']?.generator).toBe('lockfile-v9');
+  });
+});
+
+describe('runSbom orchestration', () => {
   it('resolves a relative --target-folder against RUSH_INVOKED_FOLDER, not cwd (audit S2)', () => {
     const repoDir = writeNpmRepo();
     writeDeployOutput(repoDir, 'deploy-x', 'app-a');
@@ -89,10 +165,11 @@ describe('runSbom orchestration (ladder-blocked repo, no pnpm spawned)', () => {
     fs.mkdirSync(invoked, { recursive: true });
     process.env.RUSH_INVOKED_FOLDER = invoked;
     const run = runSbom({ cwd: repoDir, targetFolder: '../../common/deploy-x' });
-    // The deploy output was found (attempts recorded), proving resolution
-    // against the invoked folder; generation itself fails (ladder blocked).
-    expect(run.results[0]?.attempts.length).toBeGreaterThan(0);
+    // The deploy output was found and read (the npm refusal comes from
+    // generation, after the metadata), proving resolution against the
+    // invoked folder.
     expect(run.results[0]?.mainProject).toBe('app-a');
+    expect(run.results[0]?.error).toMatch(/uses npm/);
   });
 
   it('routes --target-folder metadata failures through the scenario error path, exit 1 (audit N5)', () => {
@@ -130,21 +207,18 @@ describe('runSbom orchestration (ladder-blocked repo, no pnpm spawned)', () => {
     expect([...byKey.keys()].toSorted()).toEqual(['apps--app-a', 'apps--app-b']);
     // app-a: not deployed → explicit, actionable error naming --project
     expect(byKey.get('apps--app-a')?.error).toMatch(/rush deploy --scenario apps --project app-a/);
-    // app-b: found its deploy output and walked the (blocked) ladder
-    expect(byKey.get('apps--app-b')?.attempts.length).toBeGreaterThan(0);
+    // app-b: found its deploy output and reached generation
+    expect(byKey.get('apps--app-b')?.error).toMatch(/uses npm/);
   });
 
   it('writes scoped-name SBOM keys with flattened filenames in target-folder mode (audit N1)', () => {
     const repoDir = writeNpmRepo();
     const target = writeDeployOutput(repoDir, 'deploy-scoped', '@scope/app');
     const run = runSbom({ cwd: repoDir, targetFolder: target });
-    // ladder blocked → no SBOM written, but the scenario key must be usable:
-    // no crash, and the manifest records the scoped key
-    const manifest = JSON.parse(
-      fs.readFileSync(path.join(repoDir, 'common', 'deploy-sbom', 'manifest.json'), 'utf8'),
-    ) as { scenarios: Record<string, unknown> };
-    expect(Object.keys(manifest.scenarios)).toEqual(['@scope/app']);
-    expect(run.results[0]?.error).toBeDefined(); // blocked ladder, not ENOENT
+    // generation refused → no SBOM written, but the scenario key must be
+    // usable: no crash, and the manifest records the scoped key
+    expect(Object.keys(readManifest(repoDir).scenarios)).toEqual(['@scope/app']);
+    expect(run.results[0]?.error).toMatch(/uses npm/);
     expect(run.results[0]?.error).not.toContain('ENOENT');
   });
 
@@ -159,14 +233,9 @@ describe('runSbom orchestration (ladder-blocked repo, no pnpm spawned)', () => {
       fs.mkdirSync(outDir, { recursive: true });
       fs.writeFileSync(external, 'must remain untouched');
       fs.symlinkSync(external, `${outFile}.${process.pid}.tmp`, 'file');
-      const validBom = JSON.parse(invalidBomJson('app-a')) as Record<string, unknown>;
-      validBom.bomFormat = 'CycloneDX';
+      generateFixedBom();
 
-      const run = runSbom({
-        cwd: repoDir,
-        targetFolder: target,
-        exec: rung1Runner(JSON.stringify(validBom)),
-      });
+      const run = runSbom({ cwd: repoDir, targetFolder: target });
 
       expect(run.exitCode).toBe(0);
       expect(fs.readFileSync(external, 'utf8')).toBe('must remain untouched');
@@ -184,45 +253,30 @@ describe('runSbom SBOM/manifest publication', () => {
     const occupied = path.join(outDir, 'app-a.cdx.json');
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(occupied, 'pre-existing artifact');
-    const bom = JSON.parse(invalidBomJson('app-a')) as Record<string, unknown>;
-    bom.bomFormat = 'CycloneDX';
+    generateFixedBom();
 
-    const run = runSbom({
-      cwd: repoDir,
-      targetFolder: target,
-      exec: rung1Runner(JSON.stringify(bom)),
-    });
+    const run = runSbom({ cwd: repoDir, targetFolder: target });
 
     expect(run.exitCode).toBe(0);
     expect(fs.readFileSync(occupied, 'utf8')).toBe('pre-existing artifact');
-    const manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 'utf8')) as {
-      scenarios: Record<string, { file: string }>;
-    };
-    expect(manifest.scenarios['app-a']?.file).toMatch(/^app-a--[a-f0-9]{64}\.cdx\.json$/);
+    expect(readManifest(repoDir).scenarios['app-a']?.file).toMatch(
+      /^app-a--[a-f0-9]{64}\.cdx\.json$/,
+    );
   });
 
   it('keeps colliding flattened project names in distinct artifacts across runs', () => {
-    const repoDir = writePnpmRepo();
     const firstName = '@a/b__c';
     const secondName = '@a__b/c';
+    const repoDir = writePnpmRepo();
     const firstTarget = writeDeployOutput(repoDir, 'deploy-first', firstName);
     const secondTarget = writeDeployOutput(repoDir, 'deploy-second', secondName);
+    generateFixedBom();
 
-    for (const [target, project] of [
-      [firstTarget, firstName],
-      [secondTarget, secondName],
-    ] as const) {
-      const bom = JSON.parse(invalidBomJson(project)) as Record<string, unknown>;
-      bom.bomFormat = 'CycloneDX';
-      expect(
-        runSbom({ cwd: repoDir, targetFolder: target, exec: rung1Runner(JSON.stringify(bom)) })
-          .exitCode,
-      ).toBe(0);
+    for (const target of [firstTarget, secondTarget]) {
+      expect(runSbom({ cwd: repoDir, targetFolder: target }).exitCode).toBe(0);
     }
 
-    const manifest = JSON.parse(
-      fs.readFileSync(path.join(repoDir, 'common', 'deploy-sbom', 'manifest.json'), 'utf8'),
-    ) as { scenarios: Record<string, { file: string; sha256: string }> };
+    const manifest = readManifest(repoDir);
     const first = manifest.scenarios[firstName]!;
     const second = manifest.scenarios[secondName]!;
     expect(first.file).not.toBe(second.file);
@@ -237,8 +291,7 @@ describe('runSbom SBOM/manifest publication', () => {
   it('records the hash of the exact bytes present after a competing replacement', () => {
     const repoDir = writePnpmRepo();
     const target = writeDeployOutput(repoDir, 'deploy-x', 'app-a');
-    const validBom = JSON.parse(invalidBomJson('app-a')) as Record<string, unknown>;
-    validBom.bomFormat = 'CycloneDX';
+    generateFixedBom();
     const renameSync = fs.renameSync.bind(fs);
     const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
       renameSync(from, to);
@@ -246,73 +299,23 @@ describe('runSbom SBOM/manifest publication', () => {
     });
 
     try {
-      const run = runSbom({
-        cwd: repoDir,
-        targetFolder: target,
-        exec: rung1Runner(JSON.stringify(validBom)),
-      });
-      expect(run.exitCode).toBe(0);
+      expect(runSbom({ cwd: repoDir, targetFolder: target }).exitCode).toBe(0);
     } finally {
       renameSpy.mockRestore();
     }
 
     const outFile = path.join(repoDir, 'common', 'deploy-sbom', 'app-a.cdx.json');
     const actualHash = createHash('sha256').update(fs.readFileSync(outFile)).digest('hex');
-    const manifest = JSON.parse(
-      fs.readFileSync(path.join(repoDir, 'common', 'deploy-sbom', 'manifest.json'), 'utf8'),
-    ) as { scenarios: Record<string, { sha256: string }> };
-    expect(manifest.scenarios['app-a']?.sha256).toBe(actualHash);
+    expect(readManifest(repoDir).scenarios['app-a']?.sha256).toBe(actualHash);
   });
 });
 
-/** A schema-invalid CycloneDX document (a required field, `bomFormat`, is
- * deleted from an otherwise well-formed BOM) that still passes generateSbom's
- * own acceptance gate — the root component name matches `mainProject` and
- * there are no shipped projects to omit — so it reaches validateCycloneDx. */
-function invalidBomJson(mainProject: string): string {
-  const bom: Record<string, unknown> = {
-    bomFormat: 'CycloneDX',
-    specVersion: '1.6',
-    version: 1,
-    metadata: {
-      timestamp: '2026-07-18T00:00:00.000Z',
-      component: {
-        type: 'application',
-        name: mainProject,
-        version: '1.0.0',
-        purl: `pkg:npm/${mainProject}@1.0.0`,
-        'bom-ref': `pkg:npm/${mainProject}@1.0.0`,
-      },
-    },
-    components: [],
-    dependencies: [],
-  };
-  delete bom.bomFormat; // the deleted required field that makes this invalid
-  return JSON.stringify(bom);
-}
-
-/** Answers rung 1 (`pnpm sbom --ignore-workspace`) with the given BOM JSON,
- * exactly as generate.test.ts's `runner()` fake does — copied rather than
- * imported since that helper is local to generate.test.ts. */
-function rung1Runner(bomJson: string): CommandRunner {
-  return (cmd) => {
-    if (cmd.args.length === 1 && cmd.args[0] === '--version')
-      return { status: 0, stdout: '11.11.0\n', stderr: '' };
-    if (cmd.args.includes('--ignore-workspace')) return { status: 0, stdout: bomJson, stderr: '' };
-    throw new Error(`unexpected command in exit-3 fixture: ${cmd.bin} ${cmd.args.join(' ')}`);
-  };
-}
-
-describe('runSbom exit code 3 (audit N7 — --fail-on-invalid, run.ts:185)', () => {
+describe('runSbom exit code 3 (audit N7 — --fail-on-invalid)', () => {
   it('exits 3 when a generated SBOM fails CycloneDX 1.6 validation and --fail-on-invalid is set', () => {
     const repoDir = writePnpmRepo();
     const target = writeDeployOutput(repoDir, 'deploy-x', 'app-a');
-    const run = runSbom({
-      cwd: repoDir,
-      targetFolder: target,
-      failOnInvalid: true,
-      exec: rung1Runner(invalidBomJson('app-a')),
-    });
+    generateFixedBom({ valid: false });
+    const run = runSbom({ cwd: repoDir, targetFolder: target, failOnInvalid: true });
     expect(run.exitCode).toBe(3);
     expect(run.results[0]?.valid).toBe(false);
     expect(run.results[0]?.error).toBeUndefined(); // generation succeeded; only validation failed
@@ -321,11 +324,8 @@ describe('runSbom exit code 3 (audit N7 — --fail-on-invalid, run.ts:185)', () 
   it('records valid:false but exits 0 when --fail-on-invalid is unset (same invalid input)', () => {
     const repoDir = writePnpmRepo();
     const target = writeDeployOutput(repoDir, 'deploy-x', 'app-a');
-    const run = runSbom({
-      cwd: repoDir,
-      targetFolder: target,
-      exec: rung1Runner(invalidBomJson('app-a')),
-    });
+    generateFixedBom({ valid: false });
+    const run = runSbom({ cwd: repoDir, targetFolder: target });
     expect(run.exitCode).toBe(0);
     expect(run.results[0]?.valid).toBe(false);
   });

@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 function result(scenario: string, overrides: Partial<ScenarioResult> = {}): ScenarioResult {
-  return { scenario, mainProject: scenario, attempts: [], ...overrides };
+  return { scenario, mainProject: scenario, ...overrides };
 }
 
 describe('writeManifest ordering', () => {

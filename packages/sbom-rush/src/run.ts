@@ -2,9 +2,9 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { findRushRepo, pnpmLadderRefusal } from './rushRepo.js';
+import { findRushRepo } from './rushRepo.js';
 import { discoverScenarios, readExtractorMetadata, resolveTargetFolder } from './scenarios.js';
-import { generateSbom, type CommandRunner } from './generate.js';
+import { generateSbom } from './generate.js';
 import { stampBom } from './stamp.js';
 import { validateCycloneDx, ntiaMinimumElements } from './validate.js';
 import type { DeployScenario, RushRepo, ScenarioResult } from './types.js';
@@ -25,10 +25,6 @@ export interface RunOptions {
   targetFolder?: string;
   out?: string;
   failOnInvalid?: boolean;
-  /** Injectable command runner threaded through to {@link generateSbom}
-   * (defaults to the real spawn there) — lets tests drive the ladder
-   * deterministically without spawning pnpm/cdxgen. Not exposed on the CLI. */
-  exec?: CommandRunner;
 }
 
 export interface RunResult {
@@ -102,7 +98,6 @@ export function runSbom(options: RunOptions): RunResult {
     // 2), not a generation/runtime failure — preserve the original message.
     throw new UsageError(err instanceof Error ? err.message : String(err));
   }
-  const ladderBlocked = pnpmLadderRefusal(repo);
   const sha = gitSha(repo.rushJsonFolder);
   const explicitOut = options.out !== undefined;
   const selectedDir = path.join(repo.rushJsonFolder, 'common', 'deploy-sbom');
@@ -120,45 +115,34 @@ export function runSbom(options: RunOptions): RunResult {
     scenario: DeployScenario,
     targetFolder?: string,
   ): void => {
-    const result: ScenarioResult = { scenario: key, mainProject: projectName, attempts: [] };
+    const result: ScenarioResult = { scenario: key, mainProject: projectName };
     try {
       const outBase = scenarioFileBase(key);
       const resolvedTarget = targetFolder ?? resolveTargetFolder(repo, scenario, projectName);
       const meta = readExtractorMetadata(resolvedTarget);
       result.mainProject = meta.mainProjectName;
 
-      const outcome = generateSbom(
-        repo,
-        scenario,
-        resolvedTarget,
-        meta,
-        ladderBlocked,
-        options.exec,
-      );
-      result.attempts = outcome.attempts;
-      if (!outcome.bom || outcome.rung === undefined) {
-        result.error = `every ladder rung failed or was unavailable for scenario "${key}"`;
-      } else {
-        const stamped = stampBom(outcome.bom, {
-          scenario: key,
-          mainProject: meta.mainProjectName,
-          gitSha: sha,
-          rung: outcome.rung,
-          method: outcome.method ?? 'unknown',
-          toolVersion: toolVersion(),
-        });
-        const { valid, errors } = validateCycloneDx(stamped);
-        result.valid = valid;
-        result.validationErrors = errors;
-        result.ntia = ntiaMinimumElements(stamped);
-        result.componentCount = stamped.components?.length ?? 0;
-        result.bom = stamped;
+      const outcome = generateSbom(repo, scenario, resolvedTarget, meta);
+      result.generator = outcome.generator;
+      result.notes = outcome.notes;
+      const stamped = stampBom(outcome.bom, {
+        scenario: key,
+        mainProject: meta.mainProjectName,
+        gitSha: sha,
+        generator: outcome.generator,
+        toolVersion: toolVersion(),
+      });
+      const { valid, errors } = validateCycloneDx(stamped);
+      result.valid = valid;
+      result.validationErrors = errors;
+      result.ntia = ntiaMinimumElements(stamped);
+      result.componentCount = stamped.components?.length ?? 0;
+      result.bom = stamped;
 
-        const outFile = path.join(outDir, `${outBase}.cdx.json`);
-        const serialized = `${JSON.stringify(stamped, null, 2)}\n`;
-        result.outFile = outFile;
-        pendingSboms.set(result, serialized);
-      }
+      const outFile = path.join(outDir, `${outBase}.cdx.json`);
+      const serialized = `${JSON.stringify(stamped, null, 2)}\n`;
+      result.outFile = outFile;
+      pendingSboms.set(result, serialized);
     } catch (err) {
       result.error = err instanceof Error ? err.message : String(err);
     }
@@ -192,7 +176,6 @@ export function runSbom(options: RunOptions): RunResult {
       results.push({
         scenario: key,
         mainProject: projectName,
-        attempts: [],
         error: err instanceof Error ? err.message : String(err),
       });
       writeManifest(outDir, sha, results, undefined, { explicitOut });

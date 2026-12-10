@@ -80,8 +80,21 @@ describe('rush sbom (the real custom command, via the autoinstaller)', () => {
     const props = Object.fromEntries(metadata.properties.map((p) => [p.name, p.value]));
     expect(metadata.component.name).toBe('web-app');
     expect(props['sbom-rush:scenario']).toBe('web');
-    expect(props['sbom-rush:ladder-rung']).toBe('2');
-    expect(props['sbom-rush:generator']).toBe('pnpm-sbom-workspace-split-merge');
+    expect(props['sbom-rush:generator']).toBe('lockfile-v9');
+    expect(props).not.toHaveProperty('sbom-rush:ladder-rung');
+    const tools = (bom.metadata as { tools: { components: Array<{ name: string }> } }).tools;
+    expect(tools.components.map((tool) => tool.name)).toEqual(['@butshouldwe/sbom-rush']);
+    // No pnpm process: a recording pnpm first on PATH is never invoked.
+    const shimDir = path.join(testbedRoot, 'tmp', 'pnpm-shim');
+    const calls = path.join(shimDir, 'calls.log');
+    fs.rmSync(shimDir, { recursive: true, force: true });
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.writeFileSync(path.join(shimDir, 'pnpm'), `#!/bin/sh\necho "$@" >> "${calls}"\nexit 1\n`, {
+      mode: 0o755,
+    });
+    const shimmed = { PATH: `${shimDir}${path.delimiter}${process.env.PATH ?? ''}` };
+    expectOk(rush(['sbom', '--scenario', 'web'], shimmed), 'rush sbom, recording pnpm on PATH');
+    expect(fs.existsSync(calls), 'pnpm was invoked').toBe(false);
     expect(props['sbom-rush:git-sha']).toMatch(/^[0-9a-f]{40}$/);
   });
 

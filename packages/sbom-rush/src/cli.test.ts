@@ -7,11 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 // Mocked so the "--json output shape" test below can hand cliMain a
-// synthetic successful RunResult without spawning pnpm/cdxgen or a real
-// `rush deploy` — the fake stands in for the real generation ladder, same
-// spirit as run.test.ts/generate.test.ts's injected CommandRunner, applied
-// at the runSbom boundary since cliMain's signature (argv, stdout, stderr)
-// has no lower-level injection point of its own.
+// synthetic successful RunResult without a real `rush deploy` or lockfile,
+// applied at the runSbom boundary since cliMain's signature (argv, stdout,
+// stderr) takes no runner or generator of its own.
 vi.mock('./run.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./run.js')>();
   return { ...actual, runSbom: vi.fn(actual.runSbom) };
@@ -156,14 +154,8 @@ describe('cli contract (in-process, no build required)', () => {
         {
           scenario: 'web',
           mainProject: 'web-app',
-          attempts: [
-            {
-              rung: 1,
-              method: 'pnpm-sbom-deploy-folder',
-              outcome: 'succeeded',
-              detail: 'acceptance gate passed',
-            },
-          ],
+          generator: 'lockfile-v9',
+          notes: [],
           bom: { bomFormat: 'CycloneDX', specVersion: '1.6', version: 1 },
           outFile: '/repo/common/deploy-sbom/web.cdx.json',
           sha256: 'deadbeef',

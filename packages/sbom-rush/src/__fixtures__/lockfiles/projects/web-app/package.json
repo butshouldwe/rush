@@ -1,0 +1,1 @@
+{"name":"@example/web-app","version":"1.0.0","license":"MIT","description":"Collateral deployable application","dependencies":{"@example/lib-s":"workspace:*","lib-a":"workspace:*","ms":"2.1.3","ms-legacy":"npm:ms@2.1.2"},"devDependencies":{"@example/build-tool":"workspace:*","picocolors":"1.1.1"}}

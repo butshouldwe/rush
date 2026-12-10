@@ -1,0 +1,1 @@
+{"name":"lib-a","version":"1.0.0","license":"MIT OR Apache-2.0","dependencies":{"mri":"1.2.0"},"optionalDependencies":{"kleur":"4.1.5"}}

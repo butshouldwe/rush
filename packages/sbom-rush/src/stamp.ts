@@ -5,14 +5,13 @@ export interface StampInfo {
   scenario: string;
   mainProject: string;
   gitSha: string;
-  rung: number;
-  method: string;
+  generator: string;
   toolVersion: string;
 }
 
 /**
  * §5.3: an SBOM you can trust starts with an SBOM that says how it was made.
- * Adds sbom-rush to metadata.tools, records scenario/project/SHA/rung as
+ * Adds sbom-rush to metadata.tools, records scenario/project/SHA/generator as
  * metadata.properties, and gives the merged document a fresh serial number.
  */
 export function stampBom(bom: CdxBom, info: StampInfo): CdxBom {
@@ -45,8 +44,7 @@ export function stampBom(bom: CdxBom, info: StampInfo): CdxBom {
     { name: 'sbom-rush:scenario', value: info.scenario },
     { name: 'sbom-rush:main-project', value: info.mainProject },
     { name: 'sbom-rush:git-sha', value: info.gitSha },
-    { name: 'sbom-rush:ladder-rung', value: String(info.rung) },
-    { name: 'sbom-rush:generator', value: info.method },
+    { name: 'sbom-rush:generator', value: info.generator },
   ];
 
   return {

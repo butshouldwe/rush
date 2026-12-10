@@ -48,8 +48,7 @@ describe('validateCycloneDx (ajv hard gate, official 1.6 schema)', () => {
       scenario: 'web',
       mainProject: 'web-app',
       gitSha: 'deadbeef',
-      rung: 2,
-      method: 'pnpm-sbom-workspace-split-merge',
+      generator: 'lockfile-v9',
       toolVersion: '0.1.0',
     });
     const { valid, errors } = validateCycloneDx(stamped);
@@ -174,7 +173,7 @@ describe('ntiaMinimumElements (informational, never a gate)', () => {
     expect(report.fields.find((f) => f.field === 'Author of SBOM data')?.present).toBe(true);
   });
 
-  it('does not throw on a component missing `name` (e.g. a cdxgen rung-3 root) — reports a gap instead (finding #18)', () => {
+  it('does not throw on a component missing `name` (a third-party document) — reports a gap instead (finding #18)', () => {
     const bom = minimalBom();
     // Simulate a malformed/partial component the way a real generator can
     // hand us one: no `name` at all, despite the type saying it's required.
@@ -196,8 +195,7 @@ describe('stamping legacy metadata.tools arrays (audit N2)', () => {
       scenario: 'web',
       mainProject: 'web-app',
       gitSha: 'a'.repeat(40),
-      rung: 3,
-      method: 'cdxgen-deploy-folder',
+      generator: 'lockfile-v9',
       toolVersion: '0.1.0',
     });
     const { valid, errors } = validateCycloneDx(stamped);
