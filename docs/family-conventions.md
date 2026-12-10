@@ -1,7 +1,8 @@
 # Plugin family conventions
 
-This is the register for behaviour shared across the four Rush plugins
-(`rush-config-plugin`, `rush-sbom-plugin`, `rush-fallow-plugin`, `rush-worktree-plugin`): what is copied,
+This is the register for behaviour shared across the Rush plugins
+(`rush-config-plugin`, `rush-sbom-plugin`, `rush-fallow-plugin`, `rush-worktree-plugin`,
+`rush-oxfmt-plugin`): what is copied,
 what is pinned by tests, where divergence is deliberate, and what a new plugin
 must do. Update it in the same pull request that changes a registered
 behaviour.

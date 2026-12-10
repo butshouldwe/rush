@@ -66,6 +66,7 @@ jobs:
           --to @butshouldwe/rush-sbom-plugin
           --to @butshouldwe/rush-fallow-plugin
           --to @butshouldwe/rush-worktree-plugin
+          --to @butshouldwe/rush-oxfmt-plugin
       # rush-config-plugin proves permission refusals; root ignores file modes, so it runs unprivileged.
       - name: unit tests (rush-config-plugin, unprivileged)
         run: bash common/scripts/test-unprivileged.sh packages/rush-config-plugin

@@ -1,0 +1,72 @@
+{
+  "name": "@butshouldwe/rush-oxfmt-plugin",
+  "version": "0.0.0",
+  "description": "Rush plugin: oxfmt for a Rush monorepo. Adds `rush oxfmt` and `rush oxfmt-check` for the whole repo, staged files, or files changed since a base ref.",
+  "keywords": [
+    "formatter",
+    "monorepo",
+    "oxc",
+    "oxfmt",
+    "pre-commit",
+    "rush",
+    "rush-plugin"
+  ],
+  "homepage": "https://github.com/butshouldwe/rush/tree/main/packages/rush-oxfmt-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/butshouldwe/rush/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butshouldwe/rush.git",
+    "directory": "packages/rush-oxfmt-plugin"
+  },
+  "files": [
+    "dist",
+    "schemas",
+    "rush-plugin-manifest.json",
+    "command-line.json",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "_phase:build": "tsdown",
+    "_phase:typecheck": "tsc --noEmit",
+    "_phase:lint": "oxlint .",
+    "_phase:test": "vitest run",
+    "_phase:publish-check": "publint --pack npm --strict && attw --pack . --profile esm-only"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.5",
+    "@rushstack/node-core-library": "5.25.4",
+    "@rushstack/rush-sdk": "5.182.1",
+    "@types/node": "22.20.1",
+    "oxfmt": "0.82.0",
+    "oxfmt-floor": "npm:oxfmt@0.55.0",
+    "oxlint": "1.74.0",
+    "publint": "0.3.22",
+    "tsdown": "0.22.9",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  },
+  "peerDependencies": {
+    "oxfmt": ">=0.55.0 <1"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

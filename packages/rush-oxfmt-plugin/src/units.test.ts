@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { argBudget, chunkArgs } from './chunk.js';
+import { parseRawDiff } from './git.js';
+import { compileGlobs, globToRegExp } from './glob.js';
+
+describe('globToRegExp', () => {
+  const cases: Array<[string, string, boolean]> = [
+    ['common/config/**', 'common/config', true],
+    ['common/config/**', 'common/config/rush/command-line.json', true],
+    ['common/config/**', 'common/configs/x.json', false],
+    ['**/pnpm-lock.yaml', 'pnpm-lock.yaml', true],
+    ['**/pnpm-lock.yaml', 'common/autoinstallers/x/pnpm-lock.yaml', true],
+    ['**/pnpm-lock.yaml', 'pnpm-lock.yaml.bak', false],
+    ['a/**/b.ts', 'a/b.ts', true],
+    ['a/**/b.ts', 'a/x/y/b.ts', true],
+    ['a/**/b.ts', 'ab.ts', false],
+    ['src/*.ts', 'src/a.ts', true],
+    ['src/*.ts', 'src/deep/a.ts', false],
+    ['src/?.ts', 'src/a.ts', true],
+    ['src/?.ts', 'src/ab.ts', false],
+    ['**', 'anything/at/all', true],
+    ['./docs/**', 'docs/a.md', true],
+    ['x+(y).ts', 'x+(y).ts', true],
+    ['x+(y).ts', 'xx(y).ts', false],
+  ];
+  it.each(cases)('%s vs %s → %s', (glob, file, expected) => {
+    expect(globToRegExp(glob).test(file)).toBe(expected);
+  });
+
+  it('matches any of several globs', () => {
+    const excluded = compileGlobs(['a/**', 'b/*.ts']);
+    expect(['a/x', 'b/y.ts', 'c/z.ts'].map(excluded)).toEqual([true, true, false]);
+  });
+});
+
+describe('chunkArgs', () => {
+  it('keeps every argument, in order, within the budget', () => {
+    const args = Array.from({ length: 1000 }, (_, i) => `packages/p${i}/src/file-${i}.ts`);
+    const chunks = chunkArgs(args, 2000);
+    expect(chunks.flat()).toEqual(args);
+    for (const chunk of chunks) {
+      expect(chunk.reduce((sum, arg) => sum + arg.length + 3, 0)).toBeLessThanOrEqual(2000);
+    }
+    expect(chunks.length).toBeGreaterThan(1);
+  });
+
+  it('gives an over-long single argument its own chunk instead of dropping it', () => {
+    const long = 'x'.repeat(500);
+    expect(chunkArgs(['a', long, 'b'], 100)).toEqual([['a'], [long], ['b']]);
+  });
+
+  it('returns no chunks for no arguments', () => {
+    expect(chunkArgs([])).toEqual([]);
+  });
+
+  it('uses a smaller budget on Windows, whose command line is capped at 32,767 characters', () => {
+    expect(argBudget('win32')).toBeLessThan(32_767);
+    expect(argBudget('linux')).toBeGreaterThan(argBudget('win32'));
+  });
+});
+
+const record = (oldMode: string, newMode: string, status: string, file: string) =>
+  `:${oldMode} ${newMode} ${'a'.repeat(40)} ${'b'.repeat(40)} ${status}\0${file}\0`;
+
+describe('parseRawDiff', () => {
+  it('keeps regular files and drops symlinks and submodules', () => {
+    const raw = Buffer.from(
+      record('000000', '100644', 'A', 'src/a.ts') +
+        record('100644', '100755', 'M', 'bin/run.js') +
+        record('000000', '120000', 'A', 'link.ts') +
+        record('000000', '160000', 'A', 'vendor/sub'),
+    );
+    expect(parseRawDiff(raw)).toEqual([
+      { path: 'src/a.ts', mode: '100644', oid: 'b'.repeat(40) },
+      { path: 'bin/run.js', mode: '100755', oid: 'b'.repeat(40) },
+    ]);
+  });
+
+  it('keeps paths byte for byte, including spaces, tabs, quotes and newlines', () => {
+    const odd = 'dir with space/tab\there "q" \'s\'\nline.ts';
+    expect(parseRawDiff(Buffer.from(record('000000', '100644', 'A', odd)))[0]?.path).toBe(odd);
+  });
+
+  it('returns nothing for empty output', () => {
+    expect(parseRawDiff(Buffer.alloc(0))).toEqual([]);
+  });
+});

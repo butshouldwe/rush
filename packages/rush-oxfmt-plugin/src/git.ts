@@ -1,0 +1,176 @@
+import { chunkArgs } from './chunk.js';
+import { ExitCode, OxfmtPluginError, type ProcessRunner } from './types.js';
+
+/** Regular files only: symlinks (120000) and submodules (160000) are never formatted. */
+const REGULAR_FILE_MODES = new Set(['100644', '100755']);
+
+/** One staged or changed entry: a repo-relative path plus its blob in the index. */
+export interface IndexEntry {
+  path: string;
+  mode: string;
+  /** Object id of the new side of the diff (the index blob for `--cached`). */
+  oid: string;
+}
+
+/**
+ * Thin, shell-free git client. Every call runs in the Rush repo root with
+ * `--relative` (where git supports it), so paths are relative to `rush.json`
+ * even when the Rush repo is a subfolder of the git working tree.
+ */
+export class Git {
+  constructor(
+    private readonly exec: ProcessRunner,
+    readonly cwd: string,
+  ) {}
+
+  run(args: readonly string[], input?: Buffer): Buffer {
+    const result = this.exec('git', args, { cwd: this.cwd, input });
+    if (result.error) {
+      throw new OxfmtPluginError(`git could not run: ${result.error.message}`);
+    }
+    if (result.status !== 0) {
+      const detail = result.stderr.toString('utf8').trim();
+      throw new OxfmtPluginError(
+        `git ${args[0]} failed (exit ${result.status ?? 'signal'})${detail ? `: ${detail}` : ''}`,
+      );
+    }
+    return result.stdout;
+  }
+
+  /** Like `run`, but returns `undefined` instead of throwing on a non-zero exit. */
+  tryRun(args: readonly string[]): string | undefined {
+    const result = this.exec('git', args, { cwd: this.cwd });
+    if (result.error || result.status !== 0) return undefined;
+    return result.stdout.toString('utf8').trim();
+  }
+
+  assertWorkTree(): void {
+    if (this.tryRun(['rev-parse', '--is-inside-work-tree']) !== 'true') {
+      throw new OxfmtPluginError(`${this.cwd} is not inside a git working tree.`);
+    }
+  }
+
+  /** Staged additions and modifications (renames count as additions). */
+  stagedEntries(): IndexEntry[] {
+    return parseRawDiff(
+      this.run([
+        'diff',
+        '--cached',
+        '--raw',
+        '-z',
+        '--relative',
+        '--no-renames',
+        '--diff-filter=AM',
+        '--no-ext-diff',
+      ]),
+    );
+  }
+
+  /** Paths whose working-tree content differs from the index. */
+  unstagedPaths(): Set<string> {
+    return new Set(
+      splitNul(this.run(['diff', '--name-only', '-z', '--relative', '--no-ext-diff'])),
+    );
+  }
+
+  /** Files that differ between the working tree and `base`, added or modified. */
+  changedEntries(base: string): IndexEntry[] {
+    return parseRawDiff(
+      this.run([
+        'diff',
+        '--raw',
+        '-z',
+        '--relative',
+        '--no-renames',
+        '--diff-filter=AM',
+        '--no-ext-diff',
+        base,
+        '--',
+      ]),
+    );
+  }
+
+  /** Tracked regular files plus untracked files that git does not ignore. */
+  allFiles(): string[] {
+    const tracked = splitNul(this.run(['ls-files', '-z', '--stage']))
+      .map((record) => {
+        // "<mode> <oid> <stage>\t<path>"
+        const tab = record.indexOf('\t');
+        return { mode: record.slice(0, 6), path: record.slice(tab + 1) };
+      })
+      .filter((entry) => REGULAR_FILE_MODES.has(entry.mode))
+      .map((entry) => entry.path);
+    const untracked = splitNul(this.run(['ls-files', '-z', '--others', '--exclude-standard']));
+    return [...new Set([...tracked, ...untracked])];
+  }
+
+  /**
+   * The merge base of `HEAD` and the base ref. The base is `--base`, else the
+   * configured `baseRef`, else the remote default branch that `origin/HEAD`
+   * points at. Never fetches: a run must not touch the network.
+   */
+  mergeBase(explicit: string | undefined): { base: string; mergeBase: string } {
+    const base = explicit ?? this.tryRun(['rev-parse', '--abbrev-ref', 'origin/HEAD']);
+    if (!base || base === 'origin/HEAD') {
+      throw new OxfmtPluginError(
+        'No base ref for --changed. Pass --base <ref>, set "baseRef" in ' +
+          'common/config/rush-plugins/rush-oxfmt-plugin.json, or run ' +
+          '`git remote set-head origin --auto`.',
+      );
+    }
+    const mergeBase = this.tryRun(['merge-base', 'HEAD', base]);
+    if (!mergeBase) {
+      throw new OxfmtPluginError(
+        `No merge base between HEAD and ${base}. If this is a shallow clone, fetch ` +
+          'enough history (for example `fetch-depth: 0` in GitHub Actions).',
+        ExitCode.Usage,
+      );
+    }
+    return { base, mergeBase };
+  }
+
+  readBlob(oid: string): Buffer {
+    return this.run(['cat-file', 'blob', oid]);
+  }
+
+  /** Write `content` as a blob and point the index entry for `path` at it. */
+  replaceIndexBlob(entry: IndexEntry, content: Buffer): void {
+    const oid = this.run(['hash-object', '-w', '--stdin', '--no-filters'], content)
+      .toString('utf8')
+      .trim();
+    this.run(['update-index', '--cacheinfo', `${entry.mode},${oid},${entry.path}`]);
+  }
+
+  /** Re-stage paths. Literal pathspecs, so a file named `:(glob)*` is just a file. */
+  add(paths: readonly string[]): void {
+    for (const chunk of chunkArgs(paths)) {
+      this.run(['--literal-pathspecs', 'add', '--', ...chunk]);
+    }
+  }
+}
+
+export function splitNul(buffer: Buffer): string[] {
+  return buffer
+    .toString('utf8')
+    .split('\0')
+    .filter((part) => part.length > 0);
+}
+
+/**
+ * Parse `git diff --raw -z --no-renames`: each record is
+ * `:<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0`.
+ * Entries that are not regular files on the new side are dropped.
+ */
+export function parseRawDiff(buffer: Buffer): IndexEntry[] {
+  const parts = buffer.toString('utf8').split('\0');
+  const entries: IndexEntry[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const header = parts[i]!;
+    const path = parts[i + 1]!;
+    if (!header.startsWith(':')) continue;
+    const [, newMode, , newOid] = header.slice(1).split(' ');
+    if (!newMode || !newOid || !REGULAR_FILE_MODES.has(newMode)) continue;
+    entries.push({ path, mode: newMode, oid: newOid });
+  }
+  return entries;
+}

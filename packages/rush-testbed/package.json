@@ -2,7 +2,7 @@
   "name": "@butshouldwe/rush-testbed",
   "version": "0.0.0",
   "private": true,
-  "description": "Synthetic Rush monorepo fixture + spawn-based integration harness for the four @butshouldwe Rush plugins. Never published; invokes the plugins, never imports them.",
+  "description": "Synthetic Rush monorepo fixture + spawn-based integration harness for the @butshouldwe Rush plugins. Never published; invokes the plugins, never imports them.",
   "type": "module",
   "scripts": {
     "_phase:typecheck": "tsc --noEmit",
@@ -12,6 +12,7 @@
   "devDependencies": {
     "@butshouldwe/rush-config-plugin": "workspace:*",
     "@butshouldwe/rush-fallow-plugin": "workspace:*",
+    "@butshouldwe/rush-oxfmt-plugin": "workspace:*",
     "@butshouldwe/rush-sbom-plugin": "workspace:*",
     "@butshouldwe/rush-worktree-plugin": "workspace:*",
     "@microsoft/rush": "5.177.2",
@@ -23,5 +24,5 @@
     "typescript": "7.0.2",
     "vitest": "4.1.12"
   },
-  "comment-devDependencies": "The four plugin entries exist for pnpm -r ORDERING only: the harness packs their tarballs, so their builds must finish before this package's tests start (pnpm runs unrelated workspace packages concurrently). The zero-import contract stands: harness code never imports them."
+  "comment-devDependencies": "The plugin entries exist for pnpm -r ORDERING only: the harness packs their tarballs, so their builds must finish before this package's tests start (pnpm runs unrelated workspace packages concurrently). The zero-import contract stands: harness code never imports them."
 }
