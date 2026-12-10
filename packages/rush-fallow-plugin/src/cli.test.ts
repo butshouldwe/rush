@@ -74,6 +74,7 @@ function cliRollup(options: {
     generatedAt: '2026-09-12T14:00:00.000Z',
     gitSha: 'a'.repeat(40),
     changedSince: null,
+    base: null,
     projectsFilter: null,
     monorepo: {
       totalFindings: findings.length,
@@ -84,8 +85,8 @@ function cliRollup(options: {
       rushPlumbing: [],
       unattributed: [],
       accounting: {
-        rootPass: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
-        projectPasses: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+        rootPass: { total: 0, mapped: 0, unsupported: 0, excluded: 0, inherited: 0 },
+        projectPasses: { total: 0, mapped: 0, unsupported: 0, excluded: 0, inherited: 0 },
       },
     },
     projects:
@@ -118,6 +119,7 @@ describe('cli contract (in-process, no build required)', () => {
     expect(status).toBe(0);
     for (const flag of [
       '--changed-since',
+      '--base',
       '--project',
       '--out',
       '--report',
@@ -161,6 +163,21 @@ describe('cli contract (in-process, no build required)', () => {
       expect(stderr).toContain('cannot both be given');
       // proves it errored before findRushRepo ran (would otherwise be the
       // "outside a Rush repo" message, not the flag-conflict one)
+      expect(stderr).not.toContain('Could not find rush.json');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('--base with --changed-since exits 2 without running a scan', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-cli-'));
+    try {
+      const { status, stderr } = await runCliInProcess(
+        ['--base', 'origin/main', '--changed-since', 'HEAD'],
+        tmp,
+      );
+      expect(status).toBe(2);
+      expect(stderr).toContain('--base and --changed-since cannot both be given');
       expect(stderr).not.toContain('Could not find rush.json');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

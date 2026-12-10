@@ -38,6 +38,7 @@ const installedPackage = path.join(
 const fallowRushBin = path.join(autoinstaller, 'node_modules', '.bin', 'fallow-rush');
 const reportDir = path.join(fixtureRoot, 'common', 'temp', 'fallow-rush');
 const subfolderOut = path.join(fixtureRoot, 'common', 'temp', 'fallow-rush-subfolder');
+const baseOut = path.join(fixtureRoot, 'common', 'temp', 'fallow-rush-base');
 const subfolder = path.join(fixtureRoot, 'projects', 'lib-a');
 const goldenFile = path.join(testbedRoot, 'golden', 'fallow-monorepo.json');
 
@@ -60,6 +61,7 @@ beforeAll(() => {
   scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-plugin-testbed-'));
   fs.rmSync(reportDir, { recursive: true, force: true });
   fs.rmSync(subfolderOut, { recursive: true, force: true });
+  fs.rmSync(baseOut, { recursive: true, force: true });
   expectOk(rush(['update-autoinstaller', '--name', 'rush-plugins']), 'rush update-autoinstaller');
   expectOk(rushUpdate(), 'rush update');
 }, 600_000);
@@ -68,6 +70,7 @@ afterAll(() => {
   fs.rmSync(scratch, { recursive: true, force: true });
   fs.rmSync(reportDir, { recursive: true, force: true });
   fs.rmSync(subfolderOut, { recursive: true, force: true });
+  fs.rmSync(baseOut, { recursive: true, force: true });
 });
 
 describe('rush fallow-report through the globalPlugin API', () => {
@@ -147,6 +150,91 @@ describe('rush fallow-report through the globalPlugin API', () => {
     expect(normalizedRollup(path.join(subfolderOut, 'monorepo.json'))).toEqual(
       readJson(goldenFile),
     );
+  });
+});
+
+interface BaseRollup {
+  base: { ref: string; mergeBase: string } | null;
+  monorepo: {
+    totalFindings: number;
+    accounting: { rootPass: { inherited: number }; projectPasses: { inherited: number } };
+  };
+  projects: Array<{ project: string; findings: Array<{ type: string; detail: string }> }>;
+}
+
+/**
+ * Runs `rush fallow-report --base HEAD --fail-on-findings` with `file`
+ * (fixture-relative) edited in the working tree, then restores it. The
+ * working tree is the change: the fixture lives inside the outer repository,
+ * so its commits are not the testbed's to make.
+ */
+function gateWithEdit(file: string, appended: string): { result: RunResult; rollup?: BaseRollup } {
+  const target = path.join(fixtureRoot, file);
+  const original = fs.readFileSync(target, 'utf8');
+  fs.rmSync(baseOut, { recursive: true, force: true });
+  fs.writeFileSync(target, `${original}${appended}`);
+  try {
+    const result = rush([
+      'fallow-report',
+      '--base',
+      'HEAD',
+      '--fail-on-findings',
+      '--out',
+      baseOut,
+    ]);
+    const report = path.join(baseOut, 'monorepo.json');
+    return { result, rollup: fs.existsSync(report) ? readJson<BaseRollup>(report) : undefined };
+  } finally {
+    fs.writeFileSync(target, original);
+  }
+}
+
+const findingsOf = (rollup: BaseRollup | undefined): string[] =>
+  (rollup?.projects ?? []).flatMap((p) =>
+    p.findings.map((f) => `${p.project} ${f.type} ${f.detail}`),
+  );
+
+describe('rush fallow-report --base: the introduced-only gate', () => {
+  it('positive control: a dead export the change adds fails the gate, and only it is reported', () => {
+    const { result, rollup } = gateWithEdit(
+      'projects/lib-a/src/index.js',
+      '\nexport function plantedSinceBase() {\n  return 0;\n}\n',
+    );
+    expect(result.status, result.stderr).toBe(3);
+    expect(`${result.stdout}${result.stderr}`).not.toContain(SHELL_FAILURE);
+    expect(result.stdout).toContain('1 introduced attributed finding');
+    expect(rollup?.base?.ref).toBe('HEAD');
+    expect(findingsOf(rollup)).toEqual([
+      expect.stringMatching(/^lib-a unused-export .*plantedSinceBase/),
+    ]);
+    // The planted findings the golden full scan holds are not reported.
+    expect(readJson<BaseRollup>(goldenFile).monorepo.totalFindings).toBeGreaterThan(1);
+  });
+
+  it('negative control: touching the file with an old dead export passes the gate', () => {
+    const { result, rollup } = gateWithEdit('projects/lib-b/src/index.js', '// touched\n');
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(findingsOf(rollup)).toEqual([]);
+    // Not vacuous: deadHelper was in the changed file, seen and counted.
+    expect(rollup?.monorepo.accounting.rootPass.inherited).toBeGreaterThanOrEqual(1);
+    expect(result.stdout).toMatch(/inherited from the merge base, not reported: [1-9]/);
+  });
+
+  it('exit 2: a --base ref git cannot resolve writes no report', () => {
+    fs.rmSync(baseOut, { recursive: true, force: true });
+    const result = rush([
+      'fallow-report',
+      '--base',
+      'testbed-no-such-ref',
+      '--fail-on-findings',
+      '--out',
+      baseOut,
+    ]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('FALLOW_RUSH_REF_NOT_APPLIED');
+    expect(result.stderr).toContain('--base "testbed-no-such-ref"');
+    expect(fs.existsSync(path.join(baseOut, 'monorepo.json'))).toBe(false);
+    expect(`${result.stdout}${result.stderr}`).not.toContain(SHELL_FAILURE);
   });
 });
 

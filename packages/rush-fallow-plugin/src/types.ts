@@ -38,8 +38,8 @@ export interface ProjectRollup {
  * How a pass's findings were handled, counted in fallow's own units (one
  * entry in a category array). The scan fails with
  * FALLOW_RUSH_ACCOUNTING_MISMATCH unless, for every pass,
- * `mapped + unsupported + excluded === total`, and `total` is fallow's own
- * `total_issues` for that pass.
+ * `mapped + unsupported + excluded + inherited === total`, and `total` is
+ * fallow's own `total_issues` for that pass.
  */
 export interface PassAccounting {
   /** fallow's `total_issues`. */
@@ -53,6 +53,18 @@ export interface PassAccounting {
    * manifest, or only in files the root config does not discover), and
    * reachability categories, which the root pass owns. */
   excluded: number;
+  /** With `--base` only: findings fallow also found at the merge base, so the
+   * change did not introduce them. Counted, never reported. Always 0 without
+   * `--base`. */
+  inherited: number;
+}
+
+/** The comparison an introduced-only run (`--base`) made. */
+export interface BaseComparison {
+  /** The ref given to `--base`, as typed. */
+  ref: string;
+  /** The commit fallow compared against: `git merge-base <ref> HEAD`. */
+  mergeBase: string;
 }
 
 export interface Rollup {
@@ -63,13 +75,18 @@ export interface Rollup {
   /** The `--changed-since` ref, which fallow applied: a run whose ref fallow
    * did not apply fails (FALLOW_RUSH_REF_NOT_APPLIED) and writes no report. */
   changedSince: string | null;
+  /** Set by an introduced-only run (`--base`), else null. Every finding in
+   * the rollup is then one that fallow did not find at `mergeBase`; the ones
+   * it did are counted in `accounting.*.inherited`. Dupes and health are not
+   * computed in this mode. */
+  base: BaseComparison | null;
   /** Project narrowing in effect (--project), or null for a full-repo run.
    * Consumers must treat a non-null value as a partial view. */
   projectsFilter: string[] | null;
   monorepo: {
     /** Distinct problems across attributed findings: a cross-project finding
      * (one cycle) appears in every involved project's rollup but counts once
-     * here and in byType. */
+     * here and in byType. With `base` set, introduced findings only. */
     totalFindings: number;
     byType: Record<string, number>;
     /** Duplication metrics from fallow's dupes.stats (monorepo-wide; not
@@ -203,6 +220,24 @@ export interface FallowCombinedOutput extends FallowEnvelope {
 /** `fallow dead-code --format json` (kind "dead-code"): the check section's
  * fields at the top level. */
 export type FallowDeadCodeOutput = FallowEnvelope & FallowCheckSection;
+
+/**
+ * `fallow audit --format json` (kind "audit", schema_version 15 as of
+ * 3.54.0): the slice an introduced-only run reads. Each entry in `dead_code`
+ * carries `introduced` (true when the base did not report it).
+ */
+export interface FallowAuditOutput extends FallowEnvelope {
+  changed_files_count: Fallow.AuditOutput['changed_files_count'];
+  base_ref: Fallow.AuditOutput['base_ref'];
+  base_snapshot_skipped?: Fallow.AuditOutput['base_snapshot_skipped'];
+  summary: Slice<Fallow.AuditSummary, 'dead_code_issues', 'dead_code_skipped'>;
+  attribution: Slice<
+    Fallow.AuditAttribution,
+    'gate' | 'dead_code_introduced' | 'dead_code_inherited'
+  >;
+  /** Absent when no file changed. */
+  dead_code?: (FallowCheckSection & { schema_version?: number }) | null;
+}
 
 /** fallow's `--format json` failure document (no `kind`, `error: true`). */
 export type FallowErrorOutput = Slice<
