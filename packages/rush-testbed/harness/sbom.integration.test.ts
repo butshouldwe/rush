@@ -9,6 +9,7 @@ import {
   normalizeManifest,
   readJson,
   rush,
+  rushUpdate,
   testbedRoot,
 } from './lib.js';
 
@@ -25,7 +26,7 @@ beforeAll(() => {
   fs.rmSync(sbomOut, { recursive: true, force: true });
 
   expectOk(rush(['update-autoinstaller', '--name', 'rush-plugins']), 'rush update-autoinstaller');
-  expectOk(rush(['update']), 'rush update');
+  expectOk(rushUpdate(), 'rush update');
   expectOk(
     rush(['deploy', '--scenario', 'web', '--target-folder', 'common/deploy-web', '--overwrite']),
     'rush deploy web',
@@ -83,7 +84,7 @@ describe('rush sbom (the real custom command, via the autoinstaller)', () => {
     expect(props['sbom-rush:generator']).toBe('lockfile-v9');
     expect(props).not.toHaveProperty('sbom-rush:ladder-rung');
     const tools = (bom.metadata as { tools: { components: Array<{ name: string }> } }).tools;
-    expect(tools.components.map((tool) => tool.name)).toEqual(['@butshouldwe/sbom-rush']);
+    expect(tools.components.map((tool) => tool.name)).toEqual(['@butshouldwe/rush-sbom-plugin']);
     // No pnpm process: a recording pnpm first on PATH is never invoked.
     const shimDir = path.join(testbedRoot, 'tmp', 'pnpm-shim');
     const calls = path.join(shimDir, 'calls.log');

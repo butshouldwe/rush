@@ -1,0 +1,120 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/command-line.schema.json",
+  "commands": [
+    {
+      "commandKind": "global",
+      "name": "worktree-create",
+      "summary": "Create (or converge) a git worktree with dependencies materialized and agent state bootstrapped",
+      "description": "Creates a worktree (default layout: <parent-of-repo>/.worktrees/<repo>/<branch>; --layout in-repo or the plugin options file selects <repo>/.worktrees/<branch>), materializes dependencies (rush install, sharing the source checkout's pnpm store and build cache), and copies agent state only where common/config/rush-plugins/rush-worktree-plugin.json opts in (Claude trust/permissions/MCP approvals by key, .claude/settings.local.json). A new branch starts from the upstream remote's default branch, fetched first, unless --base, --start-point or \"base.ref\" in the options file names another; the base is recorded in git config. Re-running against an existing same-branch worktree converges it (repairs/completes the bootstrap) instead of refusing. Reports per-stage timings. Rush global commands take no positional arguments, so the branch is passed via --branch (standalone `worktree-rush create <branch>` accepts a positional). This plugin must be installed in an autoinstaller named \"rush-plugins\".",
+      "safeForSimultaneousRushProcesses": true,
+      "autoinstallerName": "rush-plugins",
+      "shellCommand": "worktree-rush create"
+    },
+    {
+      "commandKind": "global",
+      "name": "worktree-remove",
+      "summary": "Remove a worktree created by worktree-create, including its seeded agent state",
+      "description": "The symmetric inverse of worktree-create: performs a read-only dirty-tree and merge-proof preflight, removes the worktree at its layout path, deletes the authorized branch, prunes the seeded ~/.claude.json project entry, and runs `git worktree prune`. The proof shows the merge target (by default the base recorded at create, else the upstream remote's default branch, fetched first) already contains the branch: ancestry, tree equality, or a no-op merge, so squash merges prove without --force. --merged-into names another target; --force bypasses proof and is mutually exclusive with it. Already-absent worktrees/branches are success, not errors. Rush global commands take no positional arguments, so the branch is passed via --branch (standalone `worktree-rush remove <branch>` accepts a positional).",
+      "safeForSimultaneousRushProcesses": true,
+      "autoinstallerName": "rush-plugins",
+      "shellCommand": "worktree-rush remove"
+    }
+  ],
+  "parameters": [
+    {
+      "parameterKind": "string",
+      "longName": "--branch",
+      "argumentName": "NAME",
+      "description": "Branch name for the worktree. Required.",
+      "required": true,
+      "associatedCommands": ["worktree-create", "worktree-remove"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--from",
+      "argumentName": "PATH",
+      "description": "Source checkout to inherit state from (create) or that the worktree belongs to (remove). Default: the repo the command runs in.",
+      "associatedCommands": ["worktree-create", "worktree-remove"]
+    },
+    {
+      "parameterKind": "stringList",
+      "longName": "--to",
+      "argumentName": "PROJECT",
+      "description": "Filtered install: forwarded to `rush install --to <PROJECT>` (repeatable). The checkout stays full; only dependency materialization narrows.",
+      "associatedCommands": ["worktree-create"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--start-point",
+      "argumentName": "REF",
+      "description": "Resolve this local ref and use its commit only when creating a new local branch. Existing branches/worktrees are never moved, and no fetch is performed. Mutually exclusive with --base.",
+      "associatedCommands": ["worktree-create"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--base",
+      "argumentName": "REF",
+      "description": "Base for a new branch. Default: \"base.ref\" in the plugin options file, else the upstream remote's default branch, fetched first. A remote-tracking ref (origin/main) is fetched; HEAD or any other ref resolves locally. Creation-only: existing branches are never moved.",
+      "associatedCommands": ["worktree-create"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--offline",
+      "description": "Never fetch: create from, or prove removal against, the last-known remote-tracking ref.",
+      "associatedCommands": ["worktree-create", "worktree-remove"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--no-install",
+      "description": "Skip dependency materialization (git worktree + state bootstrap only).",
+      "associatedCommands": ["worktree-create"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--no-warm-claude",
+      "description": "Skip the agent-state bootstrap even when the plugin options file opts in to it.",
+      "associatedCommands": ["worktree-create"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--no-share-store",
+      "description": "Do not link the source checkout's pnpm store and build cache into the worktree before installing.",
+      "associatedCommands": ["worktree-create"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--force",
+      "description": "Remove a dirty worktree / delete an unmerged branch (git's own --force semantics).",
+      "associatedCommands": ["worktree-remove"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--merged-into",
+      "argumentName": "REF",
+      "description": "Prove the branch is contained in this ref before removal: ancestry, tree equality, or a no-op merge. Default: the base recorded at create, else \"base.ref\", else the upstream remote's default branch. A remote-tracking ref is fetched first; mutually exclusive with --force.",
+      "associatedCommands": ["worktree-remove"]
+    },
+    {
+      "parameterKind": "choice",
+      "longName": "--layout",
+      "description": "Worktree layout: sibling (<parent-of-repo>/.worktrees/<repo>/<branch>) or in-repo (<repo>/.worktrees/<branch>). Overrides \"layout\" in common/config/rush-plugins/rush-worktree-plugin.json; remove must use the layout create used.",
+      "alternatives": [
+        {
+          "name": "sibling",
+          "description": "Outside the checkout: <parent-of-repo>/.worktrees/<repo>/<branch>."
+        },
+        {
+          "name": "in-repo",
+          "description": "Inside the checkout: <repo>/.worktrees/<branch>. Needs .worktrees/ gitignored."
+        }
+      ],
+      "associatedCommands": ["worktree-create", "worktree-remove"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--json",
+      "description": "Print the stage-timing report as JSON on stdout.",
+      "associatedCommands": ["worktree-create", "worktree-remove"]
+    }
+  ]
+}

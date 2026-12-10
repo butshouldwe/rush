@@ -1,7 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { expectOk, fixtureRoot, gitStatusTestbed, readJson, rush, testbedRoot } from './lib.js';
+import {
+  expectOk,
+  fixtureRoot,
+  gitStatusTestbed,
+  readJson,
+  rush,
+  rushUpdate,
+  testbedRoot,
+} from './lib.js';
 /** Structural slice of fallow-rush's rollup JSON — declared locally because
  * the testbed invokes the plugins and never imports them (PRD §0). */
 interface Rollup {
@@ -35,7 +43,7 @@ beforeAll(() => {
   fs.rmSync(reportDir, { recursive: true, force: true });
   fs.rmSync(scopedReportDir, { recursive: true, force: true });
   expectOk(rush(['update-autoinstaller', '--name', 'rush-plugins']), 'rush update-autoinstaller');
-  expectOk(rush(['update']), 'rush update');
+  expectOk(rushUpdate(), 'rush update');
 }, 600_000);
 
 describe('rush fallow-report (the real custom command, via the autoinstaller)', () => {

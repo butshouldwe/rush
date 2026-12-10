@@ -1,14 +1,16 @@
 # @butshouldwe/rush-testbed (private, never published)
 
-The shared test bed for `@butshouldwe/sbom-rush` and `@butshouldwe/fallow-rush`:
-a deliberately small, deliberately flawed synthetic Rush monorepo plus a
-spawn-based integration harness. The testbed **invokes** the plugins through
+The shared test bed for the four plugins (`@butshouldwe/rush-config-plugin`,
+`@butshouldwe/rush-sbom-plugin`, `@butshouldwe/rush-fallow-plugin` and
+`@butshouldwe/rush-worktree-plugin`): a deliberately small, deliberately
+flawed synthetic Rush monorepo plus a spawn-based integration harness. The testbed **invokes** the plugins through
 Rush's real plugin machinery; it never imports them.
 
 ## The fixture (`fixture/`)
 
-Rush 5.177.2 / pnpm 11.11.0, six projects with planted flaws that serve as
-acceptance criteria:
+Rush 5.177.2 / pnpm 11.11.0, seven projects with planted flaws that serve as
+acceptance criteria. `common/config/rush/rush-plugins.json` registers all four
+plugins from packed tarballs in the `rush-plugins` autoinstaller.
 
 | Plant | Where | Must be caught by |
 |---|---|---|
@@ -18,20 +20,40 @@ acceptance criteria:
 | Circular dependency | `lib-c` ⇄ `lib-d` (declared both ways) | `rush fallow-report` (cross-package, attributed to both) |
 | devDependency `is-odd` | `web-app` | **excluded** from `rush sbom` output |
 | Two deploy scenarios | `deploy-web.json`, `deploy-docs.json` | different component sets in `rush sbom` output |
+| One configuration domain `tool` and its document | `common/config/rush-plugins/rush-config-plugin.json`, `lib-a/config/tool.json` | `rush config-discover` and `rush config-get` |
 
 ## Running
 
+From the repository root:
+
 ```bash
-pnpm test                      # full integration suite (packs plugins, wires
-                               # the autoinstaller, rush update/deploy, runs
-                               # rush sbom + rush fallow-report + MCP handshake)
-UPDATE_GOLDENS=1 pnpm test     # regenerate golden/ (normalized artifacts)
-node harness/benchmark.mjs     # Fallow vs Knip wall-time + parity table
+# full integration suite: packs the four plugins, wires the autoinstaller,
+# rush update/deploy, then runs rush sbom, rush fallow-report, the config and
+# worktree commands, and the MCP handshakes
+node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
+# the same at another Rush version (default: the fixture's rushVersion)
+TESTBED_RUSH_VERSION=5.172.0 node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
+# regenerate golden/ (normalized artifacts)
+UPDATE_GOLDENS=1 node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
+node packages/rush-testbed/harness/benchmark.mjs   # Fallow vs Knip wall-time + parity table
 ```
+
+`TESTBED_RUSH_VERSION` takes an exact version. It has no `RUSH_` prefix because
+Rush refuses to start when it sees a `RUSH_` variable it does not recognize.
+The global setup writes the version into the fixture's `rush.json` (the
+fixture's rush binary then runs that version) and the global teardown restores
+the file. If a run is interrupted, the next run restores it from
+`tmp/fixture-rush.json.orig`. CI runs the suite at the fixture's version and at
+5.172.0.
 
 Every suite ends by asserting `git status` is clean for this package — no
 tool run may mutate the repo (fallow caches, rush install state, and the rush
-plugin store are gitignored for exactly this reason).
+plugin store are gitignored for exactly this reason). The one tracked change
+the harness makes itself, the `rushVersion` pin, is allowed only while it is
+byte-for-byte the committed file with that one value replaced. Under a pin,
+`rush update` also rewrites `common/scripts/install-run*.js` with the copies
+the pinned Rush ships; the harness's `rushUpdate()` puts the committed copies
+straight back, so they never reach a no-mutation check or fallow's rollup.
 
 ## Quirks worth knowing (all receipted in REASONING_RECEIPT-rush.md)
 

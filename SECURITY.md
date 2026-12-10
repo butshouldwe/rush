@@ -25,7 +25,7 @@ from the repo being scanned. Treat mishandling of that embedded data (e.g.
 path traversal in report filenames, injection through project names) as
 in-scope, the same as a defect in the plugin code itself.
 
-`worktree-rush`'s surface is machine-level state, not generated reports:
+`rush-worktree-plugin`'s surface is machine-level state, not generated reports:
 branch name → `git worktree add`, `~/.claude.json` seeding, and the
 `.claude/settings.local.json` copy it performs when bootstrapping a new
 worktree. Treat mishandling there (e.g. branch-name injection into the git

@@ -10,7 +10,7 @@ body:
     id: area
     attributes:
       label: Package / area
-      placeholder: config-rush, sbom-rush, fallow-rush, worktree-rush, rush-testbed, CI, or docs
+      placeholder: rush-config-plugin, rush-sbom-plugin, rush-fallow-plugin, rush-worktree-plugin, rush-testbed, CI, or docs
     validations:
       required: true
   - type: textarea

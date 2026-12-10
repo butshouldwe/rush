@@ -1,0 +1,261 @@
+# @butshouldwe/rush-fallow-plugin
+
+Formerly `@butshouldwe/fallow-rush`. The `fallow-rush` binary and the `rush fallow-report` and `rush fallow-mcp` commands keep their names.
+
+A [Rush](https://rushjs.io) plugin that runs [Fallow](https://www.npmjs.com/package/fallow)
+codebase intelligence across a Rush monorepo with **per-project attribution**.
+Adds the `rush fallow-report` and `rush fallow-mcp` custom commands.
+
+The plugin is integration, not analysis: Fallow is the engine (pinned as a
+dependency, currently 3.54.0 - its bins are resolved from the plugin's own
+node_modules, never PATH), Rush's `rush.json` is the source of truth for what
+a "project" is, and the plugin's job is making findings land on the right
+project.
+
+## Install
+
+Same pattern as its sibling `@butshouldwe/rush-sbom-plugin`: install into an
+autoinstaller named **`rush-plugins`**, register in
+`common/config/rush/rush-plugins.json` (`pluginName: "rush-fallow-plugin"`),
+then `rush update-autoinstaller --name rush-plugins` and one `rush update`.
+
+## Use
+
+```bash
+rush fallow-report                          # full two-pass scan, reports written
+rush fallow-report --project web-app        # narrow to named project(s)
+rush fallow-report --changed-since main     # PR mode: only files changed since ref
+rush fallow-report --fail-on-findings       # CI gate: exit 3 when findings exist
+rush fallow-report --json                   # rollup JSON on stdout
+rush fallow-report --out reports/fallow     # override report dir (default common/temp/fallow-rush)
+rush fallow-report --concurrency 50%        # project passes at once (default: RUSH_PARALLELISM, else all cores)
+rush fallow-report --pass-timeout 120       # seconds per Fallow run before it is killed (default 600)
+```
+
+### Command names (why not `rush fallow`)
+
+Until 0.2.0 the scan command was `rush fallow`. Rush refuses to load a repo
+whose command-line definitions declare one name twice, and a repo that already
+runs Fallow per project tends to have a phased command called `fallow` of its
+own (the first adopter, a 350-project monorepo, does). The plugin can't win
+that collision without making the consumer rename their command, so it takes
+the descriptive name instead. `fallow-report` says what it does: it writes a
+report and changes no code.
+
+`rush fallow-mcp` keeps its name. It is only a Rush command name. It does not
+put a `fallow-mcp` binary on anyone's `PATH`, so a consumer whose agent
+configs already run `fallow-mcp` from `PATH` (often from a project-level
+`fallow` devDependency) keeps running that binary. The two can be different
+Fallow versions. To get the plugin's pinned server, exec the autoinstaller bin
+as shown in [HERMES-WIRING.md](./HERMES-WIRING.md).
+
+### Living beside a repo that pins another Fallow
+
+The plugin's Fallow is resolved from the plugin's own `node_modules` in the
+`rush-plugins` autoinstaller, never from `PATH` or from a project. A repo
+whose projects pin `fallow@^2` keeps running 2.x in its own scripts, and
+`rush fallow-report` runs the plugin's 3.54.0. Nothing is shared and neither
+install changes the other. The two engines do read the same repository
+config, and they don't read it the same way:
+
+- **Counts aren't comparable.** Different engine versions report different
+  totals on the same tree, so don't diff a 2.x baseline against a
+  `fallow-report` rollup.
+- **Globs.** From Fallow 3.34.0 a single `*` in a config glob stays within
+  one path segment; before that (all of 2.x) it crosses `/`. A root
+  `.fallowrc.json` written for 2.x can match fewer files under the plugin's
+  3.54.0: `scripts/*.mjs` no longer reaches `scripts/nested/run.mjs`. Writing
+  `**` wherever a glob must reach a subfolder is correct under every version.
+  Earlier releases of this plugin pinned 3.6.0, which still had the 2.x
+  behavior.
+- **Large monorepos: why the pin is 3.54.0.** In a repo with 200 or more
+  workspaces, Fallow before 3.42.0 can fail to compile its plugin entry globs
+  (`error building NFA` on stderr) and then report test files, pages and
+  config files as unused
+  ([fallow-rs/fallow#4387](https://github.com/fallow-rs/fallow/pull/4387)).
+  3.6.0, which earlier releases of this plugin pinned, was affected and said
+  nothing. A consumer whose own projects pin an older Fallow still is.
+  Measured (Steve Dalonzo / Apple-silicon Mac / 2026-12-07, 3.54.0 column
+  2026-12-08 / a synthetic repo with six framework plugins per workspace and
+  one plugin-only entry file per plugin, `fallow dead-code --format json`):
+
+  | Workspaces | 3.6.0 unused files | 3.41.0 unused files | 3.54.0 unused files |
+  | --- | --- | --- | --- |
+  | 5 | 0 | 0 | 0 |
+  | 150 | 750, no warning | 750, `error building NFA` | 0 |
+  | 220 | 1,100, no warning | 1,100, `error building NFA` | 0 |
+
+  Every file in the synthetic repo is reachable, so any nonzero count is
+  false. The threshold depends on how many plugin globs each workspace adds,
+  so it can sit below 200.
+
+Reports: `monorepo.{json,md}` plus `projects/<name>.{json,md}` - findings
+attributed to Rush projects, with Rush plumbing (`common/*`: generated
+scripts, autoinstallers, the temp workspace) excluded from project rollups and
+reported separately. Scoped names flatten to one path segment
+(`@scope/pkg` → `projects/@scope__pkg.json`), and each run rebuilds
+`projects/` from scratch so stale files never sit beside fresh ones - guarded
+so it never happens silently (see below).
+
+Semantics worth knowing:
+
+- **Fail closed**: a run either reports what Fallow found or fails with a
+  stable code; it never reports zero findings because Fallow could not run.
+  Every Fallow response must be a JSON report of the expected kind, at the
+  schema version this build reads, with exit code 0 or 1. Fallow's error
+  document (an invalid `.fallowrc.json`, say) is
+  `FALLOW_RUSH_ENGINE_ERROR`, exit 1, with Fallow's message. A
+  `--changed-since` ref that Fallow could not apply (unknown ref, shallow
+  clone) is `FALLOW_RUSH_REF_NOT_APPLIED`, exit 2: Fallow analysed the whole
+  repository instead, so no report is written rather than one labelled with a
+  scope it does not have. Both hold with or without `--fail-on-findings`.
+- **Accounting**: every finding Fallow counts in a pass's `total_issues` is
+  mapped to a finding, listed under `monorepo.unsupported`, or excluded with a
+  count. `monorepo.accounting` records the four numbers per pass, and a pass
+  whose categories do not add up to Fallow's total fails with
+  `FALLOW_RUSH_ACCOUNTING_MISMATCH` (exit 1). The category list comes from the
+  pinned Fallow's own `issue-registry.json`, so a category a later Fallow adds
+  shows up as unsupported. Unused `devDependencies` and `optionalDependencies`
+  are mapped (`unused-dev-dependency`, `unused-optional-dependency`).
+- **Counting**: `monorepo.totalFindings`/`byType` count *distinct problems* -
+  a cross-package cycle appears in every involved project's rollup but counts
+  once at the monorepo level.
+- **`--project` narrows** the project rollups, the aggregate counts, and the
+  `--fail-on-findings` gate. The monorepo-wide sections (dupes, health,
+  plumbing) and the root pass's cost are unaffected; the rollup records the
+  narrowing in `projectsFilter`, so a partial view is always labeled.
+- **Clobber guard (closes [issue #5](https://github.com/butshouldwe/rush/issues/5))**:
+  a scoped run (`--project` and/or `--changed-since`) that would land on top
+  of a report recorded for a *different* `--project` scope refuses (exit 2)
+  instead of silently dropping the other scope's project files when
+  `projects/` is rebuilt. Full (unscoped) runs always bypass this scope check -
+  a full snapshot supersedes anything that was there before. Escape hatches:
+  pass `--out <fresh-dir>` for this run, or delete the existing report
+  directory if you mean to replace it. `writeReports` also refuses to delete a non-empty
+  `projects/` directory unless the adjacent `monorepo.json` is a regular file
+  with a valid fallow-rush ownership record - it will never recursively delete
+  files this plugin didn't write.
+- **`--out`** (default `common/temp/fallow-rush`; `--report` is a deprecated
+  alias, kept for one release - passing both errors). All report files are
+  written atomically through exclusive, unpredictable temp files (temp +
+  rename), while a report-directory lock serializes writers; Rush also holds
+  its repository lock for `rush fallow-report`.
+- **Default path safety**: without `--out` or `--report`, a symlink at the
+  Rush root, `common`, `common/temp`, or `common/temp/fallow-rush` refuses
+  with exit 1 before scanning or writing. This includes dangling links and
+  links inside the root. Explicit output paths remain caller-selected.
+  `writeReports` applies the same check to a conventional default path unless
+  `explicitOut` is true; other API destinations remain caller-selected.
+  This protects against checkout content, not concurrent directory swaps.
+- **Machine consumption**: `rush fallow-report --json` is polluted by Rush's own
+  stdout banner. Pipe-friendly options: exec the autoinstaller bin directly
+  (`common/autoinstallers/rush-plugins/node_modules/.bin/fallow-rush --json`)
+  or read `<report-dir>/monorepo.json`.
+- **Scale**: Fallow's native binary is verified once per scan, with Fallow's
+  own verifier (Ed25519, ML-DSA-65 and SHA-256, or a SHA-256 against its
+  cached verdict), before any pass runs; a
+  binary that fails is never run (`FALLOW_RUSH_ENGINE_ERROR`). The root pass
+  then runs alone, and the per-project passes run in a bounded pool
+  (`--concurrency`, parsed like Rush's `--parallelism`: an integer, `50%`, or
+  `max`; default `RUSH_PARALLELISM`, else the core count, less one on
+  Windows), each with one thread and no incremental cache, so projects no
+  longer get a `.fallow/` directory (the root pass still writes one at the
+  repository root). Every Fallow run has a deadline (`--pass-timeout`,
+  default 600 s); a run past it is killed and the scan fails with
+  `FALLOW_RUSH_TIMEOUT`. Reports are byte-identical to the serial path: the
+  library's `scan()` is that serial reference, `scanPooled()` is what the CLI
+  runs, and a test compares the two on real Fallow output.
+  `bench/pooled-scan.mjs` reproduces the timing on a generated repo.
+
+## Exit codes
+
+Shared with `@butshouldwe/rush-sbom-plugin` - both tools use one family vocabulary:
+
+| Exit | Meaning |
+|---|---|
+| `0` | ok |
+| `1` | runtime failure: Fallow failed or returned no usable result, a pass ran past `--pass-timeout`, a pass's findings do not add up to Fallow's total, or the scan or report write failed |
+| `2` | usage/config error (bad flags or `RUSH_PARALLELISM`, outside a Rush repo, `--out`+`--report` both given, scope-clobber refusal), or Fallow could not apply `--changed-since` |
+| `3` | gate tripped - `--fail-on-findings` found attributed findings or nonempty unsupported categories |
+
+Scan failures print a stable code before the message
+(`fallow-rush: FALLOW_RUSH_ENGINE_ERROR: …`); library callers of `scan()` and `scanPooled()` get
+a `FallowRushError` with `code` and `exitCode`:
+
+| Code | Exit | Meaning | Next step |
+|---|---|---|---|
+| `FALLOW_RUSH_ENGINE_ERROR` | 1 | Fallow's binary is missing or failed verification, or Fallow failed, printed no JSON, exited with a code other than 0 or 1, or returned the wrong kind of report or an unknown schema version | Read Fallow's message; fix the config it names, or reinstall so the installed Fallow is the pinned, verified one |
+| `FALLOW_RUSH_REF_NOT_APPLIED` | 2 | Fallow ignored `--changed-since` | Fetch the ref (CI: full history), or drop the flag |
+| `FALLOW_RUSH_ACCOUNTING_MISMATCH` | 1 | A pass's categories do not add up to Fallow's total | The installed Fallow does not match the pin; reinstall the autoinstaller |
+| `FALLOW_RUSH_TIMEOUT` | 1 | A Fallow run took longer than `--pass-timeout` and was killed | Raise `--pass-timeout`; the message names the run and directory |
+
+## The two-pass model (why not just run fallow once?)
+
+Verified against a real Rush fixture:
+
+- **Root pass** (fallow at the repo root): the only pass that can judge
+  reachability - unused exports ("does *anything in the monorepo* import
+  this?"), unused files, cross-package import cycles. Fallow discovers Rush
+  workspaces natively.
+- **Per-project pass** (`fallow dead-code --unused-deps --unlisted-deps
+  --unlisted-binaries` in each project): package.json dependency hygiene
+  (unused, unlisted, dev-in-prod dependencies), which a root run doesn't
+  compute when the root has no `package.json` (the Rush layout). It is
+  restricted to those categories because a lone project can't see its
+  consumers; reachability is the root pass's job.
+
+Fallow run from a project folder still reads the root `.fallowrc.json`, but
+matches its root-relative globs against project-relative paths, so root
+`ignorePatterns` stop matching there. The plugin therefore keeps a
+project-pass finding only where the root pass would see it: declared in the
+project's own `package.json` (not a nested one, such as a test fixture's), or
+imported from a file the root pass discovers (`fallow list --files` at the
+root, run only when a project pass reports an import site). The rest is
+excluded and counted in `monorepo.accounting.projectPasses.excluded`. One gap
+remains: a dependency imported only from a root-ignored file still looks used
+to the project pass, so it is not reported as unused.
+
+Recommended root config for a Rush repo (`.fallowrc.json`):
+
+```jsonc
+{
+  "includeEntryExports": true,        // library entry exports are analyzable -
+                                      // fallow sees their in-repo consumers
+  "ignoreExports": [                  // app entries are your public surface
+    { "file": "apps/*/src/index.*", "exports": ["*"] }
+  ]
+}
+```
+
+## PR feedback
+
+`--changed-since <ref>` is passed straight through to Fallow's changed-mode
+(v1). Fallow's own sticky-comment CI surface (`fallow ci post-pr-comment` and
+friends) is configuration passthrough - nothing is reimplemented here;
+platform specifics are your CI's concern. A Rush-native change-detection
+adapter (Rush's changed-projects analysis feeding the scan set) is a
+documented seam with a stub in `src/changeDetection.ts`, deliberately not
+implemented against a synthetic fixture.
+
+## MCP (agents get repo-truth nearly free)
+
+`fallow-rush mcp` (and `rush fallow-mcp` for interactive smoke tests) is a
+thin exec passthrough to Fallow's **bundled** MCP server - no wrapping, no
+re-serving. For agent configs, exec the autoinstaller bin directly; Rush's
+stdout banner breaks MCP framing through `rush fallow-mcp`. The verified
+`mcpServers` snippet lives in [HERMES-WIRING.md](./HERMES-WIRING.md)
+(paste-only; this plugin never writes to any agent's configuration).
+
+## Deliberately not exposed
+
+`fallow fix` / auto-remediation. This plugin reports; humans and their agents
+decide what to delete.
+
+## Requirements
+
+Node ≥ 22 · a Rush repository (any package manager - the scan doesn't touch
+installs; git required for `--changed-since`).
+
+## License
+
+MIT

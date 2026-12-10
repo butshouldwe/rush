@@ -13,7 +13,7 @@
       "components": [
         {
           "type": "application",
-          "name": "@butshouldwe/sbom-rush",
+          "name": "@butshouldwe/rush-sbom-plugin",
           "version": "0.1.3"
         }
       ]

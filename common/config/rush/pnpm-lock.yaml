@@ -18,7 +18,7 @@ importers:
 
   .: {}
 
-  ../../packages/config-rush:
+  ../../packages/rush-config-plugin:
     dependencies:
       '@rushstack/rig-package':
         specifier: 0.7.3
@@ -49,7 +49,7 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
 
-  ../../packages/fallow-rush:
+  ../../packages/rush-fallow-plugin:
     dependencies:
       fallow:
         specifier: 3.54.0
@@ -83,40 +83,7 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
 
-  ../../packages/rush-testbed:
-    devDependencies:
-      '@butshouldwe/fallow-rush':
-        specifier: workspace:*
-        version: link:../fallow-rush
-      '@butshouldwe/sbom-rush':
-        specifier: workspace:*
-        version: link:../sbom-rush
-      '@microsoft/rush':
-        specifier: 5.177.2
-        version: 5.177.2(@types/node@22.20.1)(supports-color@8.1.1)
-      '@rushstack/mcp-server':
-        specifier: 0.4.21
-        version: 0.4.21(@types/node@22.20.1)(supports-color@8.1.1)
-      '@types/node':
-        specifier: 22.20.1
-        version: 22.20.1
-      fallow:
-        specifier: 3.54.0
-        version: 3.54.0
-      knip:
-        specifier: 6.27.0
-        version: 6.27.0
-      oxlint:
-        specifier: 1.74.0
-        version: 1.74.0
-      typescript:
-        specifier: 7.0.2
-        version: 7.0.2
-      vitest:
-        specifier: 4.1.12
-        version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
-
-  ../../packages/sbom-rush:
+  ../../packages/rush-sbom-plugin:
     dependencies:
       ajv:
         specifier: 8.20.0
@@ -126,7 +93,7 @@ importers:
         version: 3.0.1(ajv@8.20.0)
       js-yaml:
         specifier: ^5.2.2
-        version: 5.2.2
+        version: 5.5.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -153,7 +120,46 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
 
-  ../../packages/worktree-rush:
+  ../../packages/rush-testbed:
+    devDependencies:
+      '@butshouldwe/rush-config-plugin':
+        specifier: workspace:*
+        version: link:../rush-config-plugin
+      '@butshouldwe/rush-fallow-plugin':
+        specifier: workspace:*
+        version: link:../rush-fallow-plugin
+      '@butshouldwe/rush-sbom-plugin':
+        specifier: workspace:*
+        version: link:../rush-sbom-plugin
+      '@butshouldwe/rush-worktree-plugin':
+        specifier: workspace:*
+        version: link:../rush-worktree-plugin
+      '@microsoft/rush':
+        specifier: 5.177.2
+        version: 5.177.2(@types/node@22.20.1)(supports-color@8.1.1)
+      '@rushstack/mcp-server':
+        specifier: 0.4.21
+        version: 0.4.21(@types/node@22.20.1)(supports-color@8.1.1)
+      '@types/node':
+        specifier: 22.20.1
+        version: 22.20.1
+      fallow:
+        specifier: 3.54.0
+        version: 3.54.0
+      knip:
+        specifier: 6.27.0
+        version: 6.27.0
+      oxlint:
+        specifier: 1.74.0
+        version: 1.74.0
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 4.1.12
+        version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
+
+  ../../packages/rush-worktree-plugin:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 0.18.5
@@ -2145,6 +2151,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:

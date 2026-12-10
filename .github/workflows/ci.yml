@@ -63,19 +63,33 @@ jobs:
       - name: unit tests (plugins only)
         run: >-
           node common/scripts/install-run-rush.js test
-          --to @butshouldwe/sbom-rush
-          --to @butshouldwe/fallow-rush
-          --to @butshouldwe/worktree-rush
-      # config-rush proves permission refusals; root ignores file modes, so it runs unprivileged.
-      - name: unit tests (config-rush, unprivileged)
-        run: bash common/scripts/test-unprivileged.sh packages/config-rush
+          --to @butshouldwe/rush-sbom-plugin
+          --to @butshouldwe/rush-fallow-plugin
+          --to @butshouldwe/rush-worktree-plugin
+      # rush-config-plugin proves permission refusals; root ignores file modes, so it runs unprivileged.
+      - name: unit tests (rush-config-plugin, unprivileged)
+        run: bash common/scripts/test-unprivileged.sh packages/rush-config-plugin
       - name: publish checks (publint + attw)
         run: node common/scripts/install-run-rush.js publish-check
   # Integration lane: the testbed spawns the fixture's own rush against a
   # nested Rush workspace, so it caches the fixture's pnpm-store separately.
-  integration:
+  # It runs once at the fixture's own Rush version and once at Rush 5.172.0,
+  # the planned support floor. TESTBED_RUSH_VERSION selects the version
+  # (empty = the fixture's rushVersion); the harness restores rush.json after.
+  integration-lane:
+    name: integration (${{ matrix.lane }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: fixture Rush version
+            rush-version: ''
+          - lane: Rush 5.172.0
+            rush-version: '5.172.0'
+    env:
+      TESTBED_RUSH_VERSION: ${{ matrix.rush-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,8 +103,8 @@ jobs:
             common/temp/pnpm-store
             ~/.rush
             packages/rush-testbed/fixture/common/temp/pnpm-store
-          key: rush-integration-${{ hashFiles('common/config/rush/pnpm-lock.yaml', 'packages/rush-testbed/fixture/common/config/rush/pnpm-lock.yaml') }}
-          restore-keys: rush-integration-
+          key: rush-integration-${{ matrix.rush-version || 'fixture' }}-${{ hashFiles('common/config/rush/pnpm-lock.yaml', 'packages/rush-testbed/fixture/common/config/rush/pnpm-lock.yaml') }}
+          restore-keys: rush-integration-${{ matrix.rush-version || 'fixture' }}-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: common/temp/build-cache
@@ -102,3 +116,16 @@ jobs:
         run: node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
       - name: §0 no-mutation rule
         run: test -z "$(git status --porcelain packages/rush-testbed)"
+  # The ruleset on main requires a check named `integration`. A matrix job reports
+  # one check per lane, so this job reports the single required check, and it
+  # passes only when every lane passed.
+  integration:
+    needs: integration-lane
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every integration lane passed
+        env:
+          LANES: ${{ needs.integration-lane.result }}
+        run: test "$LANES" = success

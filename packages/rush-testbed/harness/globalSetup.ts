@@ -1,4 +1,4 @@
-import { packAllPlugins } from './lib.js';
+import { packAllPlugins, pinFixtureRushVersion } from './lib.js';
 
 /**
  * Runs once before any `*.integration.test.ts` file, instead of being
@@ -7,12 +7,23 @@ import { packAllPlugins } from './lib.js';
  * tree). `fileParallelism: false` in `vitest.config.ts` is load-bearing for
  * this to be safe — see the comment there.
  *
+ * It also pins the fixture's Rush version when TESTBED_RUSH_VERSION is
+ * set. The returned teardown restores the fixture rush.json after the last
+ * file, so a run never leaves the tree modified.
+ *
  * Each integration file still owns its own `rush update-autoinstaller`/
  * `rush update`/`rush deploy` calls in its own `beforeAll` — those are
  * per-file state (some files skip `rush update`, relying on an earlier
  * file having already run it under `fileParallelism: false`), not shared
  * setup, and stay put.
  */
-export function setup(): void {
-  packAllPlugins();
+export function setup(): () => void {
+  const restoreRushJson = pinFixtureRushVersion();
+  try {
+    packAllPlugins();
+  } catch (err) {
+    restoreRushJson();
+    throw err;
+  }
+  return restoreRushJson;
 }

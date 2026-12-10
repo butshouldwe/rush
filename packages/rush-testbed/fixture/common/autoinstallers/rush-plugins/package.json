@@ -3,7 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "dependencies": {
-    "@butshouldwe/sbom-rush": "file:../../../../tmp/butshouldwe-sbom-rush-0.1.3.tgz",
-    "@butshouldwe/fallow-rush": "file:../../../../tmp/butshouldwe-fallow-rush-0.2.0.tgz"
+    "@butshouldwe/rush-config-plugin": "file:../../../../tmp/butshouldwe-rush-config-plugin-0.2.1.tgz",
+    "@butshouldwe/rush-sbom-plugin": "file:../../../../tmp/butshouldwe-rush-sbom-plugin-0.1.3.tgz",
+    "@butshouldwe/rush-fallow-plugin": "file:../../../../tmp/butshouldwe-rush-fallow-plugin-0.2.0.tgz",
+    "@butshouldwe/rush-worktree-plugin": "file:../../../../tmp/butshouldwe-rush-worktree-plugin-0.3.0.tgz"
   }
 }

@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Renamed from `@butshouldwe/sbom-rush` to `@butshouldwe/rush-sbom-plugin`, following Rush's `rush-*-plugin` naming. The plugin name is now `rush-sbom-plugin`.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-sbom-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-sbom-plugin",
+  "email": "chief@butshouldwe.com"
+}

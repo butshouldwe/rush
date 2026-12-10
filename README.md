@@ -9,11 +9,15 @@ the private testbed that integration-tests them against real Rush machinery.
 
 | Package | What it does |
 |---|---|
-| [`@butshouldwe/config-rush`](packages/config-rush/README.md) | Rig-aware project configuration discovery, validation, explanation, and safe authoring |
-| [`@butshouldwe/sbom-rush`](packages/sbom-rush/README.md) | `rush sbom` — one CycloneDX SBOM per deployed artifact from `rush deploy` output |
-| [`@butshouldwe/fallow-rush`](packages/fallow-rush/README.md) | `rush fallow-report` — Fallow codebase intelligence with per-project attribution; also exposes Fallow's bundled MCP server |
-| [`@butshouldwe/worktree-rush`](packages/worktree-rush/README.md) | `rush worktree-create` — fast, fully-inherited git worktrees (git worktree + dependency materialization + agent-state bootstrap) |
+| [`@butshouldwe/rush-config-plugin`](packages/rush-config-plugin/README.md) | Rig-aware project configuration discovery, validation, explanation, and safe authoring |
+| [`@butshouldwe/rush-sbom-plugin`](packages/rush-sbom-plugin/README.md) | `rush sbom` — one CycloneDX SBOM per deployed artifact from `rush deploy` output |
+| [`@butshouldwe/rush-fallow-plugin`](packages/rush-fallow-plugin/README.md) | `rush fallow-report` — Fallow codebase intelligence with per-project attribution; also exposes Fallow's bundled MCP server |
+| [`@butshouldwe/rush-worktree-plugin`](packages/rush-worktree-plugin/README.md) | `rush worktree-create` — fast, fully-inherited git worktrees (git worktree + dependency materialization + agent-state bootstrap) |
 | [`rush-testbed`](packages/rush-testbed/README.md) | private — synthetic Rush monorepo fixture + spawn-based integration harness; invokes the plugins, never imports them |
+
+The packages follow Rush's `rush-*-plugin` naming. They were published as
+`@butshouldwe/<name>-rush` before; the `<name>-rush` binaries and the `rush`
+command names are unchanged.
 
 ## Install
 

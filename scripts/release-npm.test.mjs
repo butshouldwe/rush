@@ -27,10 +27,10 @@ const workflowPath = join(root, '.github/workflows/publish.yml');
 const REPO = 'butshouldwe/rush';
 // Publish order matters: dependencies first, then the umbrella package.
 const RELEASE_PACKAGES = [
-  'packages/config-rush',
-  'packages/fallow-rush',
-  'packages/sbom-rush',
-  'packages/worktree-rush',
+  'packages/rush-config-plugin',
+  'packages/rush-fallow-plugin',
+  'packages/rush-sbom-plugin',
+  'packages/rush-worktree-plugin',
 ];
 const fixtureHome = scratch();
 
