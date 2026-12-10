@@ -3,6 +3,7 @@ import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   expectOk,
+  fixtureRushVersion,
   gitStatusTestbed,
   packPlugin,
   run,
@@ -13,14 +14,15 @@ import {
 
 /**
  * rush-oxfmt-plugin end to end: the packed tarball, installed through a real
- * autoinstaller, driven by real `rush` and real `git`, at the Rush floor
- * (5.172.0, the first release with `globalPlugin` commands) and at a current
- * release. Staging needs a git repository of its own, so each Rush version
- * gets a fresh repository under tmp/ (gitignored) instead of the shared
- * fixture/.
+ * autoinstaller, driven by real `rush` and real `git`, at the Rush version of
+ * this harness run (the fixture's own, or TESTBED_RUSH_VERSION; CI runs both
+ * lanes, one at the 5.172.0 floor). Staging needs a git repository of its
+ * own, so the suite builds a fresh repository under tmp/ (gitignored) instead
+ * of using the shared fixture/.
  */
 
-const RUSH_VERSIONS = ['5.172.0', '5.182.1'] as const;
+const RUSH_VERSION = fixtureRushVersion();
+const OPTIONS_FILE = 'common/config/rush-plugins/rush-oxfmt-plugin.json';
 const OXFMT_VERSION = '0.82.0';
 const MESSY = 'export const   x="a"\n';
 const TIDY = "export const x = 'a'\n";
@@ -81,7 +83,7 @@ function createRepo(rushVersion: string): string {
       ],
     }),
   );
-  write(root, 'common/config/rush-plugins/rush-oxfmt-plugin.json', '{ "baseRef": "main" }\n');
+  write(root, OPTIONS_FILE, '{ "baseRef": "main" }\n');
   write(
     root,
     'common/autoinstallers/rush-plugins/package.json',
@@ -132,11 +134,17 @@ function rush(root: string, args: string[]): RunResult {
   return run(rushBin, ['--quiet', ...args], root);
 }
 
-describe.each(RUSH_VERSIONS)('rush-oxfmt-plugin on Rush %s', (rushVersion) => {
+describe(`rush-oxfmt-plugin on Rush ${RUSH_VERSION}`, () => {
   let root: string;
   beforeAll(() => {
-    root = createRepo(rushVersion);
+    root = createRepo(RUSH_VERSION);
   }, 900_000);
+
+  it(`runs under Rush ${RUSH_VERSION}`, () => {
+    const result = run(rushBin, ['list'], root);
+    expectOk(result, 'rush list');
+    expect(result.stdout).toContain(`Rush Multi-Project Build Tool ${RUSH_VERSION}`);
+  });
 
   it('exits 0 on a formatted repo', () => {
     const result = rush(root, ['oxfmt-check']);
@@ -172,6 +180,35 @@ describe.each(RUSH_VERSIONS)('rush-oxfmt-plugin on Rush %s', (rushVersion) => {
     expect(result.status).toBe(2);
     expect(result.stderr + result.stdout).toContain('--staged cannot be combined');
     expect(result.stderr + result.stdout).not.toContain('ERROR:');
+  });
+
+  it('runs on every default without an options file', () => {
+    const file = path.join(root, OPTIONS_FILE);
+    const saved = fs.readFileSync(file);
+    fs.rmSync(file);
+    try {
+      const result = rush(root, ['oxfmt-check']);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain('all formatted');
+    } finally {
+      fs.writeFileSync(file, saved);
+    }
+  });
+
+  it('exits 2 for an invalid options file, with its own message and no generic Rush error', () => {
+    const file = path.join(root, OPTIONS_FILE);
+    const saved = fs.readFileSync(file);
+    fs.writeFileSync(file, '{ "baseRef": "main", "exclude": "dist/**" }\n');
+    try {
+      const result = rush(root, ['oxfmt-check']);
+      expect(result.status).toBe(2);
+      expect(result.stderr + result.stdout).toContain(
+        '"exclude" must be an array of non-empty strings',
+      );
+      expect(result.stderr + result.stdout).not.toContain('ERROR:');
+    } finally {
+      fs.writeFileSync(file, saved);
+    }
   });
 
   it('passes --base to git as one argument, byte for byte', () => {

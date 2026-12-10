@@ -5,7 +5,6 @@
       "pluginName": "rush-oxfmt-plugin",
       "description": "Adds `rush oxfmt` (format) and `rush oxfmt-check` (verify) for the whole repo, staged files, or files changed since a base ref.",
       "entryPoint": "./dist/plugin.cjs",
-      "optionsSchema": "./schemas/rush-oxfmt-plugin.schema.json",
       "associatedCommands": ["oxfmt", "oxfmt-check"],
       "commandLineJsonFilePath": "./command-line.json"
     }

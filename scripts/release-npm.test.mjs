@@ -31,6 +31,7 @@ const RELEASE_PACKAGES = [
   'packages/rush-fallow-plugin',
   'packages/rush-sbom-plugin',
   'packages/rush-worktree-plugin',
+  'packages/rush-oxfmt-plugin',
 ];
 const fixtureHome = scratch();
 

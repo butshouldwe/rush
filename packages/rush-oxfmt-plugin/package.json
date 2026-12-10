@@ -23,7 +23,6 @@
   },
   "files": [
     "dist",
-    "schemas",
     "rush-plugin-manifest.json",
     "command-line.json",
     "LICENSE",

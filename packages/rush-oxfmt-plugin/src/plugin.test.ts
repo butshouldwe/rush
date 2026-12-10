@@ -3,13 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AlreadyReportedError as RushAlreadyReportedError } from '@rushstack/node-core-library';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  ALREADY_REPORTED_ERROR_UUID,
-  AlreadyReportedError,
-  COMMANDS,
-  RushOxfmtPlugin,
-  runCommand,
-} from './plugin.js';
+import { ALREADY_REPORTED_ERROR_UUID, AlreadyReportedError } from './alreadyReportedError.js';
+import { OPTIONS_FILE } from './options.js';
+import { COMMANDS, RushOxfmtPlugin, runCommand } from './plugin.js';
 import { MESSY_TS, TestRepo, captureIo } from './testRepo.js';
 import { ExitCode } from './types.js';
 
@@ -65,8 +61,14 @@ describe('published contract', () => {
     const pkg = readJson('package.json') as { files: string[] };
     expect(plugin.pluginName).toBe('rush-oxfmt-plugin');
     expect(plugin.entryPoint).toBe('./dist/plugin.cjs');
-    expect(fs.existsSync(path.join(packageRoot, plugin.optionsSchema as string))).toBe(true);
-    expect(pkg.files).toEqual(expect.arrayContaining(['dist', 'schemas', 'command-line.json']));
+    expect(pkg.files).toEqual(expect.arrayContaining(['dist', 'command-line.json']));
+  });
+
+  // Failure class: with an optionsSchema, Rush refuses both commands until the
+  // options file exists, and rejects a wrong value itself with exit 1 instead
+  // of the family's configuration exit code 2.
+  it('declares no optionsSchema, so the plugin checks its own options', () => {
+    expect(plugin).not.toHaveProperty('optionsSchema');
   });
 
   it('keeps oxfmt a peer, never a pinned dependency', () => {
@@ -127,9 +129,10 @@ describe('RushOxfmtPlugin', () => {
     process.exitCode = savedExitCode;
   });
 
-  function apply(repoRoot: string) {
+  function apply(repoRoot: string, options: unknown = {}) {
     const fake = fakeSession();
-    new RushOxfmtPlugin({}).apply(fake.session as never, { rushJsonFolder: repoRoot } as never);
+    const rushConfiguration = { rushJsonFolder: repoRoot } as never;
+    new RushOxfmtPlugin(options).apply(fake.session as never, rushConfiguration);
     return fake;
   }
 
@@ -157,6 +160,31 @@ describe('RushOxfmtPlugin', () => {
     );
     await expect(failure).rejects.toBeInstanceOf(RushAlreadyReportedError);
     expect(process.exitCode).toBe(ExitCode.Unformatted);
+  });
+
+  it('runs on every default with no options file (Rush then passes {})', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    const { taps, lines } = apply(repo.root, {});
+    await taps.get('oxfmt-check')!(fakeCommand({ '--staged': false, '--changed': false }));
+    expect(lines.join('\n')).toContain('no files in scope');
+  });
+
+  it('exits 2 and lists every problem when the options are not valid', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.write('a.ts', MESSY_TS);
+    const { taps, lines } = apply(repo.root, { baseRef: '', excludes: ['dist/**'] });
+    const failure = taps.get('oxfmt-check')!(
+      fakeCommand({ '--staged': false, '--changed': false }),
+    );
+    await expect(failure).rejects.toBeInstanceOf(RushAlreadyReportedError);
+    expect(process.exitCode).toBe(ExitCode.Usage);
+    const output = lines.join('\n');
+    expect(output).toContain(`${OPTIONS_FILE} is not valid`);
+    expect(output).toContain('unknown option "excludes"');
+    expect(output).toContain('"baseRef" must be a non-empty string');
+    expect(output).not.toContain('a.ts');
   });
 
   it('reads --base as a string and implies --changed', async () => {

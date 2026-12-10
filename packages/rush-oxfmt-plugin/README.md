@@ -43,8 +43,11 @@ Commands run in-process, through Rush's `globalPlugin` command API.
 
 **Rush 5.172.0 or later, and check it before you install.** Older Rush cannot read a
 `globalPlugin` command. With this plugin installed, *every* Rush command in the
-repository prints the error below, does nothing, and **exits 0**, so a hook or CI step
-would appear to pass. Measured with Rush 5.166.0, Node 24.22.2, macOS, 2026-12-10:
+repository prints the error below and does nothing. Started through
+`common/scripts/install-run-rush.js` it exits 1. Started through a globally installed
+`rush`, which hands over to the version `rush.json` names, it **exits 0**, so a hook or
+CI step would appear to pass. Measured with Rush 5.166.0 in `rush.json` and a 5.177.2
+global `rush`, Node 24.22.2, macOS, 2026-12-10:
 
 ```text
 Error: JSON validation failed:
@@ -60,7 +63,8 @@ Error: #/commands/0/commandKind
 | oxfmt | `>=0.67.0 <1`, a peer dependency: you choose the version |
 | git | any version that supports `git diff -z` and `git ls-files -z` |
 
-The tests run against oxfmt 0.67.0 and 0.82.0, and against Rush 5.172.0 and 5.182.1.
+The tests run against oxfmt 0.67.0 and 0.82.0. The end-to-end suite runs at Rush 5.172.0
+and at the testbed's own Rush version.
 
 Why 0.67.0: every earlier oxfmt pins `tinypool@2.1.0`, which two critical advisories cover
 (GHSA-5gmw-xhrv-c9v3 and GHSA-85c8-ppgw-ccpr, fixed in tinypool 2.1.2). The flags the plugin
@@ -97,13 +101,8 @@ Add the plugin **and oxfmt** to an autoinstaller, then register the plugin:
 }
 ```
 
-Create the options file. Rush requires it for a plugin that declares an options schema,
-and `{}` selects every default:
-
-```json
-// common/config/rush-plugins/rush-oxfmt-plugin.json
-{}
-```
+No options file is needed: without one the plugin uses every default. See
+[Configure](#configure) to change one.
 
 Then run `rush update-autoinstaller --name rush-plugins` and `rush update`. Rush picks up
 plugin manifests on update. Configure oxfmt itself as usual, with `.oxfmtrc.json`,
@@ -128,7 +127,7 @@ never fetches, so in CI fetch the base first.
 |---|---|---|
 | `0` | done | every file in scope is formatted |
 | `1` | — | at least one file is not formatted (the files are listed) |
-| `2` | usage or configuration error: conflicting flags, no base ref, no merge base, oxfmt not installed, not a git repository | same |
+| `2` | usage or configuration error: conflicting flags, an invalid options file, no base ref, no merge base, oxfmt not installed, not a git repository | same |
 | `3` | oxfmt could not process a file (syntax error) or load its configuration | same |
 
 `3` takes precedence over `1`: if oxfmt could not read a file, the check cannot vouch
@@ -163,8 +162,8 @@ repository stays formatted.
 
 ## Configure
 
-`common/config/rush-plugins/rush-oxfmt-plugin.json`, validated against
-[`schemas/rush-oxfmt-plugin.schema.json`](schemas/rush-oxfmt-plugin.schema.json):
+`common/config/rush-plugins/rush-oxfmt-plugin.json`, optional. Every option is optional
+too:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -176,6 +175,14 @@ repository stays formatted.
 The `exclude` globs add to oxfmt's own ignore rules. Put formatting policy in oxfmt's
 config, where editors and other tools see it too. Use `exclude` for paths that only this
 gate should skip.
+
+The plugin checks the file when a command runs. An unknown option or a value of the wrong
+type is a configuration error: the command lists every problem and exits 2 without running
+oxfmt. A file that is not valid JSON fails earlier, in Rush, which reports it and exits 1.
+
+The manifest declares no `optionsSchema`. With one, Rush would refuse both commands until
+the file existed, even though `{}` is every default, and would reject a wrong value itself
+with exit 1 rather than the configuration exit code 2.
 
 ## How it selects files
 
