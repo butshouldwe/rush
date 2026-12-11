@@ -18,7 +18,7 @@
     "@microsoft/rush": "5.177.2",
     "@rushstack/mcp-server": "0.4.21",
     "@types/node": "22.20.1",
-    "fallow": "3.54.0",
+    "fallow": "3.55.0",
     "knip": "6.27.0",
     "oxlint": "1.74.0",
     "typescript": "7.0.2",

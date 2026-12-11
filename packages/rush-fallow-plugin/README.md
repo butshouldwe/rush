@@ -7,7 +7,7 @@ codebase intelligence across a Rush monorepo with **per-project attribution**.
 Adds the `rush fallow-report` and `rush fallow-mcp` custom commands.
 
 The plugin is integration, not analysis: Fallow is the engine (pinned as a
-dependency, currently 3.54.0 - its bins are resolved from the plugin's own
+dependency, currently 3.55.0 - its bins are resolved from the plugin's own
 node_modules, never PATH), Rush's `rush.json` is the source of truth for what
 a "project" is, and the plugin's job is making findings land on the right
 project.
@@ -73,7 +73,7 @@ as shown in [HERMES-WIRING.md](./HERMES-WIRING.md).
 The plugin's Fallow is resolved from the plugin's own `node_modules` in its
 autoinstaller, never from `PATH` or from a project. A repo
 whose projects pin `fallow@^2` keeps running 2.x in its own scripts, and
-`rush fallow-report` runs the plugin's 3.54.0. Nothing is shared and neither
+`rush fallow-report` runs the plugin's 3.55.0. Nothing is shared and neither
 install changes the other. The two engines do read the same repository
 config, and they don't read it the same way:
 
@@ -83,11 +83,11 @@ config, and they don't read it the same way:
 - **Globs.** From Fallow 3.34.0 a single `*` in a config glob stays within
   one path segment; before that (all of 2.x) it crosses `/`. A root
   `.fallowrc.json` written for 2.x can match fewer files under the plugin's
-  3.54.0: `scripts/*.mjs` no longer reaches `scripts/nested/run.mjs`. Writing
+  3.55.0: `scripts/*.mjs` no longer reaches `scripts/nested/run.mjs`. Writing
   `**` wherever a glob must reach a subfolder is correct under every version.
   Earlier releases of this plugin pinned 3.6.0, which still had the 2.x
   behavior.
-- **Large monorepos: why the pin is 3.54.0.** In a repo with 200 or more
+- **Large monorepos: why the pin is 3.42.0 or later.** In a repo with 200 or more
   workspaces, Fallow before 3.42.0 can fail to compile its plugin entry globs
   (`error building NFA` on stderr) and then report test files, pages and
   config files as unused
@@ -107,6 +107,16 @@ config, and they don't read it the same way:
   Every file in the synthetic repo is reachable, so any nonzero count is
   false. The threshold depends on how many plugin globs each workspace adds,
   so it can sit below 200.
+- **`--base` in parallel: why the pin is 3.55.0.** Each project pass of an
+  introduced-only run builds its base snapshot with `git worktree add`, and
+  the passes run in parallel. Git registers a worktree in steps and reads the
+  other registrations without a lock. In Fallow before 3.55.0, a pass that
+  read another pass's registration halfway through failed with "could not
+  create a temporary worktree", and the run stopped with no report. 3.55.0
+  registers one snapshot at a time per repository
+  ([fallow-rs/fallow#5902](https://github.com/fallow-rs/fallow/pull/5902)).
+  The failure needs two registrations at the same moment, so it shows up as
+  an occasional failure, most often on a slow or busy machine.
 
 Reports: `monorepo.{json,md}` plus `projects/<name>.{json,md}` - findings
 attributed to Rush projects, with Rush plumbing (`common/*`: generated

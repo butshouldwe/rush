@@ -52,7 +52,7 @@
     "_phase:publish-check": "publint --pack npm --strict && attw --pack . --profile esm-only"
   },
   "dependencies": {
-    "fallow": "3.54.0",
+    "fallow": "3.55.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

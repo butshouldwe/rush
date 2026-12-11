@@ -67,7 +67,7 @@ function deadCode(cwd: string): string {
   const name = path.basename(cwd);
   return JSON.stringify({
     kind: 'dead-code',
-    schema_version: 11,
+    schema_version: 12,
     total_issues: 1,
     unused_dependencies: [{ package_name: `dep-${name}`, path: 'package.json', line: 1, col: 0 }],
   });

@@ -56,7 +56,7 @@ export const PROJECT_PASS_FILTER_ARGS: readonly string[] = [
   '--unlisted-binaries',
 ];
 
-/** The categories {@link PROJECT_PASS_FILTER_ARGS} select (fallow 3.54.0
+/** The categories {@link PROJECT_PASS_FILTER_ARGS} select (fallow 3.55.0
  * `dead-code --help`: `--unused-deps` covers unused, dev, optional,
  * type-only, test-only and dev-in-production dependencies). */
 export const PROJECT_PASS_CATEGORIES: ReadonlySet<string> = new Set([
