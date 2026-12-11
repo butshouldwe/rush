@@ -123,7 +123,12 @@ afterEach(() => {
 describe('RushWorktreePlugin', () => {
   it('taps one hook per command', () => {
     const hooks = applyPlugin(recordingRun(0).load);
-    expect([...hooks.keys()]).toEqual(['worktree-create', 'worktree-remove', 'worktree-template']);
+    expect([...hooks.keys()]).toEqual([
+      'worktree-create',
+      'worktree-remove',
+      'worktree-template',
+      'worktree-list',
+    ]);
   });
 
   it('marks the command handled before reading parameters or running', async () => {
@@ -202,6 +207,27 @@ describe('RushWorktreePlugin', () => {
       '--json',
     ]);
     expect(fake.calls.slice(1)).toEqual(PARAMETERS['worktree-remove']);
+  });
+
+  it('passes every list parameter to run as exact argv tokens', async () => {
+    const { load, recorded } = recordingRun(0);
+    const fake = fakeCommand('worktree-list', {
+      '--from': AWKWARD,
+      '--offline': true,
+      '--layout': 'in-repo',
+      '--json': true,
+    });
+    await applyPlugin(load).get('worktree-list')!(fake.command);
+    expect(recorded[0]!.argv).toEqual([
+      'list',
+      '--from',
+      AWKWARD,
+      '--offline',
+      '--layout',
+      'in-repo',
+      '--json',
+    ]);
+    expect(fake.calls.slice(1)).toEqual(PARAMETERS['worktree-list']);
   });
 
   it('hands run the Rush repo root and the invoked folder', async () => {

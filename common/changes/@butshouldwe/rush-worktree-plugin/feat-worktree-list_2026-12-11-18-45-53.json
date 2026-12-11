@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Add `rush worktree-list` (standalone `worktree-rush list`, `--json`, `--json-file`): every worktree under the layout root with its branch, the base recorded at create, and the verdict `worktree-remove` would reach now, from remove's own preflight run as a dry run (`RemoveOptions.dryRun`). `worktree-remove` now refuses a locked worktree in its preflight, with git's reason and the unlock command, even with --force; before, it passed the preflight and failed at `git worktree remove`.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}

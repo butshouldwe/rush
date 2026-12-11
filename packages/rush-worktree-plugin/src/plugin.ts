@@ -17,6 +17,7 @@ export const VERB_ARGS: Readonly<Record<string, readonly string[]>> = {
   'worktree-create': ['create'],
   'worktree-remove': ['remove'],
   'worktree-template': ['template'],
+  'worktree-list': ['list'],
 };
 
 /** Each command's parameters by long name, in command-line.json order. A
@@ -49,6 +50,7 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
     '--json-file',
   ],
   'worktree-template': ['--from', '--offline', '--json', '--json-file', '--refresh', '--remove'],
+  'worktree-list': ['--from', '--offline', '--layout', '--json', '--json-file'],
 };
 
 /** The package's shared entry point, as exported by dist/index.mjs. */

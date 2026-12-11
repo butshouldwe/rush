@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Writable } from 'node:stream';
+import { formatListReport, listWorktrees } from './list.js';
 import { formatRemoveReport, removeWorktree } from './remove.js';
 import { parseLayout, type Layout } from './pluginOptions.js';
 import { findRepoRoot } from './rushRepo.js';
@@ -22,9 +23,11 @@ const HELP = `worktree-rush: fast, fully-inherited git worktrees for Rush repos
 Usage (via Rush):   rush worktree-create --branch <name> [options]
                     rush worktree-remove --branch <name> [options]
                     rush worktree-template [--refresh | --remove] [options]
+                    rush worktree-list [options]
 Usage (standalone): worktree-rush create <branch> [options]
                     worktree-rush remove <branch> [options]
                     worktree-rush template [--refresh | --remove] [options]
+                    worktree-rush list [options]
 
 create makes the worktree (layout "sibling", the default:
 <parent-of-repo>/.worktrees/<repo>/<branch>; layout "in-repo":
@@ -99,6 +102,15 @@ Options (remove):
   --json             Print the stage-timing report as JSON on stdout.
   --json-file <file> As for create.
 
+Options (list): lists the worktrees under the layout's root, each with its
+recorded base and the verdict remove would reach now (read-only: nothing is
+removed).
+  --from <path>      Source checkout whose worktrees to list.
+  --offline          Never fetch: prove against the last-known ref.
+  --layout <name>    The layout the worktrees were created with.
+  --json             Print the list as JSON on stdout.
+  --json-file <file> As for create.
+
 Options (template): with neither flag, prints the template's status.
   --refresh          Build the template, or move it to the current base and
                      reinstall it, in the foreground.
@@ -147,7 +159,8 @@ export interface RunContext {
 }
 
 /**
- * Runs one worktree-rush command line (`create|remove [branch] [options]`)
+ * Runs one worktree-rush command line (`create|remove [branch] [options]`,
+ * `template [options]` or `list [options]`)
  * and resolves to its exit code: 0 ok, 1 a stage failed, 2 usage error. The
  * standalone bin and the Rush plugin both call this. It never exits, changes
  * directory or writes to the environment.
@@ -164,13 +177,18 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
 export function cliMain(argv: string[], context: RunContext): number {
   const stdout = context.stdout ?? process.stdout;
   const stderr = context.stderr ?? process.stderr;
-  let verb: 'create' | 'remove' | 'template' = 'create';
+  let verb: 'create' | 'remove' | 'template' | 'list' = 'create';
   let positionalBranch: string | undefined;
   let rest = argv;
-  if (argv[0] === 'create' || argv[0] === 'remove' || argv[0] === 'template') {
+  if (
+    argv[0] === 'create' ||
+    argv[0] === 'remove' ||
+    argv[0] === 'template' ||
+    argv[0] === 'list'
+  ) {
     verb = argv[0];
     rest = argv.slice(1);
-    if (verb !== 'template' && rest[0] && !rest[0].startsWith('-')) {
+    if ((verb === 'create' || verb === 'remove') && rest[0] && !rest[0].startsWith('-')) {
       positionalBranch = rest[0];
       rest = rest.slice(1);
     }
@@ -282,12 +300,19 @@ export function cliMain(argv: string[], context: RunContext): number {
   // take none of its own.
   const templateFlags = new Set(['refresh', 'remove']);
   const shared = new Set(['from', 'offline', 'json', 'json-file', 'help']);
+  // list takes the shared flags and --layout, and nothing else.
+  const listFlags = new Set([...shared, 'layout']);
   for (const [flag, value] of Object.entries(values)) {
     if (value === undefined) continue;
+    if (verb === 'list') {
+      if (listFlags.has(flag)) continue;
+      stderr.write(`--${flag} is not valid for list\n\n${HELP}`);
+      return 2;
+    }
     const forTemplate = templateFlags.has(flag);
     if (verb === 'template' ? !forTemplate && !shared.has(flag) : forTemplate) {
       stderr.write(
-        `--${flag} is valid only for ${forTemplate ? 'template' : 'create and remove'}\n\n${HELP}`,
+        `--${flag} is valid only for ${forTemplate ? 'template' : flag === 'layout' ? 'create, remove and list' : 'create and remove'}\n\n${HELP}`,
       );
       return 2;
     }
@@ -359,6 +384,15 @@ export function cliMain(argv: string[], context: RunContext): number {
       stderr,
     );
   };
+  if (verb === 'list') {
+    try {
+      const { root: sourceRoot } = findRepoRoot(from ?? context.invokedFolder);
+      const result = listWorktrees(sourceRoot, { from, offline: values.offline, layout });
+      return finish(result.ok ? 0 : 1, result, () => formatListReport(result));
+    } catch (err) {
+      return fail(err);
+    }
+  }
 
   if (verb === 'template') {
     try {

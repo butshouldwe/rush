@@ -3,9 +3,14 @@
   "plugins": [
     {
       "pluginName": "rush-worktree-plugin",
-      "description": "Adds the `rush worktree-create`, `rush worktree-remove` and `rush worktree-template` custom commands: creates (or converges) a git worktree at the configured layout's path with dependency materialization and opt-in agent-state bootstrap (trust, permissions, MCP approvals), reporting per-stage timings — and removes it symmetrically, pruning the seeded state. Optionally keeps an installed template that new worktrees copy their install state from.",
+      "description": "Adds the `rush worktree-create`, `rush worktree-remove`, `rush worktree-template` and `rush worktree-list` custom commands: creates (or converges) a git worktree at the configured layout's path with dependency materialization and opt-in agent-state bootstrap (trust, permissions, MCP approvals), reporting per-stage timings — and removes it symmetrically, pruning the seeded state. Optionally keeps an installed template that new worktrees copy their install state from, and lists the worktrees with what a removal would do.",
       "entryPoint": "./dist/plugin.cjs",
-      "associatedCommands": ["worktree-create", "worktree-remove", "worktree-template"],
+      "associatedCommands": [
+        "worktree-create",
+        "worktree-remove",
+        "worktree-template",
+        "worktree-list"
+      ],
       "commandLineJsonFilePath": "command-line.json"
     }
   ]

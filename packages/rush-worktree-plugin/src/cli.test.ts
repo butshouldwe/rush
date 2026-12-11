@@ -176,6 +176,7 @@ describe('cli contract (in-process, no build required)', () => {
       'worktree-create',
       'worktree-remove',
       'worktree-template',
+      'worktree-list',
     ]);
   });
 
@@ -204,10 +205,77 @@ describe('cli contract (in-process, no build required)', () => {
       '--hydrate and --no-hydrate are mutually exclusive',
     ],
     [['template', '--refresh', '--remove'], '--refresh and --remove are mutually exclusive'],
+    [['template', '--layout', 'in-repo'], '--layout is valid only for create, remove and list'],
+    [['list', '--branch', 'x'], '--branch is not valid for list'],
+    [['list', '--force'], '--force is not valid for list'],
+    [['list', '--refresh'], '--refresh is not valid for list'],
+    [['list', 'feat/x'], "Unexpected argument 'feat/x'"],
   ])('rejects %j with exit 2', (args, message) => {
     const { status, stderr } = runCliInProcess(args);
     expect(status).toBe(2);
     expect(stderr).toContain(message);
+  });
+
+  it('documents the list verb in both helps, with the flags it takes', () => {
+    const { stdout } = runCliInProcess(['--help']);
+    expect(stdout).toContain('rush worktree-list [options]');
+    expect(stdout).toContain('worktree-rush list [options]');
+    const commandLine = JSON.parse(
+      fs.readFileSync(path.join(pkgDir, 'command-line.json'), 'utf8'),
+    ) as { parameters: Array<{ longName: string; associatedCommands: string[] }> };
+    expect(
+      commandLine.parameters
+        .filter((p) => p.associatedCommands.includes('worktree-list'))
+        .map((p) => p.longName),
+    ).toEqual(['--from', '--offline', '--layout', '--json', '--json-file']);
+  });
+
+  it('list prints the worktrees of a repo, as text and as JSON, and exits 0', () => {
+    const tmp = realTmpDir('cli-list-');
+    const repo = path.join(tmp, 'repo');
+    try {
+      initRepo(repo);
+      expect(runCliInProcess(['create', 'feat/listed', '--no-install'], repo).status).toBe(0);
+      const json = runCliInProcess(['list', '--json'], repo);
+      expect(json.status).toBe(0);
+      const listed = JSON.parse(json.stdout) as {
+        ok: boolean;
+        worktrees: Array<{ branch: string; removal: { removable: boolean; proof: string } }>;
+      };
+      expect(listed.ok).toBe(true);
+      expect(listed.worktrees).toMatchObject([
+        { branch: 'feat/listed', removal: { removable: true, proof: 'ancestry' } },
+      ]);
+      const text = runCliInProcess(['list'], repo);
+      expect(text.status).toBe(0);
+      expect(text.stdout).toMatch(/^1 worktree under .*\(layout sibling\)\n✓ feat\/listed {2}/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('list --json-file writes the list as { status, exitCode, data } and prints its path', () => {
+    const tmp = realTmpDir('cli-list-');
+    const repo = path.join(tmp, 'repo');
+    try {
+      initRepo(repo);
+      expect(runCliInProcess(['create', 'feat/listed', '--no-install'], repo).status).toBe(0);
+      const file = path.join(tmp, 'list.json');
+      const { status, stdout } = runCliInProcess(['list', '--json-file', file], repo);
+      expect(status).toBe(0);
+      expect(stdout).toMatch(/^1 worktree under /);
+      expect(stdout.endsWith(`Result: ${file}\n`)).toBe(true);
+      const envelope = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+        status: string;
+        exitCode: number;
+        data: { ok: boolean; worktrees: Array<{ branch: string }> };
+      };
+      expect(envelope).toMatchObject({ status: 'success', exitCode: 0, data: { ok: true } });
+      expect(envelope.data.worktrees.map((w) => w.branch)).toEqual(['feat/listed']);
+      expect(runCliInProcess(['list', '--json-file', file], repo).status).toBe(2);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('template with no flag prints the status of a repo without one', () => {

@@ -36,6 +36,7 @@ import {
   type Stage,
 } from './stages.js';
 import { canonicalSource } from './worktree.js';
+import { lockOf } from './worktreeRegistration.js';
 
 export type RemovalProof = ProofTier | 'forced' | 'not-needed';
 
@@ -197,6 +198,11 @@ export interface RemoveOptions {
   /** Deletes recycled trees without blocking (tests). Default: a detached
    * Node process. */
   backgroundDelete?: BackgroundDelete;
+  /** Run the read-only preflight only and report its verdict: `ok` says
+   * whether the removal would go ahead. Nothing is removed, deleted or
+   * swept. A remote-tracking merge target is still fetched first unless
+   * `offline` is set, as a removal would. */
+  dryRun?: boolean;
 }
 
 export interface RemoveResult {
@@ -222,14 +228,16 @@ export interface RemoveResult {
  * already-absent worktree or branch is success, not an error, so re-running
  * after a partial failure finishes the job.
  *
- *  1. read-only removal preflight: dirty check, branch resolution, then the
- *     merge target (fetched when remote-tracking) and the proof ladder:
- *     ancestry, tree equality, or a no-op merge (see proof.ts)
+ *  1. read-only removal preflight: git's lock (refused, even with --force),
+ *     dirty check, branch resolution, then the merge target (fetched when
+ *     remote-tracking) and the proof ladder: ancestry, tree equality, or a
+ *     no-op merge (see proof.ts)
  *  2. worktree removal: `git worktree move` into the recycler under .git,
  *     then the registration is deleted through its authenticated gitdir
  *     backlink and a detached process deletes the files. A worktree git will
- *     not move (locked, submodules, another volume) or a registration that
- *     does not authenticate falls back to `git worktree remove`
+ *     not move (submodules, another volume, a lock taken after the preflight)
+ *     or a registration that does not authenticate falls back to
+ *     `git worktree remove`
  *  3. branch delete (authorized by the proof token; already-gone is ok)
  *  4. state prune: ~/.claude.json entry for the path + the recorded base in
  *     git config + empty parent dirs under .worktrees/<repo>/ for nested
@@ -338,6 +346,17 @@ export function removeWorktree(
 
   let authorization: RemovalAuthorization | undefined;
   const preflight = stage('removal-preflight', () => {
+    // git's lock means "keep this worktree", and git refuses to move or
+    // remove it. Refused first, before anything is inspected, so the reason
+    // is the lock and not a later stage's failure. --force does not override
+    // it either: only the person who locked it should undo that.
+    const lock = lockOf(from, worktreePath);
+    if (lock !== undefined) {
+      return {
+        detail: `worktree is locked${lock.reason === undefined ? '' : ` (${lock.reason})`}; run \`git worktree unlock ${worktreePath}\` first (--force does not override a lock)`,
+        ok: false,
+      };
+    }
     const worktreePresent = fs.existsSync(worktreePath);
     const branchRef = `refs/heads/${options.branch}`;
     const branchProbe = exec('git', ['rev-parse', '--verify', '--quiet', branchRef], from);
@@ -477,6 +496,10 @@ export function removeWorktree(
   if (!preflight || authorization === undefined) return result;
   const authorized = authorization;
   result.removalProof = authorized.proof;
+  if (options.dryRun) {
+    result.ok = true;
+    return result;
+  }
   let recycledName: string | undefined;
 
   const removed = stage('git-worktree-remove', () => {

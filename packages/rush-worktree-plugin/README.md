@@ -8,7 +8,9 @@ custom commands: one step from "I need a branch" to "an agent (or human) can
 start working with zero interactive prompts" — and one step back. A third,
 `rush worktree-template`, keeps an installed template whose install state new
 worktrees can copy instead of installing from nothing
-([Template hydration](#template-hydration)).
+([Template hydration](#template-hydration)). A fourth, `rush worktree-list`,
+shows every worktree with its base and whether `worktree-remove` would take
+it ([Listing worktrees](#listing-worktrees)).
 
 ## Why
 
@@ -135,6 +137,9 @@ worktree-rush create feat/my-feature                       # standalone form (po
 rush worktree-remove --branch feat/my-feature              # proves against the fetched base, squash merges included
 worktree-rush remove feat/my-feature --merged-into release/1.x
 worktree-rush remove feat/my-feature --force               # proof/dirty bypass; identity stays bound
+
+rush worktree-list                                         # every worktree: its base, and whether remove would take it
+rush worktree-list --json                                  # the same report as JSON
 
 rush worktree-template --refresh                           # build the template, or move it to the current base
 rush worktree-create --branch feat/fast --hydrate          # copy the template's install state, then install the difference
@@ -318,8 +323,8 @@ path holding a *different* branch, or a directory that isn't a worktree,
 still fails hard and legibly.
 
 `worktree-remove` is converge-flavored too: removing an already-absent
-worktree or branch is success. Before changing anything, it refuses a dirty
-worktree or one checked out on a different branch, binds the worktree's actual
+worktree or branch is success. Before changing anything, it refuses a locked
+worktree, a dirty one, or one checked out on a different branch, binds the worktree's actual
 `HEAD` to the removal, and proves the requested branch is contained in the
 merge target. The target is `--merged-into <ref>`, else the base recorded at
 create, else `base.ref`, else the upstream remote's default branch; a
@@ -342,8 +347,9 @@ Anything else is unproven, and removal refuses with the reason; nothing
 changes. Every rung shows the target's content already holds the branch's,
 not that it still does after later reverts, so an unproven branch is the
 conservative answer. `--force` bypasses merge proof, detached-HEAD
-containment, and dirty-tree protection with an explicit warning, but not the
-different-branch refusal or the stage-time `HEAD` identity recheck; it is
+containment, and dirty-tree protection with an explicit warning, but not
+git's lock, the different-branch refusal or the stage-time `HEAD` identity
+recheck; it is
 mutually exclusive with `--merged-into`. Branch deletion is compare-and-delete
 (`update-ref -d <ref> <expected-old-oid>`) and refuses a branch checked out in
 any linked worktree; if a checkout appears between that guard and the deletion,
@@ -362,8 +368,8 @@ tree is checked clean once more; then `git worktree move` renames it into
 its authenticated `gitdir` backlink, and a detached Node process deletes the
 files. A rename takes milliseconds whatever the tree holds; deleting an
 installed tree takes seconds. Inside `.git` the entry is invisible to
-`git status`. Anything git will not move (a locked worktree, one with
-submodules, a recycler on another volume) and a tree found dirty at that
+`git status`. Anything git will not move (a worktree with submodules, a
+recycler on another volume) and a tree found dirty at that
 moment go to `git worktree remove` in place instead, which applies git's own
 refusals. A delete that was stopped is finished by the next create or
 remove, once the entry is ten minutes old; only entry names this plugin
@@ -416,6 +422,52 @@ With `--json`, the report carries `install.log`, and after a failure
 `install.failure` with `class`, `evidence` and `remedy`, so a caller can
 branch on the class instead of parsing text. `rush worktree-template
 --refresh` reports its own install the same way.
+
+### Listing worktrees
+
+`rush worktree-list` (standalone: `worktree-rush list`) shows the worktrees
+under the layout root, each with its branch, the base recorded at create,
+and the verdict `worktree-remove --branch <branch>` would reach now:
+
+```text
+4 worktrees under /work/.worktrees/repo (layout sibling)
+✓ feat/merged  /work/.worktrees/repo/feat/merged
+    base      origin/main @ 8f1d5dc2b9dfb9c83d0e3fdc8be007f1c1938052
+    removable proof ancestry (ancestor of the target) · target origin/main @ 8f1d5dc2b9dfb9c83d0e3fdc8be007f1c1938052
+· feat/parser  /work/.worktrees/repo/feat/parser
+    base      origin/main @ 8f1d5dc2b9dfb9c83d0e3fdc8be007f1c1938052
+    kept      branch is unproven against origin/main @ 8f1d5dc2b9dfb9c83d0e3fdc8be007f1c1938052: not an ancestor; …
+✓ feat/parser-tests  /work/.worktrees/repo/feat/parser-tests
+    base      feat/parser @ 153e1cfe5b7282817dc603bc581bc4fb8de8f0ff
+    removable proof ancestry (ancestor of the target) · target feat/parser @ 153e1cfe5b7282817dc603bc581bc4fb8de8f0ff
+· feat/wip  /work/.worktrees/repo/feat/wip
+    base      origin/main @ 8f1d5dc2b9dfb9c83d0e3fdc8be007f1c1938052
+    kept      worktree is dirty; commit or stash changes, or re-run with --force
+```
+
+The verdict comes from remove's own preflight, run as a dry run: git's lock,
+the dirty check, and the merge proof against the same target remove would
+pick (the recorded base, else `base.ref`, else the default branch). A
+remote-tracking target is fetched first, under the same policy as remove, so
+a list of worktrees on one base fetches once; `--offline` never fetches. The
+list removes, deletes and sweeps nothing. A fetch it runs updates the
+remote-tracking branch, as any fetch does.
+
+- **Which worktrees.** Those under the layout root (`--layout`, else the
+  options file). The source checkout, the template and the recycler under
+  `.git`, and worktrees added anywhere else are left out.
+- **Kept, and why.** A detached worktree, or one that is not at the layout
+  path for its branch, is listed as kept: `worktree-remove` finds a
+  worktree by its branch at that path. A locked worktree shows git's reason.
+  A worktree whose directory was deleted by hand is flagged `directory gone`
+  and is still removable: remove clears its registration.
+- **`--json`** prints `{ source, layout, root, ok, worktrees }` (and
+  `detail` when `ok` is false), where each worktree has `path`, `branch`,
+  `head`, `base` (`ref`, `oid`), `locked`, `prunable` and `removal`
+  (`removable`, `proof`, `target`, `detail`). A field with nothing to say is
+  left out.
+- **Exit codes.** 0 whatever the verdicts, 1 when git cannot list the
+  worktrees, 2 for a usage error.
 
 ### Exit codes and machine consumption
 

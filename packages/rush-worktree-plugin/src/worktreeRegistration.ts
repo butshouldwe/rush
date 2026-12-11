@@ -165,6 +165,25 @@ export function listRegistrations(sourceRoot: string): Registration[] {
   return registrations;
 }
 
+/** git's lock on the registration of `worktreeRoot`, with the reason
+ * `git worktree lock --reason` wrote, or undefined when that worktree is not
+ * locked or not registered. A lock outlives the directory: it is how git is
+ * told to keep a worktree whose disk is not mounted. */
+export function lockOf(sourceRoot: string, worktreeRoot: string): { reason?: string } | undefined {
+  const target = physicalPath(worktreeRoot);
+  for (const registration of listRegistrations(sourceRoot)) {
+    if (!registration.locked || physicalPath(registration.worktreeRoot) !== target) continue;
+    let reason = '';
+    try {
+      reason = fs.readFileSync(path.join(registration.adminDir, 'locked'), 'utf8').trim();
+    } catch {
+      // unlocked since it was listed, or unreadable: a lock without a reason
+    }
+    return reason === '' ? {} : { reason };
+  }
+  return undefined;
+}
+
 export type Deregistration = { ok: true } | { ok: false; detail: string };
 
 /**

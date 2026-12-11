@@ -856,19 +856,46 @@ describe('removeWorktree (rename, then delete in the background)', () => {
     expect(listedWorktrees()).toEqual([repo]);
   });
 
-  it('a locked worktree falls back to git worktree remove, which refuses it', () => {
-    const branch = 'feat/locked-remove';
+  it.each([
+    ['without', false],
+    ['with', true],
+  ])(
+    'a locked worktree is refused in the preflight, %s --force, and removes once unlocked',
+    (_, force) => {
+      const branch = 'feat/locked-remove';
+      const created = createWorktree(repo, { branch, install: false, warmClaude: false });
+      gitIn(repo, 'worktree', 'lock', '--reason', 'on a removable disk', created.worktreePath);
+      const { calls, backgroundDelete } = recorder();
+
+      const refused = removeWorktree(repo, { branch, backgroundDelete, force });
+
+      expect(refused.ok).toBe(false);
+      expect(refused.stages.map((s) => s.name)).toEqual(['removal-preflight']);
+      expect(refused.stages[0]?.detail).toBe(
+        `worktree is locked (on a removable disk); run \`git worktree unlock ${created.worktreePath}\` first (--force does not override a lock)`,
+      );
+      expect(fs.existsSync(path.join(created.worktreePath, 'README.md'))).toBe(true);
+      expect(listedWorktrees()).toContain(created.worktreePath);
+      expect(gitIn(repo, 'branch', '--list', branch)).not.toBe('');
+      expect(calls).toEqual([]);
+
+      gitIn(repo, 'worktree', 'unlock', created.worktreePath);
+      expect(removeWorktree(repo, { branch, backgroundDelete }).ok).toBe(true);
+    },
+  );
+
+  it('a locked worktree whose directory is gone keeps its registration and its branch', () => {
+    const branch = 'feat/locked-unmounted';
     const created = createWorktree(repo, { branch, install: false, warmClaude: false });
     gitIn(repo, 'worktree', 'lock', created.worktreePath);
-    const { calls, backgroundDelete } = recorder();
+    fs.rmSync(created.worktreePath, { recursive: true, force: true });
 
-    const refused = removeWorktree(repo, { branch, backgroundDelete });
+    const refused = removeWorktree(repo, { branch });
 
     expect(refused.ok).toBe(false);
-    expect(refused.stages.at(-1)?.detail).toContain('locked');
-    expect(fs.existsSync(path.join(created.worktreePath, 'README.md'))).toBe(true);
+    expect(refused.stages[0]?.detail).toMatch(/^worktree is locked; run `git worktree unlock /);
     expect(listedWorktrees()).toContain(created.worktreePath);
-    expect(calls).toEqual([]);
+    expect(gitIn(repo, 'branch', '--list', branch)).not.toBe('');
   });
 
   it('a tree deleted by hand: its stale registration goes, so the branch delete converges', () => {
