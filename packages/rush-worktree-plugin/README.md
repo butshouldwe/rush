@@ -167,9 +167,7 @@ base; `--base HEAD` restores the 0.3 behaviour; `--offline` never fetches.
 
 The new branch is created from the resolved commit ID, so it does **not**
 track the base, and pushing it never aims at the default branch. The base is
-recorded in git config instead, as `branch.<name>.worktreeBase` (the ref, when
-it is `HEAD` or a branch) and `branch.<name>.worktreeBaseOid` (the commit),
-where `worktree-remove` and rebase or listing tools can read it.
+recorded in git config instead: see [The recorded base](#the-recorded-base).
 
 `--start-point <ref>` resolves a commit from the existing local Git object
 database and uses it only when creating a new local branch. It never fetches
@@ -240,6 +238,44 @@ timed and reported:
    the template's path. A hit, or a hidden folder still missing, deletes the
    install state and installs from nothing, so a hydrated worktree is never
    one a fresh install would not produce.
+
+### The recorded base
+
+Create records what a new branch was based on in the repository's own git
+config (`git config --local`, shared by every worktree of the repository),
+so `worktree-remove`, and your own rebase, preflight or listing scripts,
+read one answer:
+
+| Key | Value | Written when |
+| --- | --- | --- |
+| `branch.<branch>.worktreeBase` | the base's ref, as the report prints it after `based on`: a remote-tracking branch such as `origin/main`, a local branch such as `feat/parent`, or `HEAD` | create makes the branch from `HEAD` or a branch |
+| `branch.<branch>.worktreeBaseOid` | the full ID of the commit the branch was created at | create makes the branch |
+
+- **Only a base that moves is recorded as a ref.** A commit ID or an
+  expression such as `main~3` names a fixed point that later merges never
+  reach, so `--start-point <commit>` records `worktreeBaseOid` alone.
+- **Written once.** A create that converges on an existing branch leaves
+  both keys as they are. If git config cannot be written, the report warns
+  and the create still succeeds.
+- **Removed with the branch.** `worktree-remove` uses `worktreeBase` as its
+  default target, and once it has deleted the branch it unsets these two
+  keys and no other key of that branch.
+
+These keys are a stable interface. Their names, their value forms, and when
+they are written and removed change only in a breaking release, named in the
+changelog. The names are exported as `BASE_CONFIG_KEY` and
+`BASE_OID_CONFIG_KEY`. Read them with `git config --get`, which prints
+nothing and exits 1 when no base is recorded (a fixed start point, or a
+branch the plugin did not create). For example, a rebase script that must
+not move a stacked branch onto `main`:
+
+```sh
+base=$(git config --get "branch.$(git branch --show-current).worktreeBase") || base=
+case "$base" in
+  '' | origin/main) git rebase origin/main ;;          # cut from main, or not recorded
+  *) echo "stacked on $base: rebase onto it instead" ;;
+esac
+```
 
 ### What gets copied
 
