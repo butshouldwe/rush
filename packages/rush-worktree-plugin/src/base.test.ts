@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_BASE_POLICY, parseBaseSpec, resolveBase, type BasePolicy } from './base.js';
+import { sleepMs } from './gitWorktree.js';
 import { runProcess, type ProcessRunner, type RunOptions } from './stages.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 
@@ -288,5 +289,91 @@ describe('resolveBase (real git, bare remote)', () => {
 
     expect(resolved.ok && resolved.base).toMatchObject({ ref: 'HEAD', oid: head, fetch: 'none' });
     expect(resolved.ok && resolved.base.detail).toContain('no git remote');
+  });
+});
+
+/**
+ * Write `git-remote-stall` into `binDir`: a remote helper that git starts for a `stall://` URL.
+ * It writes its own pid to `stalled` in `stateDir`, never answers git, and waits until `release`
+ * appears there, the directory is removed, or 30 s pass. The wait ends on its own, so a plugin
+ * that fails to stop the helper leaks it for at most 30 s.
+ */
+function stallingHelper(binDir: string, stateDir: string): void {
+  const script = `#!/bin/sh
+echo "$$" > '${stateDir}/stalled'
+n=0
+while [ -d '${stateDir}' ] && [ ! -e '${stateDir}/release' ] && [ "$n" -lt 300 ]; do
+  sleep 0.1
+  n=$((n + 1))
+done
+exit 1
+`;
+  fs.writeFileSync(path.join(binDir, 'git-remote-stall'), script, { mode: 0o755 });
+}
+
+/** Whether `pid` names a process that is still running. A zombie (stopped, not yet reaped by its
+ * new parent) has stopped running, so it counts as gone. */
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  const stat = state.stdout.trim();
+  return stat !== '' && !stat.startsWith('Z');
+}
+
+/** Wait up to `ms` for `pid` to stop running, and say whether it still runs. */
+function stillRunningAfter(pid: number, ms: number): boolean {
+  const deadline = Date.now() + ms;
+  while (isRunning(pid)) {
+    if (Date.now() >= deadline) return true;
+    sleepMs(50);
+  }
+  return false;
+}
+
+describe.skipIf(process.platform === 'win32')('a fetch that stalls (real git)', () => {
+  it('leaves no process of the timed-out fetch running', () => {
+    const lastKnown = git(repo, 'rev-parse', 'origin/main');
+    git(repo, 'remote', 'set-url', 'origin', 'stall://example.com/remote.git');
+    const binDir = path.join(tmp, 'bin');
+    const stateDir = path.join(tmp, 'stall-state');
+    fs.mkdirSync(binDir);
+    fs.mkdirSync(stateDir);
+    stallingHelper(binDir, stateDir);
+    // git looks up `git-remote-<scheme>` on PATH; give only this test's calls the stand-in.
+    const searchPath = `${binDir}${path.delimiter}${process.env.PATH ?? ''}`;
+    const exec: ProcessRunner = (bin, args, cwd, options = {}) =>
+      runProcess(bin, args, cwd, { ...options, env: { ...options.env, PATH: searchPath } });
+
+    const started = Date.now();
+    let helperPid: number | undefined;
+    let survived = false;
+    try {
+      const resolved = resolveBase(
+        repo,
+        { kind: 'auto' },
+        { ...ALWAYS_FETCH, timeoutMs: 1000 },
+        exec,
+      );
+      const elapsedMs = Date.now() - started;
+      const stalled = path.join(stateDir, 'stalled');
+      helperPid = fs.existsSync(stalled)
+        ? Number(fs.readFileSync(stalled, 'utf8').trim())
+        : undefined;
+      survived = helperPid !== undefined && stillRunningAfter(helperPid, 2000);
+
+      expect(resolved.ok && resolved.base).toMatchObject({ oid: lastKnown, fetch: 'failed' });
+      expect(resolved.ok && resolved.base.warning).toMatch(/timed out after 1 s/);
+      expect(elapsedMs).toBeLessThan(10_000);
+    } finally {
+      fs.writeFileSync(path.join(stateDir, 'release'), '');
+    }
+    expect(helperPid, 'git never started the stalling remote helper').toBeDefined();
+    expect(survived, `the remote helper (pid ${helperPid}) outlived the timed-out fetch`).toBe(
+      false,
+    );
   });
 });

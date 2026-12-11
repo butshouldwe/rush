@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Stop a fetch that runs past base.fetchTimeoutSeconds together with the processes it started, SIGTERM first and SIGKILL 2 s later. Before, only git got the signal, and with most git versions its remote helper or ssh kept running after the report named the timeout.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}
