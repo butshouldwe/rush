@@ -3,7 +3,7 @@
   "$id": "http://cyclonedx.org/schema/jsf-0.82.schema.json",
   "type": "object",
   "title": "JSON Signature Format (JSF) standard",
-  "$comment" : "JSON Signature Format schema is published under the terms of the Apache License 2.0. JSF was developed by Anders Rundgren as a part of the OpenKeyStore project. This schema supports the entirely of the JSF standard excluding 'extensions'.",
+  "$comment" : "JSON Signature Format schema is published under the terms of the Apache License 2.0. JSF was developed by Anders Rundgren as a part of the OpenKeyStore project. This schema supports the entirely of the JSF standard excluding 'extensions'. Changed for @butshouldwe/rush-sbom-plugin: the JSF author's contact address was removed from this comment; nothing else differs. The unmodified file is https://github.com/CycloneDX/cyclonedx-javascript-library/blob/v10.1.0/res/schema/jsf-0.82.SNAPSHOT.schema.json (see NOTICE.md).",
   "definitions": {
     "signature": {
       "type": "object",
