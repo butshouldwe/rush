@@ -1,0 +1,10 @@
+{
+  "common/temp/default/node_modules/.pnpm/mri@1.2.0/node_modules/mri/package.json": {
+    "name": "mri",
+    "version": "1.2.0"
+  },
+  "common/temp/default/node_modules/.pnpm/ms@2.1.3/node_modules/ms/package.json": {
+    "name": "ms",
+    "version": "2.1.3"
+  }
+}

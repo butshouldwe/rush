@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { CdxBom, DeployScenario, ExtractorMetadata, RushRepo } from './types.js';
 import { packageManagerRefusal } from './rushRepo.js';
-import { readWorkspaceLockfile, rushWorkspaceRoot } from './lockfile.js';
+import { deploymentSubspace, readWorkspaceLockfile, rushWorkspaceRoot } from './lockfile.js';
 import {
   buildLockfileBom,
   GENERATOR,
@@ -18,6 +18,9 @@ export interface GenerateOutcome {
   bom: CdxBom;
   /** The `sbom-rush:generator` value: {@link GENERATOR}. */
   generator: string;
+  /** The Rush subspace whose lockfile described the deployment; undefined
+   * when the repo has no subspaces. */
+  subspace?: string;
   /** Facts worth reporting about an accepted SBOM, such as where the two
    * inventory sources disagreed. Empty when there is nothing to say. */
   notes: string[];
@@ -97,12 +100,16 @@ export function shippedProjectInfos(
 
 /**
  * Bind each shipped project to its lockfile importer, keyed by its folder
- * relative to Rush's `common/temp`. The project's manifest in the repo must
- * carry the version the deploy folder shipped: otherwise the deployment
- * predates the workspace the lockfile describes.
+ * relative to the Rush workspace that installed it (`common/temp`, or the
+ * subspace's folder under it). The project's manifest in the repo must carry
+ * the version the deploy folder shipped: otherwise the deployment predates
+ * the workspace the lockfile describes.
  */
-function shippedImporters(repo: RushRepo, projects: WorkspaceProjectInfo[]): ShippedImporter[] {
-  const workspace = rushWorkspaceRoot(repo);
+function shippedImporters(
+  repo: RushRepo,
+  projects: WorkspaceProjectInfo[],
+  workspace: string,
+): ShippedImporter[] {
   const folderByName = new Map(repo.projects.map((p) => [p.packageName, p.projectFolder]));
   return projects.map((project) => {
     const folder = folderByName.get(project.name);
@@ -475,10 +482,15 @@ export function generateSbom(
     });
   }
 
-  const { bom, skippedOptional } = buildLockfileBom({
-    lockfile: readWorkspaceLockfile(repo),
+  const subspace = deploymentSubspace(
+    repo,
     mainProject,
-    projects: shippedImporters(repo, projects),
+    projects.map((project) => project.name),
+  );
+  const { bom, skippedOptional } = buildLockfileBom({
+    lockfile: readWorkspaceLockfile(repo, subspace),
+    mainProject,
+    projects: shippedImporters(repo, projects, rushWorkspaceRoot(repo, subspace)),
     includeDevDependencies: scenario.includeDevDependencies,
     deployed,
   });
@@ -500,5 +512,5 @@ export function generateSbom(
       `SBOM omits shipped workspace projects: ${missing.join(', ')}${bracketed(notes)}`,
     );
   }
-  return { bom, generator: GENERATOR, notes };
+  return { bom, generator: GENERATOR, notes, ...(subspace === undefined ? {} : { subspace }) };
 }

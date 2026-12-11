@@ -7,8 +7,8 @@ deployed artifact** from `rush deploy` output. Adds the `rush sbom` custom
 command.
 
 Works with Rush repos whose pnpm lockfile is v9, the format pnpm 10, 11 and
-12 write. The SBOM is built from that lockfile directly; no pnpm process runs
-(see [Requirements](#requirements)).
+12 write, with or without Rush subspaces. The SBOM is built from that lockfile
+directly; no pnpm process runs (see [Requirements](#requirements)).
 
 ## Why deploy output?
 
@@ -138,8 +138,10 @@ validate <file>`.
 
 ## How the SBOM is generated
 
-`sbom-rush` reads Rush's workspace lockfile, `common/temp/pnpm-lock.yaml`,
-and builds one CycloneDX document per deployed project. No pnpm process runs,
+`sbom-rush` reads the lockfile of the Rush workspace that installed the
+deployment, `common/temp/pnpm-lock.yaml` (or a subspace's, see
+[The lockfile](#the-lockfile)), and builds one CycloneDX document per deployed
+project. No pnpm process runs,
 so the pnpm that installed the repo, or any pnpm on PATH, does not change the
 result. The generator is recorded as `lockfile-v9` in the SBOM's
 `metadata.properties` (`sbom-rush:generator`) and in `manifest.json`.
@@ -186,9 +188,20 @@ fails with the declared value and the remedy (upgrade `pnpmVersion` in
 schema: no custom tags, no aliases, and no duplicate keys. pnpm 12
 can write the lockfile as two YAML documents (its own install metadata first,
 then the project document); both must declare `9.0`, and the project document
-is the one read. A repo with Rush subspaces enabled
-(`common/config/rush/subspaces.json`) is refused: subspace lockfiles are not
-read yet.
+is the one read.
+
+With Rush subspaces enabled (`subspacesEnabled` in
+`common/config/rush/subspaces.json`), each subspace is its own pnpm workspace
+with its own lockfile, and a deployment is described from the lockfile of the
+subspace its projects belong to: `common/temp/<subspace>/pnpm-lock.yaml`, the
+folder Rush installs that subspace into. As in Rush, a project belongs to the
+subspace its `rush.json` entry names in `subspaceName`, or to `default` when it
+names none; a name `subspaces.json` does not declare is refused. Every project
+a deployment ships must belong to one subspace, so a deployment that ships
+projects from two is refused, naming them. The SBOM records the subspace as
+`sbom-rush:subspace`. A dependency on a project in another subspace is
+installed as an injected copy (`dependenciesMeta.injected`), which the reader
+does not describe yet: such a deployment fails, naming the copy.
 
 ### Package identity
 
@@ -209,7 +222,8 @@ deploy folder both lexically and after symlink resolution.
 Every SBOM says how it was made: scenario, deployed project, git SHA,
 generator, and tool version are stamped into `metadata`. The stamp uses the
 `sbom-rush:` property namespace (`sbom-rush:scenario`,
-`sbom-rush:main-project`, `sbom-rush:git-sha`, `sbom-rush:generator`, plus
+`sbom-rush:main-project`, `sbom-rush:git-sha`, `sbom-rush:generator`,
+`sbom-rush:subspace` in a repo with subspaces, plus
 `sbom-rush:workspace-project` on workspace components) - CycloneDX
 `properties` are open name/value pairs; this namespace is documented here
 rather than registered in the official taxonomy.
@@ -253,9 +267,11 @@ different bytes or edge topology cannot be told apart by this check.
   upgrade Rush before you add the plugin.
 - Node ≥ 22
 - A Rush repo on pnpm (`pnpmVersion` in `rush.json`) whose
-  `common/temp/pnpm-lock.yaml` is lockfile v9 (run `rush install` first).
-  Lockfiles written by pnpm 10.30.3, 11.11.0 and 12.6.0 are tested; repos on
-  npm or yarn are refused. No pnpm needs to be on PATH.
+  `common/temp/pnpm-lock.yaml`, or with subspaces the deployed subspace's
+  `common/temp/<subspace>/pnpm-lock.yaml`, is lockfile v9 (run `rush install`
+  first). Lockfiles written by pnpm 10.30.3, 11.11.0 and 12.6.0 are tested, and
+  subspace lockfiles written by Rush 5.172.0 and 5.182.1 with pnpm 10.30.3;
+  repos on npm or yarn are refused. No pnpm needs to be on PATH.
 - `rush deploy` output whose `extractor-metadata.json` has a `files` list
   (Rush 5.172.0 and 5.177.2 write one; those are the versions checked).
 

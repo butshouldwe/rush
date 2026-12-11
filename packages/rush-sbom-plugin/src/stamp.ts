@@ -6,12 +6,15 @@ export interface StampInfo {
   mainProject: string;
   gitSha: string;
   generator: string;
+  /** The Rush subspace whose lockfile was read, when the repo has subspaces. */
+  subspace?: string;
   toolVersion: string;
 }
 
 /**
  * §5.3: an SBOM you can trust starts with an SBOM that says how it was made.
- * Adds sbom-rush to metadata.tools, records scenario/project/SHA/generator as
+ * Adds sbom-rush to metadata.tools, records scenario/project/SHA/generator (and
+ * the subspace, in a repo with subspaces) as
  * metadata.properties, and gives the merged document a fresh serial number.
  */
 export function stampBom(bom: CdxBom, info: StampInfo): CdxBom {
@@ -45,6 +48,7 @@ export function stampBom(bom: CdxBom, info: StampInfo): CdxBom {
     { name: 'sbom-rush:main-project', value: info.mainProject },
     { name: 'sbom-rush:git-sha', value: info.gitSha },
     { name: 'sbom-rush:generator', value: info.generator },
+    ...(info.subspace === undefined ? [] : [{ name: 'sbom-rush:subspace', value: info.subspace }]),
   ];
 
   return {
