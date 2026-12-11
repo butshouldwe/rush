@@ -48,7 +48,10 @@ function writeNpmRepo(): string {
     path.join(repoDir, 'rush.json'),
     JSON.stringify({
       npmVersion: '10.0.0',
-      projects: [{ packageName: 'app-a', projectFolder: 'apps/app-a' }],
+      projects: [
+        { packageName: 'app-a', projectFolder: 'apps/app-a' },
+        { packageName: 'app-b', projectFolder: 'apps/app-b' },
+      ],
     }),
   );
   return repoDir;
@@ -234,6 +237,40 @@ describe('runSbom orchestration', () => {
     expect(byKey.get('apps--app-a')?.error).toMatch(/rush deploy --scenario apps --project app-a/);
     // app-b: found its deploy output and reached generation
     expect(byKey.get('apps--app-b')?.error).toMatch(/uses npm/);
+  });
+
+  it('marks only the deployments with no deploy output, and still fails the run', () => {
+    const repoDir = writeNpmRepo();
+    const config = path.join(repoDir, 'common', 'config', 'rush');
+    fs.writeFileSync(
+      path.join(config, 'deploy-a.json'),
+      JSON.stringify({ deploymentProjectNames: ['app-a'] }),
+    );
+    fs.writeFileSync(
+      path.join(config, 'deploy-b.json'),
+      JSON.stringify({ deploymentProjectNames: ['app-b'] }),
+    );
+    fs.writeFileSync(
+      path.join(config, 'deploy-stale.json'),
+      JSON.stringify({ deploymentProjectNames: ['app-removed'] }),
+    );
+    writeDeployOutput(repoDir, 'deploy-a', 'app-a');
+    const run = runSbom({ cwd: repoDir });
+    expect(run.exitCode).toBe(1);
+    expect(run.results.map((r) => [r.scenario, r.deployOutputMissing ?? false, r.error])).toEqual([
+      // deployed, reached generation (npm is refused there)
+      ['a', false, expect.stringMatching(/^This Rush repo uses npm/)],
+      // not deployed in this checkout
+      ['b', true, expect.stringMatching(/^No deploy output found for scenario "b"/)],
+      // stale: names a project rush.json does not list
+      [
+        'stale',
+        false,
+        expect.stringMatching(
+          /^Deploy scenario "stale" .* "app-removed", which rush.json does not list/,
+        ),
+      ],
+    ]);
   });
 
   it('writes scoped-name SBOM keys with flattened filenames in target-folder mode (audit N1)', () => {

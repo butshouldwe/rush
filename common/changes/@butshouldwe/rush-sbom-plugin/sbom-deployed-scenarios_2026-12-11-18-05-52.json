@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "A deploy scenario naming a project that rush.json does not list is reported as stale, instead of as missing deploy output. A bare `rush sbom` still fails for every scenario with no deploy output, and now ends by counting them and naming `rush sbom --scenario <name>` for a job that deploys one app. Those results carry `deployOutputMissing: true`, and the error is exported as `DeployOutputMissingError`.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-sbom-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-sbom-plugin",
+  "email": "chief@butshouldwe.com"
+}

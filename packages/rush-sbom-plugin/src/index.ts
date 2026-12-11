@@ -1,5 +1,6 @@
 export { run, type RunContext } from './cliMain.js';
 export { runSbom, UsageError, type RunOptions, type RunResult } from './run.js';
+export { DeployOutputMissingError } from './errors.js';
 export { generateSbom, shippedProjectInfos, type GenerateOutcome } from './generate.js';
 export {
   buildLockfileBom,

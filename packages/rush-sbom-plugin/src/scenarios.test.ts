@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { discoverScenarios, readExtractorMetadata, resolveTargetFolder } from './scenarios.js';
+import { DeployOutputMissingError } from './errors.js';
 import { parseJsonc } from './jsonc.js';
 import { packageManagerRefusal } from './rushRepo.js';
 import type { RushRepo } from './types.js';
@@ -9,8 +10,16 @@ import { realTmpDir } from './testing/realTmpDir.js';
 
 let tmp: string;
 
-function repo(): RushRepo {
-  return { rushJsonFolder: tmp, pnpmVersion: '11.11.0', projects: [] };
+/** A Rush repo whose rush.json lists `packageNames`. */
+function repo(...packageNames: string[]): RushRepo {
+  return {
+    rushJsonFolder: tmp,
+    pnpmVersion: '11.11.0',
+    projects: packageNames.map((packageName) => ({
+      packageName,
+      projectFolder: `apps/${packageName}`,
+    })),
+  };
 }
 
 function writeScenario(
@@ -120,8 +129,10 @@ describe('resolveTargetFolder', () => {
       (scenario) => path.basename(scenario.configPath) === 'deploy-default.json',
     );
 
-    expect(resolveTargetFolder(repo(), implicit!, 'app')).toBe(path.join(tmp, 'common', 'deploy'));
-    expect(resolveTargetFolder(repo(), explicit!, 'app')).toBe(
+    expect(resolveTargetFolder(repo('app'), implicit!, 'app')).toBe(
+      path.join(tmp, 'common', 'deploy'),
+    );
+    expect(resolveTargetFolder(repo('app'), explicit!, 'app')).toBe(
       path.join(tmp, 'common', 'deploy-default'),
     );
   });
@@ -131,7 +142,7 @@ describe('resolveTargetFolder', () => {
     writeDeployOutput('deploy-web', 'web-app');
     writeDeployOutput('deploy', 'something-else');
     const [scenario] = discoverScenarios(repo(), ['web']);
-    expect(resolveTargetFolder(repo(), scenario!, 'web-app')).toBe(
+    expect(resolveTargetFolder(repo('web-app'), scenario!, 'web-app')).toBe(
       path.join(tmp, 'common', 'deploy-web'),
     );
   });
@@ -140,7 +151,7 @@ describe('resolveTargetFolder', () => {
     writeScenario('deploy-web.json', ['web-app']);
     writeDeployOutput('deploy', 'web-app');
     const [scenario] = discoverScenarios(repo(), ['web']);
-    expect(resolveTargetFolder(repo(), scenario!, 'web-app')).toBe(
+    expect(resolveTargetFolder(repo('web-app'), scenario!, 'web-app')).toBe(
       path.join(tmp, 'common', 'deploy'),
     );
   });
@@ -148,9 +159,26 @@ describe('resolveTargetFolder', () => {
   it('fails with actionable guidance when no deploy output exists', () => {
     writeScenario('deploy-web.json', ['web-app']);
     const [scenario] = discoverScenarios(repo(), ['web']);
-    expect(() => resolveTargetFolder(repo(), scenario!, 'web-app')).toThrow(
+    expect(() => resolveTargetFolder(repo('web-app'), scenario!, 'web-app')).toThrow(
       /rush deploy --scenario web/,
     );
+    expect(() => resolveTargetFolder(repo('web-app'), scenario!, 'web-app')).toThrow(
+      DeployOutputMissingError,
+    );
+  });
+
+  it('reports a scenario naming a project rush.json does not list as stale, not as undeployed', () => {
+    writeScenario('deploy-old.json', ['gone-app']);
+    // Deploy output left behind from before the project was removed.
+    writeDeployOutput('deploy-old', 'gone-app');
+    const [scenario] = discoverScenarios(repo(), ['old']);
+    const resolve = () => resolveTargetFolder(repo('web-app'), scenario!, 'gone-app');
+    expect(resolve).toThrow(
+      `Deploy scenario "old" (${path.join(tmp, 'common', 'config', 'rush', 'deploy-old.json')}) ` +
+        `names the project "gone-app", which rush.json does not list. Remove it from the ` +
+        `scenario's deploymentProjectNames, or delete the scenario file if nothing deploys it.`,
+    );
+    expect(resolve).not.toThrow(DeployOutputMissingError);
   });
 });
 
