@@ -118,6 +118,32 @@ test('a repository with no registry validates its Rush configuration straight aw
     { project: '@example/tool', domain: 'rush:rush-project' },
     { domain: 'rush:deploy', file: path.join(r.root, 'common/config/rush/deploy.json') },
   ]);
+  // lib and tool have no rush-project.json: Rush treats it as optional, and nothing was checked.
+  expect(result.counts).toEqual({ selected: 4, passed: 2, failed: 0, absent: 2 });
+  expect(result.absent).toEqual([
+    { project: '@example/lib', domain: 'rush:rush-project' },
+    { project: '@example/tool', domain: 'rush:rush-project' },
+  ]);
+});
+
+test('built-in targets that all lack a document check nothing, and requirePresent leaves them absent', async () => {
+  const r = rushRepo();
+  fs.rmSync(path.join(r.root, 'apps/app/config/rush-project.json'));
+  fs.rmSync(path.join(r.root, 'common/config/rush/deploy.json'));
+  const result = await r.client.validate();
+  expect(result).toMatchObject({
+    valid: false,
+    counts: { selected: 3, passed: 0, failed: 0, absent: 3 },
+  });
+  expect(codes(result)).toEqual(['NOTHING_VALIDATED']);
+  // requirePresent is for registered domains: asking every project for a rush-project.json
+  // would be wrong advice, because Rush never requires one.
+  const required = await r.client.validate({ requirePresent: true, allowEmpty: true });
+  expect(required).toMatchObject({
+    valid: true,
+    counts: { selected: 3, passed: 0, failed: 0, absent: 3 },
+  });
+  expect(codes(required)).toEqual([]);
 });
 
 test('operation settings that no phase defines are reported; Rush ignores them silently', async () => {
@@ -142,6 +168,8 @@ test('operation settings that no phase defines are reported; Rush ignores them s
       nextAction: expect.stringContaining('_phase:build, _phase:test'),
     }),
   ]);
+  // The defect fails app's target only: deploy.json still passes, and lib and tool stay absent.
+  expect(result.counts).toEqual({ selected: 4, passed: 1, failed: 1, absent: 2 });
 });
 
 test('an unknown operation inherited from a rig is a warning: rigs serve other repositories too', async () => {
@@ -276,6 +304,8 @@ test('registered domains and the built-in ones run in one validation', async () 
     { project: '@example/app', domain: 'rush:rush-project' },
   ]);
   expect(codes(result)).toEqual(['RUSH_PROJECT_UNKNOWN_OPERATION']);
+  // One outcome per target, whichever kind of domain it belongs to.
+  expect(result.counts).toEqual({ selected: 2, passed: 1, failed: 1, absent: 0 });
   const discovered = await client.discover();
   expect(
     discovered.builtIn.map(({ name, available, rushVersion: version }) => [
@@ -407,6 +437,12 @@ test('a Rush without the loaders outside its public API fails closed, naming wha
   ]);
   // A user's file is never blamed for what the Rush running the check lacks.
   expect(codes(result)).not.toContain('RUSH_PROJECT_INVALID');
+  // rush:rush-project reached no project, so it counts once as failed; deploy.json was reached
+  // and its check was skipped. A run that fails never reads as 0 failed.
+  expect(result.counts).toEqual({ selected: 2, passed: 0, failed: 2, absent: 0 });
+  expect(result.evaluated).toEqual([
+    { domain: 'rush:deploy', file: path.join(r.root, 'common/config/rush/deploy.json') },
+  ]);
 });
 
 test('validation writes nothing: a repository Rush has never run in is not loaded', () => {

@@ -38,7 +38,7 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
   'config-discover': ['--root', ...COMMON],
   'config-get': [...TARGET, '--optional', ...COMMON],
   'config-explain': [...TARGET, '--optional', ...COMMON],
-  'config-validate': [...TARGET, ...COMMON, '--allow-empty'],
+  'config-validate': [...TARGET, ...COMMON, '--allow-empty', '--require-present'],
   'config-preview': ['--root', ...COMMON, '--request-file'],
   'config-apply': ['--root', ...COMMON, '--plan-file'],
   'config-status': ['--root', ...COMMON, '--operation-id'],

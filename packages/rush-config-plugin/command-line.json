@@ -241,7 +241,13 @@
     {
       "parameterKind": "flag",
       "longName": "--allow-empty",
-      "description": "Explicitly allow validation with no selected project/domain pairs.",
+      "description": "Allow a validation that selects no project/domain pairs, or finds every selected document absent.",
+      "associatedCommands": ["config-validate"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--require-present",
+      "description": "Report every absent document as an error, even where its domain permits absence.",
       "associatedCommands": ["config-validate"]
     },
     {

@@ -37,7 +37,8 @@ const help = `config-rush <discover|get|explain|validate|preview|apply|status|in
   --project <exact-name>   Project; repeatable for validate
   --domain <name>          Domain; repeatable for validate
   --optional              Permit absent configuration only if registration permits it
-  --allow-empty           Explicitly permit an empty validation selection
+  --allow-empty           Permit a validation that selects nothing, or finds every document absent
+  --require-present       Report every absent document as an error (validate)
   --result-file <path>     New invocation-bound JSON artifact; never overwritten
   --invocation-id <id>     Caller identity to verify before consuming the artifact
   --json                  Emit one JSON envelope on stdout (direct binary only)
@@ -188,6 +189,7 @@ export async function run(argv: readonly string[], context: RunContext): Promise
         domain: { type: 'string', multiple: true },
         optional: { type: 'boolean' },
         'allow-empty': { type: 'boolean' },
+        'require-present': { type: 'boolean' },
         'result-file': { type: 'string' },
         'invocation-id': { type: 'string' },
         json: { type: 'boolean' },
@@ -218,6 +220,8 @@ export async function run(argv: readonly string[], context: RunContext): Promise
       throw new Error('discover does not accept project/domain/optional filters');
     if (operation !== 'validate' && parsed.values['allow-empty'])
       throw new Error('--allow-empty is only valid for validate');
+    if (operation !== 'validate' && parsed.values['require-present'])
+      throw new Error('--require-present is only valid for validate');
     if (operation === 'validate' && parsed.values.optional)
       throw new Error(
         'validate checks registration requiredness; --optional is only for get/explain',
@@ -368,6 +372,7 @@ export async function run(argv: readonly string[], context: RunContext): Promise
     else if (operation === 'validate') {
       const result = await client.validate({
         allowEmpty: parsed.values['allow-empty'] ?? false,
+        requirePresent: parsed.values['require-present'] ?? false,
         ...(projects.length ? { projects } : {}),
         ...(domains.length ? { domains } : {}),
       });
@@ -477,6 +482,12 @@ export async function run(argv: readonly string[], context: RunContext): Promise
   if (json) process.stdout.write(serialized);
   else {
     process.stdout.write(`${operation}: ${status}\n`);
+    if (operation === 'validate' && Predicate.isObject(data) && Predicate.isObject(data.counts)) {
+      const { selected, passed, failed, absent } = data.counts;
+      process.stdout.write(
+        `Checked ${String(passed)} passed, ${String(failed)} failed, ${String(absent)} absent of ${String(selected)} selected\n`,
+      );
+    }
     if (operation === 'apply' && Predicate.isObject(data))
       process.stdout.write(
         JSON.stringify({ operationId: data.operationId, journal: data.journal, effects }, null, 2) +

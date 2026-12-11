@@ -133,6 +133,7 @@ test('VERB_ARGS and PARAMETERS match command-line.json, and the manifest names e
     '--invocation-id',
     '--json',
     '--allow-empty',
+    '--require-present',
     '--request-file',
     '--plan-file',
     '--operation-id',

@@ -14,14 +14,16 @@ import { previewCandidates } from './candidates.js';
 import { Effect, Schema } from 'effect';
 import { diagnostic, fail } from './json.js';
 import { compareOrdinal } from './order.js';
-import { loadWorkspace } from './workspace.js';
+import { loadWorkspace, type Workspace } from './workspace.js';
 import { resolve } from './resolve.js';
 import { rushEngine } from './rush-engine.js';
-import { builtInDomains, isBuiltInName, runRushPack } from './rush-pack.js';
-import { registryFile } from './registry.js';
+import { builtInDomains, isBuiltInName, runRushPack, type PackResult } from './rush-pack.js';
+import { domainNamed, registryFile } from './registry.js';
 import {
   ConfigurationError,
   type Diagnostic,
+  type Domain,
+  type EvaluatedTarget,
   type Explanation,
   type Query,
   type RushLibModule,
@@ -39,6 +41,7 @@ export type {
   ResolvedConfiguration,
   Explanation,
   ValidationResult,
+  ValidationCounts,
   Registry,
   Domain,
   VersionContract,
@@ -60,6 +63,7 @@ const querySchema = Schema.Struct({
 });
 const selectionSchema = Schema.Struct({
   allowEmpty: Schema.optional(Schema.Boolean),
+  requirePresent: Schema.optional(Schema.Boolean),
   projects: Schema.optional(Schema.Array(Schema.NonEmptyString)),
   domains: Schema.optional(Schema.Array(Schema.NonEmptyString)),
 });
@@ -70,7 +74,14 @@ const optionsSchema = Schema.Struct({
 const decodeQuery = Schema.decodeUnknownSync(querySchema);
 
 export interface Selection {
+  /** Permit a selection of no targets, or one in which every document is absent. */
   allowEmpty?: boolean;
+  /**
+   * Report every absent document of a registered domain as an error, even where its domain
+   * permits absence. A project with no rush-project.json stays absent for `rush:rush-project`:
+   * Rush treats that file as optional.
+   */
+  requirePresent?: boolean;
   projects?: readonly string[];
   domains?: readonly string[];
 }
@@ -89,6 +100,49 @@ function physicalRoot(root: string): string {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return root;
     throw error;
   }
+}
+
+/** The error `requirePresent` reports for a document its domain would let be absent. */
+function absentDocument(workspace: Workspace, project: string, domain: Domain): Diagnostic {
+  const folder = workspace.byName.get(project)?.projectFolder ?? '';
+  return {
+    code: 'DOCUMENT_ABSENT',
+    project,
+    domain: domain.name,
+    file: path.join(workspace.root, folder, domain.projectFile),
+    message: `${project} has no ${domain.name} document, and requirePresent is set`,
+    nextAction: `Create ${domain.projectFile} in ${folder || 'the project'}, or leave the project out of the selection`,
+  };
+}
+
+const failing = (items: readonly Diagnostic[]) => items.some((item) => item.severity !== 'warning');
+
+/**
+ * Counts the built-in domains' targets like any other. A diagnostic belongs to the target it
+ * names: its project, or for a repository-scope domain its file. One that names no target of its
+ * domain (the running Rush lacks a loader, or refuses `rush.json`) means the domain could not
+ * run, so the domain counts once as failed: the selection asked for it and nothing was checked.
+ */
+function countBuiltIns(result: ValidationResult, pack: PackResult): void {
+  const names = (d: Diagnostic, target: EvaluatedTarget) =>
+    d.domain === target.domain &&
+    ('project' in target ? d.project === target.project : d.file === target.file);
+  for (const target of pack.evaluated) {
+    result.evaluated.push(target);
+    result.counts.selected += 1;
+    if (failing(pack.diagnostics.filter((d) => names(d, target)))) result.counts.failed += 1;
+    else if (pack.absent.includes(target)) {
+      result.absent.push(target);
+      result.counts.absent += 1;
+    } else result.counts.passed += 1;
+  }
+  const unrun = new Set(
+    pack.diagnostics
+      .filter((d) => failing([d]) && !pack.evaluated.some((target) => names(d, target)))
+      .map((d) => d.domain),
+  );
+  result.counts.selected += unrun.size;
+  result.counts.failed += unrun.size;
 }
 
 export interface ClientOptions {
@@ -240,33 +294,67 @@ export function createClient(options: ClientOptions) {
                 : `Register a domain in ${registryFile}, or run through Rush (rush config-validate) so that the built-in rush: domains run`,
             },
           ]);
-        const result: ValidationResult = { valid: true, evaluated: [], diagnostics: [] };
+        const result: ValidationResult = {
+          valid: true,
+          evaluated: [],
+          absent: [],
+          counts: { selected: 0, passed: 0, failed: 0, absent: 0 },
+          diagnostics: [],
+        };
         const errors: Diagnostic[] = [];
         const checks = [];
         for (const project of wantedProjects)
           for (const domain of wantedDomains) {
             result.evaluated.push({ project, domain });
+            result.counts.selected += 1;
+            let reported: readonly Diagnostic[];
             try {
               // eslint-disable-next-line no-await-in-loop -- Bound workspace IO; keep target evaluation serial and ordered.
               const value = await resolve(workspace, { project, domain, optional: true });
-              errors.push(...(value.diagnostics ?? []));
+              reported = value.diagnostics ?? [];
               checks.push(...(value.checks ?? []));
+              if (value.absent && !selected.requirePresent) {
+                result.absent.push({ project, domain });
+                result.counts.absent += 1;
+                continue;
+              }
+              if (value.absent)
+                reported = [
+                  absentDocument(workspace, project, domainNamed(workspace.registry, domain)),
+                ];
             } catch (error) {
-              for (const d of diagnostic(error).diagnostics) errors.push({ ...d, project, domain });
+              reported = diagnostic(error).diagnostics.map((d) => ({ ...d, project, domain }));
               checks.push(...diagnostic(error).checks);
             }
+            errors.push(...reported);
+            if (failing(reported)) result.counts.failed += 1;
+            else result.counts.passed += 1;
           }
         if (builtIn.length && found?.available) {
           const pack = await runRushPack(workspace.root, found, {
             projects: wantedProjects,
             domains: builtIn.map((d) => d.name),
           });
-          result.evaluated.push(...pack.evaluated);
+          countBuiltIns(result, pack);
           errors.push(...pack.diagnostics);
         }
+        // A run that read no document proves nothing: a projectFile typo in the registry, or a
+        // selection of projects that do not use the domain, would otherwise pass.
+        if (
+          result.counts.selected &&
+          !result.counts.passed &&
+          !result.counts.failed &&
+          !selected.allowEmpty
+        )
+          errors.push({
+            code: 'NOTHING_VALIDATED',
+            message: `Every selected document is absent (${result.counts.absent} of ${result.counts.selected}), so nothing was checked`,
+            nextAction:
+              "Check each domain's projectFile in the registry and the selected projects; pass allowEmpty / --allow-empty only when a run with nothing to check is intended",
+          });
         return {
           ...result,
-          valid: !errors.some((item) => item.severity !== 'warning'),
+          valid: !failing(errors),
           diagnostics: errors,
           ...(checks.length ? { checks } : {}),
         };
