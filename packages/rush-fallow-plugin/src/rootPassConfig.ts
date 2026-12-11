@@ -1,0 +1,177 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { FallowRushError } from './errors.js';
+
+/**
+ * Test files are never imported: a test runner finds them by name. fallow
+ * makes them entry points through its test-runner plugins (Jest, Vitest, …),
+ * which it turns on for each workspace from that workspace's own
+ * package.json. A Rush project that runs its tests through a build tool or a
+ * rig (Heft with a rig package, for example) declares no test runner of its
+ * own, so no such plugin turns on. Its test files, and every helper only they
+ * import, would then be reported as unused, and exports only tests use as
+ * unused exports.
+ *
+ * The root pass therefore adds one framework plugin, in a config that extends
+ * the repository's own: the files fallow itself classes as tests by name (its
+ * production-mode list: `*.test.*`, `*.spec.*`, `*.e2e.*`, `*.e2e-spec.*`,
+ * `*.bench.*`, and `__tests__/`) are entry points with the `test` role, so
+ * production mode still leaves them out. Folders such as `test/` hold
+ * fixtures and data as well as tests, so they are not entry points.
+ */
+export const TEST_FILES_PLUGIN_NAME = 'rush-fallow-test-files';
+
+const SOURCE_EXTENSIONS = '{js,jsx,ts,tsx,mjs,cjs,mts,cts}';
+
+export const TEST_FILE_PATTERNS: readonly string[] = [
+  `**/*.{test,spec,e2e,e2e-spec,bench}.${SOURCE_EXTENSIONS}`,
+  `**/__tests__/**/*.${SOURCE_EXTENSIONS}`,
+];
+
+/** The framework plugin the root pass adds (fallow's `framework` config key). */
+export function testFilesPlugin(): Record<string, unknown> {
+  return {
+    name: TEST_FILES_PLUGIN_NAME,
+    detection: {
+      type: 'any',
+      conditions: TEST_FILE_PATTERNS.map((pattern) => ({ type: 'fileExists', pattern })),
+    },
+    entryPoints: [...TEST_FILE_PATTERNS],
+    entryPointRole: 'test',
+  };
+}
+
+/**
+ * The config document the root pass loads. fallow's `extends` replaces an
+ * array rather than merging it, so the document repeats the repository's own
+ * resolved `framework` list before the added plugin, and the repository's
+ * plugins keep working.
+ *
+ * @param extendsPath The repository config, relative to the document's own
+ *   folder and written with forward slashes (fallow refuses an absolute
+ *   `extends`), or undefined when the repository has no fallow config.
+ * @param repoFramework The repository's resolved `framework` list.
+ */
+export function rootPassConfigDocument(
+  extendsPath: string | undefined,
+  repoFramework: readonly unknown[],
+): Record<string, unknown> {
+  return {
+    ...(extendsPath === undefined ? {} : { extends: extendsPath }),
+    framework: [...repoFramework, testFilesPlugin()],
+  };
+}
+
+/** A written root-pass config and the way to remove it. */
+export interface RootPassConfig {
+  /** The config file, for `--config`. */
+  file: string;
+  /** Remove the config and its folder. Safe to call more than once. */
+  dispose(): void;
+}
+
+/**
+ * Write the root-pass config into a new folder under the Rush repository's
+ * `common/temp` (Rush's own scratch area, which a Rush repository ignores):
+ * it is on the same volume as the repository config fallow found at or above
+ * the Rush root, so a relative `extends` path always exists. The folder name
+ * is random and the file is created exclusively, so nothing that already
+ * exists is overwritten, even through a linked `common/temp`.
+ *
+ * @param repoConfig Absolute path of the config fallow discovers at the Rush
+ *   root, or undefined when there is none.
+ */
+export function writeRootPassConfig(
+  rushRoot: string,
+  repoConfig: string | undefined,
+  repoFramework: readonly unknown[],
+): RootPassConfig {
+  const tempRoot = path.join(rushRoot, 'common', 'temp');
+  fs.mkdirSync(tempRoot, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(tempRoot, 'fallow-rush-config-'));
+  const dispose = (): void => fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    let extendsPath: string | undefined;
+    if (repoConfig !== undefined) {
+      // fallow resolves `extends` from the real path of the file that holds
+      // it, so the relative path is computed between real paths.
+      const relative = path.relative(fs.realpathSync(dir), fs.realpathSync(repoConfig));
+      if (path.isAbsolute(relative)) {
+        throw new FallowRushError(
+          'FALLOW_RUSH_ENGINE_ERROR',
+          `the fallow config "${repoConfig}" is on a different volume from "${tempRoot}", so the root ` +
+            'pass cannot extend it (fallow accepts only a relative extends path)',
+        );
+      }
+      extendsPath = relative.split(path.sep).join('/');
+    }
+    const file = path.join(dir, 'fallow-rush.json');
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify(rootPassConfigDocument(extendsPath, repoFramework), null, 2)}\n`,
+      { flag: 'wx' },
+    );
+    return { file, dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+
+/** `fallow config --path`: the config file fallow loads from `cwd`. */
+export const CONFIG_PATH_ARGS: readonly string[] = ['config', '--path'];
+/** `fallow config`: the resolved config, as JSON with the runner's JSON args. */
+export const RESOLVED_CONFIG_ARGS: readonly string[] = ['config'];
+
+/** What a `fallow config --path` run returned. */
+export interface ConfigPathResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+  timedOutAfterMs?: number;
+}
+
+/**
+ * Read `fallow config --path`: exit 0 prints the path, exit 3 means there is
+ * no config file. Anything else fails the scan, because the root pass would
+ * otherwise run without the repository's config.
+ */
+export function repoConfigPath(result: ConfigPathResult, cwd: string): string | undefined {
+  const what = `fallow ${CONFIG_PATH_ARGS.join(' ')}`;
+  if (result.timedOutAfterMs !== undefined) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_TIMEOUT',
+      `${what} did not finish within ${result.timedOutAfterMs / 1000} s in ${cwd} and was killed`,
+    );
+  }
+  if (result.error) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `${what} could not run in ${cwd}: ${result.error.message}`,
+      { cause: result.error },
+    );
+  }
+  if (result.status === 3) return undefined;
+  const printed = result.stdout.trim();
+  if (result.status !== 0 || printed === '' || printed.includes('\n')) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `${what} exited ${String(result.status)} in ${cwd} without naming one config file: ` +
+        `${(result.stderr || result.stdout).trim().slice(0, 400)}`,
+    );
+  }
+  return path.resolve(cwd, printed);
+}
+
+/** The `framework` list of fallow's resolved config (`fallow config`). */
+export function resolvedFramework(document: Record<string, unknown>, cwd: string): unknown[] {
+  const framework = document.framework ?? [];
+  if (!Array.isArray(framework)) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `fallow config returned a "framework" that is not a list in ${cwd}`,
+    );
+  }
+  return framework;
+}

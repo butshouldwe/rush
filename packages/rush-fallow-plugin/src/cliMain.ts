@@ -72,6 +72,8 @@ Subcommand:
 Scanning is two-pass: a monorepo-aware root pass (reachability: unused
 exports/files, cross-package cycles) plus a per-project pass for package.json
 dependency hygiene, merged into per-project rollups keyed by rush.json.
+The root pass extends the repository's fallow config and treats test files
+(*.test.*, *.spec.*, __tests__/ and the like) as entry points.
 Every finding fallow counts is mapped, listed as unsupported, or excluded
 with a count; a run that cannot account for fallow's total fails. fallow's
 native binary is verified once per scan, before any pass runs, and project

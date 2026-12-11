@@ -243,6 +243,24 @@ Verified against a real Rush fixture:
   restricted to those categories because a lone project can't see its
   consumers; reachability is the root pass's job.
 
+**Test files are entry points of the root pass.** Fallow turns a plugin on
+per workspace, from that workspace's own `package.json`. Where the test
+runner comes through a rig or a build tool (Heft is the usual case in a Rush
+repo), no workspace declares it, so fallow alone reads every test file as
+unused, along with every helper only tests import. The root pass therefore
+runs with a config the plugin writes to
+`common/temp/fallow-rush-config-*/fallow-rush.json` and removes when the pass
+ends. It extends the repository's own fallow config, so that config's
+settings and `framework` plugins still apply, and adds one inline plugin,
+`rush-fallow-test-files`, whose entry points (role `test`) are the files
+named `*.test.*`, `*.spec.*`, `*.e2e.*`, `*.e2e-spec.*` or `*.bench.*`, and
+the files under `__tests__/`. Folders named `test/` or `tests/` are not entry
+points, because they also hold fixtures and data that nothing imports. On a
+shallow clone of rushstack (196 projects, Fallow 3.55.0, no install), the
+plugin's unused-file findings fell from 1,700 to 664, and none of the 664
+matches those patterns. The project passes are unchanged: with and without
+the test entries they report the same findings in all 196 projects.
+
 Fallow run from a project folder still reads the root `.fallowrc.json`, but
 matches its root-relative globs against project-relative paths, so root
 `ignorePatterns` stop matching there. The plugin therefore keeps a

@@ -657,3 +657,167 @@ describe.skipIf(process.platform === 'win32')('a stalled pass (real fallow)', ()
     TIMEOUT,
   );
 });
+
+/** baseFiles() plus a test of lib, a helper only that test imports, a file in `__tests__/` with
+ * its own test-only import, and one real orphan. lib declares no test runner, so fallow on its
+ * own activates no test plugin for it (issue #7). */
+function withTests(): Record<string, FileContent> {
+  return {
+    ...baseFiles(),
+    'projects/lib/src/index.test.js':
+      "import { used } from './index.js';\nimport { makeFixture } from './testUtils.js';\n" +
+      'used(makeFixture());\n',
+    'projects/lib/src/testUtils.js': 'export function makeFixture() {\n  return {};\n}\n',
+    'projects/lib/src/__tests__/setup.js': "import { reset } from '../testOnly.js';\nreset();\n",
+    'projects/lib/src/testOnly.js': 'export function reset() {\n  return 0;\n}\n',
+    'projects/lib/src/orphan.js': 'export const orphan = 1;\n',
+  };
+}
+
+function unusedFiles(rollup: Rollup | undefined): string[] {
+  return allFindings(rollup)
+    .filter((finding) => finding.type === 'unused-file')
+    .map((finding) => finding.path)
+    .toSorted();
+}
+
+/** The run's own config folders left in common/temp. */
+function leftoverConfigs(repo: string): string[] {
+  const temp = path.join(repo, 'common', 'temp');
+  return fs.existsSync(temp)
+    ? fs.readdirSync(temp).filter((name) => name.startsWith('fallow-rush-config-'))
+    : [];
+}
+
+/** fallow's own combined analysis of the whole repository, as the root pass ran it before. */
+async function fallowAlone(repo: string): Promise<string[]> {
+  const engine = resolveNativeEngine();
+  const result = await runProcessAsync(
+    engine.command,
+    [...engine.prefixArgs, '--format', 'json', '--quiet'],
+    repo,
+    PASS_TIMEOUT_S * 1000,
+  );
+  expect(result.timedOutAfterMs, `fallow stalled in ${repo}`).toBeUndefined();
+  const report = JSON.parse(result.stdout) as {
+    check: { unused_files?: Array<{ path: string } | string> };
+  };
+  return (report.check.unused_files ?? [])
+    .map((entry) => (typeof entry === 'string' ? entry : entry.path))
+    .map((file) => (path.isAbsolute(file) ? path.relative(repo, file) : file))
+    .map((file) => file.split(path.sep).join('/'))
+    .toSorted();
+}
+
+describe('test files are entry points (real fallow, issue #7)', () => {
+  it(
+    'code only tests use is reachable, a real orphan is still reported, and no config is left behind',
+    async () => {
+      const repo = rushRepo(projects, withTests());
+      const run = await runCli(repo, []);
+      expect(run.status, run.stderr).toBe(0);
+      expect(unusedFiles(run.rollup)).toEqual(['projects/lib/src/orphan.js']);
+      const details = allFindings(run.rollup)
+        .map((finding) => finding.detail)
+        .join('\n');
+      expect(details).not.toContain('makeFixture');
+      expect(details).not.toContain('reset');
+      expect(leftoverConfigs(repo)).toEqual([]);
+
+      // Control: fallow on its own reads every one of those files as unused.
+      expect(await fallowAlone(repo)).toEqual([
+        'projects/lib/src/__tests__/setup.js',
+        'projects/lib/src/index.test.js',
+        'projects/lib/src/orphan.js',
+        'projects/lib/src/testOnly.js',
+        'projects/lib/src/testUtils.js',
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'keeps the repository config: its own framework entries and its ignorePatterns still apply',
+    async () => {
+      const files = withTests();
+      files['projects/lib/package.json'] = {
+        ...(files['projects/lib/package.json'] as Record<string, unknown>),
+        dependencies: { '@acme/jobs': '1.0.0' },
+      };
+      const repo = rushRepo(projects, {
+        ...files,
+        '.fallowrc.json': {
+          ignorePatterns: ['projects/lib/src/generated/**'],
+          framework: [
+            { name: 'acme-jobs', enablers: ['@acme/jobs'], entryPoints: ['src/jobs/*.js'] },
+          ],
+        },
+        'projects/lib/src/jobs/nightly.js':
+          "import '@acme/jobs';\nimport { used } from '../index.js';\nused();\n",
+        'projects/lib/src/generated/out.js': 'export const generated = 1;\n',
+      });
+      const run = await runCli(repo, []);
+      expect(run.status, run.stderr).toBe(0);
+      expect(unusedFiles(run.rollup)).toEqual(['projects/lib/src/orphan.js']);
+
+      // Control: without the repository config, fallow reports both files.
+      fs.rmSync(path.join(repo, '.fallowrc.json'));
+      const bare = await runCli(repo, []);
+      expect(bare.status, bare.stderr).toBe(0);
+      expect(unusedFiles(bare.rollup)).toEqual([
+        'projects/lib/src/generated/out.js',
+        'projects/lib/src/jobs/nightly.js',
+        'projects/lib/src/orphan.js',
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    '--base: a change that adds a test and its helper passes the gate; an orphan it adds fails it',
+    async () => {
+      const repo = rushRepo(projects, introducedFiles());
+      git(repo, ['branch', '-q', '-M', 'main']);
+      git(repo, ['checkout', '-qb', 'feature']);
+      fs.writeFileSync(
+        path.join(repo, 'projects/lib/src/feature.test.js'),
+        "import { featureFixture } from './featureFixture.js';\nfeatureFixture();\n",
+      );
+      fs.writeFileSync(
+        path.join(repo, 'projects/lib/src/featureFixture.js'),
+        'export function featureFixture() {\n  return {};\n}\n',
+      );
+      git(repo, ['add', '-A']);
+      git(repo, ['commit', '-qm', 'feature: a test and its helper']);
+
+      const passed = await runCli(repo, ['--base', 'main', '--fail-on-findings']);
+      expect(passed.status, passed.stderr).toBe(0);
+      expect(allFindings(passed.rollup)).toEqual([]);
+
+      // Positive control: the same gate still catches a file nothing reaches.
+      fs.writeFileSync(path.join(repo, 'projects/lib/src/orphan.js'), 'export const orphan = 1;\n');
+      git(repo, ['add', '-A']);
+      git(repo, ['commit', '-qm', 'feature: an orphan']);
+      const failed = await runCli(repo, ['--base', 'main', '--fail-on-findings']);
+      expect(failed.status, failed.stderr).toBe(3);
+      expect(unusedFiles(failed.rollup)).toEqual(['projects/lib/src/orphan.js']);
+      expect(allFindings(failed.rollup)).toHaveLength(1);
+      expect(leftoverConfigs(repo)).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'a run that fails after the config is written leaves none behind',
+    async () => {
+      const repo = rushRepo(projects, withTests());
+      const run = await runCli(repo, ['--changed-since', 'no-such-ref-xyz']);
+      expect(run.status, run.stderr).toBe(2);
+      expect(run.stderr).toContain('FALLOW_RUSH_REF_NOT_APPLIED');
+      // The root pass ran, so its config folder was made under common/temp.
+      expect(fs.existsSync(path.join(repo, 'common', 'temp'))).toBe(true);
+      expect(leftoverConfigs(repo)).toEqual([]);
+    },
+    TIMEOUT,
+  );
+});
