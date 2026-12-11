@@ -244,6 +244,14 @@ function captureWriter(): { stream: Writable; text: () => string } {
   return { stream, text: () => text };
 }
 
+/**
+ * How long one fallow run may take here before the scan kills it and fails with
+ * FALLOW_RUSH_TIMEOUT, which names the run. The hold above keeps a run waiting for at most a few
+ * seconds; the bound sits well inside each test's budget, so a stall fails with that name rather
+ * than as a bare vitest timeout.
+ */
+const PASS_TIMEOUT_S = 40;
+
 describe.skipIf(process.platform === 'win32')(
   'pooled --base passes that register base snapshots at the same time (real fallow)',
   () => {
@@ -251,7 +259,7 @@ describe.skipIf(process.platform === 'win32')(
       const rollup = await scanPooled(
         repo,
         { base: 'HEAD~1' },
-        { concurrency: PROJECTS, exec: armingExec },
+        { concurrency: PROJECTS, exec: armingExec, passTimeoutMs: PASS_TIMEOUT_S * 1000 },
       );
 
       const details = rollup.projects
@@ -289,11 +297,14 @@ describe.skipIf(process.platform === 'win32')(
         const out = fs.mkdtempSync(path.join(tmp, 'out-'));
         const stdout = captureWriter();
         const stderr = captureWriter();
-        const status = await runFallow(['--base', 'HEAD~1', '--out', out], {
-          invokedFolder: root,
-          stdout: stdout.stream,
-          stderr: stderr.stream,
-        });
+        const status = await runFallow(
+          ['--base', 'HEAD~1', '--pass-timeout', String(PASS_TIMEOUT_S), '--out', out],
+          {
+            invokedFolder: root,
+            stdout: stdout.stream,
+            stderr: stderr.stream,
+          },
+        );
         expect(status).not.toBe(0);
         expect(stderr.text()).toContain('could not create a temporary worktree');
         expect(fs.readdirSync(out)).toEqual([]);

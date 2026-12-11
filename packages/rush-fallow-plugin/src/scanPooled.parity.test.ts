@@ -145,6 +145,14 @@ function reportTree(rollup: Rollup): Map<string, Buffer> {
   }
 }
 
+/**
+ * How long one pooled fallow run may take here before the scan kills it and fails with
+ * FALLOW_RUSH_TIMEOUT, which names the run. A run takes a few seconds; the bound sits well inside
+ * each test's budget, so a stall fails with that name rather than as a bare vitest timeout. The
+ * serial reference has no such bound: it is the library path, not the one the CLI runs.
+ */
+const PASS_TIMEOUT_MS = 40_000;
+
 describe('pooled scan parity with the serial reference (real fallow)', () => {
   const cases: Array<[string, ScanOptions]> = [
     ['whole repository', {}],
@@ -157,7 +165,10 @@ describe('pooled scan parity with the serial reference (real fallow)', () => {
     '%s: the same report files, byte for byte',
     async (_label, options) => {
       const serial = scan(repo, options);
-      const pooled = await scanPooled(repo, options, { concurrency: 4 });
+      const pooled = await scanPooled(repo, options, {
+        concurrency: 4,
+        passTimeoutMs: PASS_TIMEOUT_MS,
+      });
       // The clock is the one input the two runs cannot share.
       pooled.generatedAt = serial.generatedAt;
 
@@ -172,7 +183,7 @@ describe('pooled scan parity with the serial reference (real fallow)', () => {
   );
 
   it('the comparison is not vacuous: the whole-repository report exercises every path', async () => {
-    const rollup = await scanPooled(repo, {}, { concurrency: 4 });
+    const rollup = await scanPooled(repo, {}, { concurrency: 4, passTimeoutMs: PASS_TIMEOUT_MS });
     expect(rollup.monorepo.byType).toMatchObject({
       // One per project, and is-even, which the second commit adds to p3.
       'unused-dependency': PROJECTS + 1,
@@ -187,7 +198,11 @@ describe('pooled scan parity with the serial reference (real fallow)', () => {
   }, 120_000);
 
   it('the --base comparison is not vacuous: it reports what HEAD~1..HEAD adds, and only that', async () => {
-    const rollup = await scanPooled(repo, { base: 'HEAD~1' }, { concurrency: 4 });
+    const rollup = await scanPooled(
+      repo,
+      { base: 'HEAD~1' },
+      { concurrency: 4, passTimeoutMs: PASS_TIMEOUT_MS },
+    );
     const details = rollup.projects.flatMap((p) =>
       p.findings.map((f) => `${p.project} ${f.type} ${f.path} ${f.detail}`),
     );
