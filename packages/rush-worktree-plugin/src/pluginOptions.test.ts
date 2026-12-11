@@ -27,7 +27,42 @@ describe('loadPluginOptions', () => {
       claude: { seedKeys: [], copySettingsLocal: false },
       base: { fetch: true, fetchMaxAgeSeconds: 600, fetchTimeoutSeconds: 10 },
       hydrate: { enabled: false, refresh: 'background' },
+      install: { timeoutSeconds: 1200, hints: {} },
     });
+  });
+
+  it('reads the install options', () => {
+    writeOptions(
+      JSON.stringify({
+        install: { timeoutSeconds: 600, hints: { 'registry-auth': 'Run `rush registry-login`.' } },
+      }),
+    );
+    expect(loadPluginOptions(tmp).install).toEqual({
+      timeoutSeconds: 600,
+      hints: { 'registry-auth': 'Run `rush registry-login`.' },
+    });
+    writeOptions(JSON.stringify({ install: {} }));
+    expect(loadPluginOptions(tmp).install).toEqual({ timeoutSeconds: 1200, hints: {} });
+  });
+
+  it('rejects an install section it cannot honour, naming the key', () => {
+    const cases: Array<[unknown, string]> = [
+      [{ timeoutSeconds: 0 }, 'install.timeoutSeconds: expected a whole number from 1 to 86400'],
+      [
+        { timeoutSeconds: 86_401 },
+        'install.timeoutSeconds: expected a whole number from 1 to 86400',
+      ],
+      [{ timeoutSeconds: '60' }, 'install.timeoutSeconds'],
+      [{ retries: 1 }, 'unknown key "retries"'],
+      [{ hints: { auth: 'x' } }, 'unknown key "auth" (allowed: timeout, store-path'],
+      [{ hints: { network: '' } }, 'install.hints.network: expected a non-empty string'],
+      [{ hints: { network: 'x'.repeat(501) } }, 'at most 500 characters'],
+      [{ hints: ['x'] }, 'install.hints: expected an object'],
+    ];
+    for (const [install, message] of cases) {
+      expect(() => parsePluginOptions({ install }, 'f')).toThrow(UsageError);
+      expect(() => parsePluginOptions({ install }, 'f')).toThrow(message);
+    }
   });
 
   it('reads the hydrate options', () => {

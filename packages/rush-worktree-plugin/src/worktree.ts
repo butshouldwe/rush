@@ -30,7 +30,7 @@ import {
   restoreHiddenHoist,
   tempFolderOf,
 } from './hydrate.js';
-import { linkSharedState, runRushInstall } from './install.js';
+import { linkSharedState, runRushInstall, type InstallReport } from './install.js';
 import {
   loadPluginOptions,
   PLUGIN_OPTIONS_FILE,
@@ -135,6 +135,9 @@ export interface CreateResult {
   engine?: { kind: RushEngineKind; detail: string };
   /** What the hydrate stage did. Absent when hydration was not asked for. */
   hydration?: Hydration;
+  /** Where the install's complete output went and, when it failed, why
+   * (`failure.class`) and what to do. Absent when no install ran. */
+  install?: InstallReport;
 }
 
 export interface CreatedBase extends ResolvedBase {
@@ -450,9 +453,17 @@ export function createWorktree(
         return { detail: hydrated.hydration.detail, ok: true };
       });
     }
+    // Every install of this create writes to one log: the first starts it,
+    // a retry after a dropped copy adds to it.
+    let installs = 0;
     const install = (): StageOutcome => {
-      const run = runRushInstall(worktreePath, from, options.to ?? [], options.invokingRush, exec);
+      const run = runRushInstall(worktreePath, from, options.to ?? [], options.invokingRush, exec, {
+        ...pluginOptions.install,
+        appendLog: installs > 0,
+      });
+      installs += 1;
       result.engine = { kind: run.engine.kind, detail: run.engine.detail };
+      result.install = run.report;
       return run.outcome;
     };
     const installed = stage('rush-install', () => {

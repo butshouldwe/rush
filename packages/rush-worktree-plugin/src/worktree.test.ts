@@ -624,6 +624,109 @@ describe('createWorktree (injected runner for the install stage)', () => {
     expect(install?.detail).toContain('store server unreachable');
   });
 
+  it('keeps the whole install output in a log only the user can read, and names it', () => {
+    const exec: ProcessRunner = (bin, args, cwd) => {
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      return { status: 0, stdout: 'Rush install finished', stderr: 'a warning' };
+    };
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/log', warmClaude: false, shareStore: false },
+      exec,
+    );
+    expect(result.ok).toBe(true);
+    const log = path.join(
+      result.worktreePath,
+      'common',
+      'temp',
+      'rush-worktree-plugin',
+      'install.log',
+    );
+    expect(result.install).toEqual({ log });
+    const text = fs.readFileSync(log, 'utf8');
+    expect(text).toMatch(
+      /^# \d{4}-\d\d-\d\dT.* rush-worktree-plugin: rush install --bypass-policy\n# in /,
+    );
+    expect(text).toContain('Rush install finished\na warning\n');
+    if (process.platform !== 'win32') expect(fs.statSync(log).mode & 0o777).toBe(0o600);
+  });
+
+  it('names a registry refusal, the line that proved it, the remedy and the log', () => {
+    let seen: { timeoutMs?: number; outputFd?: number } = {};
+    const exec: ProcessRunner = (bin, args, cwd, options) => {
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      seen = { ...options };
+      // The real runner writes to the descriptor and captures nothing.
+      fs.writeSync(
+        options!.outputFd!,
+        [
+          '[ERR_PNPM_FETCH_403] GET https://registry.example.com/picocolors: Forbidden - 403',
+          'These authorization settings were found:',
+          '//registry.example.com/:_authToken=abcd[hidden]',
+          'ERROR: Process exited with code 1',
+          '',
+        ].join('\n'),
+      );
+      return { status: 1, stdout: '', stderr: '' };
+    };
+    writeOptions(repo, {
+      install: { timeoutSeconds: 90, hints: { 'registry-auth': 'Run the login script.' } },
+    });
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/denied', warmClaude: false, shareStore: false },
+      exec,
+    );
+    expect(result.ok).toBe(false);
+    expect(seen.timeoutMs).toBe(90_000);
+    expect(typeof seen.outputFd).toBe('number');
+    const detail = result.stages.find((s) => s.name === 'rush-install')?.detail ?? '';
+    expect(detail).toMatch(
+      /^registry-auth: \[ERR_PNPM_FETCH_403\] GET https:\/\/registry\.example\.com\/picocolors: Forbidden - 403 · .*renew the token.* Run the login script\. · log: .*install\.log · engine: /,
+    );
+    expect(detail).not.toContain('[hidden]');
+    expect(result.install?.failure?.class).toBe('registry-auth');
+    expect(fs.readFileSync(result.install!.log, 'utf8')).toContain('abcd[hidden]');
+  });
+
+  it('a stopped install says it ran out of time, not that it failed', () => {
+    const exec: ProcessRunner = (bin, args, cwd) => {
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      const error = Object.assign(new Error('spawnSync rush ETIMEDOUT'), { code: 'ETIMEDOUT' });
+      return {
+        status: null,
+        stdout: 'Verifying lockfile against supply-chain policies',
+        stderr: '',
+        error,
+      };
+    };
+    writeOptions(repo, { install: { timeoutSeconds: 5 } });
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/stalled', warmClaude: false, shareStore: false },
+      exec,
+    );
+    const detail = result.stages.find((s) => s.name === 'rush-install')?.detail ?? '';
+    expect(detail).toMatch(/^timeout: stopped after 5 s · .*install\.timeoutSeconds \(5 s\)/);
+    expect(result.install?.failure?.class).toBe('timeout');
+  });
+
+  it('a runner that could not start keeps its own message and still names the log', () => {
+    const exec: ProcessRunner = (bin, args, cwd) => {
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      const error = Object.assign(new Error('spawnSync rush ENOENT'), { code: 'ENOENT' });
+      return { status: null, stdout: '', stderr: '', error };
+    };
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/no-rush', warmClaude: false, shareStore: false },
+      exec,
+    );
+    const detail = result.stages.find((s) => s.name === 'rush-install')?.detail ?? '';
+    expect(detail).toMatch(/^spawnSync rush ENOENT · log: .*install\.log · engine: /);
+    expect(result.install?.failure).toBeUndefined();
+  });
+
   it('falls back to `rush install` (not install-run-rush.js) when the worktree has no install-run-rush.js', () => {
     // The install stage prefers common/scripts/install-run-rush.js when the
     // worktree checkout has it; this repo never tracks that file, so the

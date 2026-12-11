@@ -20,7 +20,7 @@ import {
   isLockContention,
   sleepMs,
 } from './gitWorktree.js';
-import { linkSharedState, runRushInstall } from './install.js';
+import { linkSharedState, runRushInstall, type InstallReport } from './install.js';
 import { loadPluginOptions } from './pluginOptions.js';
 import { recycleWorktree, spawnBackgroundDelete, type BackgroundDelete } from './recycler.js';
 import { canonicalSource, mainRootOf } from './rushRepo.js';
@@ -321,6 +321,8 @@ export interface TemplateResult {
   stages: Stage[];
   ok: boolean;
   stamp?: TemplateStamp;
+  /** The refresh's install: its log and, when it failed, why. */
+  install?: InstallReport;
 }
 
 function gitRetrying(args: string[], cwd: string, exec: ProcessRunner): ReturnType<ProcessRunner> {
@@ -449,10 +451,18 @@ export function refreshTemplate(
     stage('share-store-and-cache', () => linkSharedState(from, paths.tree));
     const started = Date.now();
     if (
-      !stage(
-        'rush-install',
-        () => runRushInstall(paths.tree, from, [], options.invokingRush, exec).outcome,
-      )
+      !stage('rush-install', () => {
+        const run = runRushInstall(
+          paths.tree,
+          from,
+          [],
+          options.invokingRush,
+          exec,
+          pluginOptions.install,
+        );
+        result.install = run.report;
+        return run.outcome;
+      })
     ) {
       return result;
     }
