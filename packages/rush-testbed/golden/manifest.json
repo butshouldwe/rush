@@ -7,7 +7,7 @@
       "componentCount": 1,
       "valid": true,
       "ntiaSatisfied": false,
-      "generator": "lockfile-v9",
+      "generator": "deploy-lockfile-v9",
       "error": null
     },
     "web": {
@@ -16,7 +16,7 @@
       "componentCount": 8,
       "valid": true,
       "ntiaSatisfied": false,
-      "generator": "lockfile-v9",
+      "generator": "deploy-lockfile-v9",
       "error": null
     }
   }

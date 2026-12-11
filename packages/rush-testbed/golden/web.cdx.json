@@ -6,7 +6,7 @@
   "metadata": {
     "lifecycles": [
       {
-        "phase": "pre-build"
+        "phase": "post-build"
       }
     ],
     "tools": {
@@ -40,7 +40,7 @@
       },
       {
         "name": "sbom-rush:generator",
-        "value": "lockfile-v9"
+        "value": "deploy-lockfile-v9"
       }
     ]
   },
@@ -77,6 +77,14 @@
           "type": "distribution",
           "url": "https://registry.npmjs.org/@nodelib/fs.stat/-/fs.stat-2.0.5.tgz"
         }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT",
+            "acknowledgement": "declared"
+          }
+        }
       ]
     },
     {
@@ -110,6 +118,14 @@
         {
           "name": "sbom-rush:pnpm-patch-hash",
           "value": "e431288f66422d5d4effc6f62678cc1229f52b776b5b5892a6cca651a68164ac"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT",
+            "acknowledgement": "declared"
+          }
         }
       ]
     },
@@ -150,6 +166,14 @@
           "alg": "SHA-512",
           "content": "b73cec91bddb1bc2ef606145fe60d3a6ade3a48e90f707372c49816a086ef83742b2c77515a90dec17348553661321aad5bab74607e409bddc9902e934f3aba0"
         }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT",
+            "acknowledgement": "declared"
+          }
+        }
       ]
     },
     {
@@ -163,6 +187,14 @@
           "alg": "SHA-512",
           "content": "b0690fc7e56332d980e8c5f6ee80381411442c50996784b85ea7863970afebcb53fa36f7be4fd1c9a2963f43d32b25ad98b48cd1bf9a7544c4bdbb353c4687db"
         }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT",
+            "acknowledgement": "declared"
+          }
+        }
       ]
     },
     {
@@ -175,6 +207,14 @@
         {
           "alg": "SHA-512",
           "content": "e85973b9b4cb646dc9d9afcd542025784863ceae68c601f268253dc985ef70bb2fa1568726afece715c8ebf5d73fab73ed1f7100eb479d23bfb57b45dd645394"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT",
+            "acknowledgement": "declared"
+          }
         }
       ]
     }

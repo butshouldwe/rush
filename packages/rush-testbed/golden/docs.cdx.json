@@ -6,7 +6,7 @@
   "metadata": {
     "lifecycles": [
       {
-        "phase": "pre-build"
+        "phase": "post-build"
       }
     ],
     "tools": {
@@ -40,7 +40,7 @@
       },
       {
         "name": "sbom-rush:generator",
-        "value": "lockfile-v9"
+        "value": "deploy-lockfile-v9"
       }
     ]
   },

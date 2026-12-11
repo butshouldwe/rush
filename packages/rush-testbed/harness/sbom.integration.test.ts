@@ -140,7 +140,7 @@ describe('rush sbom (the real custom command, via the autoinstaller)', () => {
     const props = Object.fromEntries(metadata.properties.map((p) => [p.name, p.value]));
     expect(metadata.component.name).toBe('web-app');
     expect(props['sbom-rush:scenario']).toBe('web');
-    expect(props['sbom-rush:generator']).toBe('lockfile-v9');
+    expect(props['sbom-rush:generator']).toBe('deploy-lockfile-v9');
     expect(props).not.toHaveProperty('sbom-rush:ladder-rung');
     const tools = (bom.metadata as { tools: { components: Array<{ name: string }> } }).tools;
     expect(tools.components.map((tool) => tool.name)).toEqual(['@butshouldwe/rush-sbom-plugin']);
