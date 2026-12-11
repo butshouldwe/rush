@@ -6,6 +6,7 @@ import {
   fixtureRoot,
   gitStatusTestbed,
   normalizeBom,
+  pluginTarball,
   readJson,
   repoRoot,
   run,
@@ -244,13 +245,10 @@ describe('a repo whose autoinstaller has another name', () => {
         );
       },
     });
-    const sbomPackage = readJson<{ name: string; version: string }>(
+    const sbomPackage = readJson<{ name: string }>(
       path.join(repoRoot, 'packages', 'rush-sbom-plugin', 'package.json'),
     );
-    const tarball = path.join(
-      tmpDir,
-      `${sbomPackage.name.replace('@', '').replace('/', '-')}-${sbomPackage.version}.tgz`,
-    );
+    const tarball = pluginTarball(sbomPackage.name);
     fs.mkdirSync(autoinstaller, { recursive: true });
     fs.writeFileSync(
       path.join(autoinstaller, 'package.json'),

@@ -1,0 +1,115 @@
+name: Version
+
+# Turn the pending change files into one version bump on a new branch. A
+# maintainer opens the pull request from the link in the run summary: a push
+# made with GITHUB_TOKEN starts no workflow, and pull requests opened by a
+# person run CI as usual. Publishing stays a separate dispatch of Publish once
+# the bump is on main. See docs/NPM-RELEASE.md.
+#
+# Two jobs, so the token that can push never meets project code: `bump`
+# installs dependencies and runs Rush with a read-only token and no stored
+# credentials, and hands over a patch; `push` runs no project code, applies the
+# patch only if it touches version files, and pushes the branch.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: version
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  bump:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.patch.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node common/scripts/install-run-rush.js install
+      # rush version reads the git identity, so set it before the bump.
+      - run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Bump versions from the change files
+        run: node scripts/version-bump.mjs --summary "$GITHUB_STEP_SUMMARY"
+      - name: Record the bump as a patch
+        id: patch
+        run: |
+          set -euo pipefail
+          git add -A
+          if git diff --cached --quiet; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            echo 'Nothing to release: no change file asks for a bump.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            git diff --cached --binary > "$RUNNER_TEMP/version-bump.patch"
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - if: ${{ steps.patch.outputs.changed == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: version-bump
+          path: ${{ runner.temp }}/version-bump.patch
+          retention-days: 1
+          if-no-files-found: error
+
+  push:
+    needs: bump
+    if: ${{ needs.bump.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # Push the release/version-* branch. main stays behind its ruleset.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The push below uses these credentials. This job installs nothing
+          # and runs no project code: only git, on the patch from `bump`.
+          persist-credentials: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: version-bump
+          path: ${{ runner.temp }}/version-bump/
+      - name: Apply the bump, refusing anything but version files
+        run: |
+          set -euo pipefail
+          git apply --index "$RUNNER_TEMP/version-bump/version-bump.patch"
+          git diff --cached --name-status -z --no-renames > "$RUNNER_TEMP/version-bump-paths"
+          test -s "$RUNNER_TEMP/version-bump-paths"
+          while IFS= read -r -d '' status && IFS= read -r -d '' file; do
+            # A package's first bump creates its CHANGELOG files.
+            if [[ "$file" =~ ^packages/rush-[a-z0-9-]+-plugin/package\.json$ && "$status" == M ]] ||
+               [[ "$file" =~ ^packages/rush-[a-z0-9-]+-plugin/CHANGELOG\.(json|md)$ && "$status" =~ ^[AM]$ ]] ||
+               [[ "$file" =~ ^common/changes/ && "$status" == D ]] ||
+               [[ "$file" == .public-export-emails && "$status" == M ]]; then
+              continue
+            fi
+            echo "the bump changed a file a version bump never changes: $status $file" >&2
+            exit 1
+          done < "$RUNNER_TEMP/version-bump-paths"
+      - name: Push the version branch
+        env:
+          BRANCH: release/version-${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git commit -m "Version the packages from their change files"
+          git push origin "HEAD:refs/heads/$BRANCH"
+          {
+            echo
+            echo "Pushed \`$BRANCH\`. Open the pull request against \`main\`:"
+            echo "https://github.com/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
+          } >> "$GITHUB_STEP_SUMMARY"

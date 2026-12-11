@@ -14,7 +14,7 @@
         {
           "type": "application",
           "name": "@butshouldwe/rush-sbom-plugin",
-          "version": "0.2.0"
+          "version": "<rush-sbom-plugin package.json version>"
         }
       ]
     },

@@ -55,20 +55,26 @@ export function expectOk(result: RunResult, what: string): void {
   }
 }
 
+/**
+ * A packed plugin's path in tmp/. The name carries no version, so the
+ * autoinstallers that reference these tarballs need no edit when
+ * `rush version --bump` changes a version.
+ */
+export function pluginTarball(packageName: string): string {
+  return path.join(tmpDir, `${packageName.replace('@', '').replace('/', '-')}.tgz`);
+}
+
 /** `pnpm pack` a plugin into tmp/, returning the tarball path. */
 export function packPlugin(packageDirName: string): string {
   const pkgDir = path.join(repoRoot, 'packages', packageDirName);
   fs.mkdirSync(tmpDir, { recursive: true });
-  const result = run(pnpmBin, ['pack', '--out', path.join(tmpDir, '%s-%v.tgz')], pkgDir);
-  expectOk(result, `pnpm pack ${packageDirName}`);
   const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')) as {
     name: string;
-    version: string;
   };
-  const tarball = path.join(
-    tmpDir,
-    `${pkg.name.replace('@', '').replace('/', '-')}-${pkg.version}.tgz`,
-  );
+  const tarball = pluginTarball(pkg.name);
+  fs.rmSync(tarball, { force: true });
+  const result = run(pnpmBin, ['pack', '--out', tarball], pkgDir);
+  expectOk(result, `pnpm pack ${packageDirName}`);
   if (!fs.existsSync(tarball)) throw new Error(`expected tarball missing: ${tarball}`);
   return tarball;
 }
@@ -233,7 +239,15 @@ export function gitStatusTestbed(): string[] {
     .filter((line) => !isHarnessRushVersionPin(line));
 }
 
-/** Strip volatile fields so SBOMs can be compared against goldens. */
+/** What a golden records in place of the SBOM tool's own version. */
+export const sbomToolVersionPlaceholder = '<rush-sbom-plugin package.json version>';
+
+/**
+ * Strip volatile fields so SBOMs can be compared against goldens. The tool
+ * entry for rush-sbom-plugin itself becomes a placeholder only when its version
+ * equals the version in the plugin's package.json, so a version bump needs no
+ * golden edit, while a BOM that records the wrong version still fails.
+ */
 export function normalizeBom(bom: Record<string, unknown>): Record<string, unknown> {
   const clone = structuredClone(bom);
   delete clone.serialNumber;
@@ -243,6 +257,21 @@ export function normalizeBom(bom: Record<string, unknown>): Record<string, unkno
     if (Array.isArray(metadata.properties)) {
       metadata.properties = (metadata.properties as Array<{ name: string; value: string }>).map(
         (p) => (p.name === 'sbom-rush:git-sha' ? { ...p, value: '<sha>' } : p),
+      );
+    }
+    const tools = metadata.tools as { components?: unknown } | undefined;
+    if (tools && Array.isArray(tools.components)) {
+      const sbomPlugin = JSON.parse(
+        fs.readFileSync(
+          path.join(repoRoot, 'packages', 'rush-sbom-plugin', 'package.json'),
+          'utf8',
+        ),
+      ) as { name: string; version: string };
+      tools.components = (tools.components as Array<{ name?: string; version?: string }>).map(
+        (c) =>
+          c.name === sbomPlugin.name && c.version === sbomPlugin.version
+            ? { ...c, version: sbomToolVersionPlaceholder }
+            : c,
       );
     }
   }

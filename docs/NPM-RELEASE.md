@@ -7,8 +7,10 @@ processes this repository's packages in this order:
 2. `@butshouldwe/rush-fallow-plugin`
 3. `@butshouldwe/rush-sbom-plugin`
 4. `@butshouldwe/rush-worktree-plugin`
+5. `@butshouldwe/rush-oxfmt-plugin`
+6. `@butshouldwe/rush-operation-priority-plugin`
 
-These names replace `@butshouldwe/config-rush`, `@butshouldwe/fallow-rush`,
+The first four names replace `@butshouldwe/config-rush`, `@butshouldwe/fallow-rush`,
 `@butshouldwe/sbom-rush` and `@butshouldwe/worktree-rush`. Until a package
 exists on npm under its current name, do not dispatch a live (`dry_run: false`)
 release that includes it. The job publishes the packages in order; a package
@@ -34,7 +36,7 @@ packages are already public. Complete the first-publish steps below first.
 
 1. Dispatch **Publish** from `main` with `dry_run: true` and `packages`
    naming only the approved package directories. The input is a
-   space-separated list; the default is all four. For a package's first
+   space-separated list; the default is all six. For a package's first
    release under its current name, name only that package's directory, for
    example `packages/rush-worktree-plugin`. The build job has no
    OIDC permission. A dry run does not publish to npm or prove publish
@@ -122,6 +124,33 @@ order above.
    a version to test authentication. Verify the binding if the repository
    changes identity.
 
+## Version the packages
+
+Every pull request that changes a published package adds a change file
+(`rush change`). A release turns all pending change files into new versions
+in one pull request, before anything is published:
+
+1. Dispatch **Version** from `main`. It runs `scripts/version-bump.mjs`,
+   which runs `rush version --bump` and then checks the result: every package
+   whose change files ask for a bump has a higher version, no other package
+   moved, and no change file is left. It also drops the
+   `.public-export-emails` entries that only the change files used. The run
+   summary lists each package's old and new version.
+2. The job pushes the bump to a `release/version-<run number>` branch and
+   links its compare page in the run summary. Open the pull request from that
+   link. A push made with `GITHUB_TOKEN` starts no workflow, so CI runs when
+   you open the pull request.
+3. Review the versions and CHANGELOG entries, and merge it like any other
+   pull request.
+
+From a clean checkout, `node scripts/version-bump.mjs` does the same locally
+and commits nothing.
+
+A bump needs no other edit. The testbed fixture references the plugin
+tarballs by unversioned names, and the SBOM goldens record the tool's own
+version as a placeholder. `scripts/version-bump.test.mjs` fails if either
+changes back.
+
 ## Release through the workflow
 
 `action` chooses what the publish job does. The default, `stage`, runs
@@ -130,8 +159,9 @@ version is uploaded with provenance but stays private until a maintainer
 approves it with 2FA. `publish` runs a direct `npm publish` and needs a trusted
 publisher that allows it. `verify` runs no publish job and needs no OIDC.
 
-1. Get approval for the version changes and every package in the workflow.
-   Dispatch **Publish** from `main` with `dry_run: false`, `action: stage` and
+1. Merge the Version pull request first, so `main` carries the versions you
+   mean to release. Get approval for the version changes and every package in
+   the workflow. Dispatch **Publish** from `main` with `dry_run: false`, `action: stage` and
    `packages` naming only the approved package directories.
 2. Have the release approver verify the source commit, checks, and artifact
    from that run before approving the waiting `npm-release` job.
