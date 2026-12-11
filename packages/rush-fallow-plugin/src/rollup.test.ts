@@ -607,6 +607,23 @@ describe('degradedAnalyses (fallow workspace_diagnostics)', () => {
     ]);
   });
 
+  it('leaves out a shallow clone, which degrades only churn and hotspots, and keeps an unknown kind', () => {
+    const shallow: WorkspaceDiagnosticEntry = {
+      path: '.',
+      kind: 'shallow-clone',
+      message: 'This is a shallow clone, so churn covers only the fetched history.',
+      degrades_analysis: true,
+    };
+    // A degrading kind this build does not know, as a later fallow could add one.
+    const later = { ...shallow, kind: 'some-later-kind' } as unknown as WorkspaceDiagnosticEntry;
+    const kinds = degradedAnalyses(
+      { kind: 'combined', workspace_diagnostics: [shallow, later] },
+      new Map([['web-app', { total_issues: 0, workspace_diagnostics: [shallow] }]]),
+      projects,
+    ).map((d) => `${d.project ?? 'root'} ${d.kind}`);
+    expect(kinds).toEqual(['root some-later-kind']);
+  });
+
   it('buildRollup records them under monorepo.degraded, and leaves the field out when there are none', () => {
     const input: BuildRollupInput = {
       fallowVersion: '3.55.0',

@@ -493,6 +493,13 @@ function diagnosticsOf(document: {
   ];
 }
 
+/**
+ * Degrading kinds that touch nothing the rollup reports. A shallow clone leaves churn and hotspots
+ * incomplete; the rollup has neither, and on one commit a full and a shallow clone give the same
+ * findings, duplication and health summary. A kind fallow adds later is kept.
+ */
+const NOT_IN_ROLLUP: ReadonlySet<string> = new Set(['shallow-clone']);
+
 /** fallow's diagnostic for a pass run where no node_modules was installed. */
 function nodeModulesMissing(diagnostic: WorkspaceDiagnosticEntry): boolean {
   return diagnostic.kind === 'node-modules-missing' && diagnostic.path === 'node_modules';
@@ -519,7 +526,8 @@ export function degradedAnalyses(
   };
   for (const diagnostic of diagnosticsOf(rootPass)) {
     // The Rush layout installs nothing at the root, so the root pass always reports this.
-    if (diagnostic.degrades_analysis !== true || nodeModulesMissing(diagnostic)) continue;
+    if (diagnostic.degrades_analysis !== true || NOT_IN_ROLLUP.has(diagnostic.kind)) continue;
+    if (nodeModulesMissing(diagnostic)) continue;
     add({
       project: null,
       kind: diagnostic.kind,
@@ -530,7 +538,7 @@ export function degradedAnalyses(
   for (const [projectName, output] of projectPasses) {
     const folder = projects.find((p) => p.packageName === projectName)?.projectFolder ?? '.';
     for (const diagnostic of diagnosticsOf(output)) {
-      if (diagnostic.degrades_analysis !== true) continue;
+      if (diagnostic.degrades_analysis !== true || NOT_IN_ROLLUP.has(diagnostic.kind)) continue;
       if (projectsWithoutDependencies.has(projectName) && nodeModulesMissing(diagnostic)) continue;
       // Paths from a per-project run are relative to the project folder.
       add({

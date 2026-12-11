@@ -822,9 +822,9 @@ describe('test files are entry points (real fallow, issue #7)', () => {
   );
 });
 
-/** Whether fallow, run directly in `cwd` with no plugin in between, reports that no
- * node_modules was installed there and that this degrades its analysis. */
-async function fallowSeesNoNodeModules(cwd: string, args: string[]): Promise<boolean> {
+/** The diagnostics fallow, run directly in `cwd` with no plugin in between, marks as degrading
+ * its analysis, as `kind@path`. */
+async function fallowDegradingKinds(cwd: string, args: string[]): Promise<string[]> {
   const engine = resolveNativeEngine();
   const result = await runProcessAsync(
     engine.command,
@@ -836,12 +836,12 @@ async function fallowSeesNoNodeModules(cwd: string, args: string[]): Promise<boo
   const { workspace_diagnostics: diagnostics = [] } = JSON.parse(result.stdout) as {
     workspace_diagnostics?: Array<{ kind: string; path: string; degrades_analysis?: boolean }>;
   };
-  return diagnostics.some(
-    (d) =>
-      d.kind === 'node-modules-missing' &&
-      d.path === 'node_modules' &&
-      d.degrades_analysis === true,
-  );
+  return diagnostics.filter((d) => d.degrades_analysis === true).map((d) => `${d.kind}@${d.path}`);
+}
+
+/** Whether fallow, run directly in `cwd`, reports that no node_modules was installed there. */
+async function fallowSeesNoNodeModules(cwd: string, args: string[]): Promise<boolean> {
+  return (await fallowDegradingKinds(cwd, args)).includes('node-modules-missing@node_modules');
 }
 
 /** app declares dependencies, so its pass is degraded. lib declares none and the Rush root
@@ -890,6 +890,30 @@ describe('degraded analysis (real fallow)', () => {
       expect(installed.status, installed.stderr).toBe(0);
       expect(installed.rollup?.monorepo).not.toHaveProperty('degraded');
       expect(installed.stderr).not.toContain('degraded');
+    },
+    TIMEOUT,
+  );
+});
+
+describe('degraded analysis in a shallow clone (real fallow)', () => {
+  it(
+    'leaves out the shallow clone fallow reports, which touches nothing the rollup carries',
+    async () => {
+      const repo = rushRepo(projects, baseFiles());
+      append(repo, 'projects/lib/src/index.js', '// second commit\n');
+      git(repo, ['commit', '-qam', 'second']);
+      const clone = path.join(tmp('fallow-fixture-shallow-'), 'clone');
+      git(repo, ['clone', '-q', '--depth', '1', `file://${repo}`, clone]);
+      expect(gitOut(clone, ['rev-parse', '--is-shallow-repository'])).toBe('true');
+      // Positive control: fallow itself marks the shallow clone as degrading its analysis.
+      expect(await fallowDegradingKinds(clone, [])).toContain('shallow-clone@.');
+
+      const run = await runCli(clone, []);
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.rollup?.monorepo.degraded?.map((d) => `${d.project} ${d.kind}`)).toEqual([
+        'app node-modules-missing',
+      ]);
+      expect(run.stderr).not.toContain('shallow-clone');
     },
     TIMEOUT,
   );

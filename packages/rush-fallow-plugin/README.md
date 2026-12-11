@@ -188,11 +188,12 @@ Semantics worth knowing:
   could not parse), the scan says so on stderr (the first ten, then a count)
   and lists every one under `monorepo.degraded` and in `monorepo.md`, with
   Fallow's own message on what it leaves incomplete. Paths are repo-relative.
-  A shallow clone is one such case for the root pass (churn and hotspots).
-  Two expected cases are left out: the Rush root, which never has a
-  `node_modules`, and a project whose `package.json` declares no dependencies,
-  for which pnpm creates none. The field is absent when nothing is degraded,
-  and the exit code is unchanged.
+  Three cases are left out: the Rush root, which never has a `node_modules`; a
+  project whose `package.json` declares no dependencies, for which pnpm creates
+  none; and a shallow clone, which leaves only churn and hotspots incomplete,
+  and the report has neither (on one commit, a full and a shallow clone give
+  the same findings, duplication and health summary). The field is absent when
+  nothing is degraded, and the exit code is unchanged.
 - **Counting**: `monorepo.totalFindings`/`byType` count *distinct problems* -
   a cross-package cycle appears in every involved project's rollup but counts
   once at the monorepo level.
