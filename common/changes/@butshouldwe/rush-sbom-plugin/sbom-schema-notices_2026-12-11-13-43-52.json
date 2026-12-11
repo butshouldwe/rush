@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "The package now carries the notices Apache-2.0 asks of the vendored CycloneDX schemas. `schemas/NOTICE.md` repeats the source library's NOTICE, names the library release and commit the schemas came from, records each file's SHA-256, and says what changed; the JSF schema, whose comment no longer carries its author's contact address, now says so in the file. The README's License section names the Apache-2.0 files.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-sbom-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-sbom-plugin",
+  "email": "chief@butshouldwe.com"
+}

@@ -281,4 +281,7 @@ The plugin doesn't impose this: `--out` writes wherever you point it.
 
 ## License
 
-MIT
+MIT, except the CycloneDX schemas in `schemas/`, which are Apache-2.0.
+[`schemas/NOTICE.md`](schemas/NOTICE.md) says where each one came from, with
+its SHA-256, and what changed; `schemas/LICENSE-APACHE-2.0` is the licence
+text. Both ship in the package.
