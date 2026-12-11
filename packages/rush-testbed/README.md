@@ -1,16 +1,20 @@
 # @butshouldwe/rush-testbed (private, never published)
 
-The shared test bed for the four plugins (`@butshouldwe/rush-config-plugin`,
+The shared test bed for the plugin family: a deliberately small, deliberately
+flawed synthetic Rush monorepo plus a spawn-based integration harness. The
+fixture registers four plugins (`@butshouldwe/rush-config-plugin`,
 `@butshouldwe/rush-sbom-plugin`, `@butshouldwe/rush-fallow-plugin` and
-`@butshouldwe/rush-worktree-plugin`): a deliberately small, deliberately
-flawed synthetic Rush monorepo plus a spawn-based integration harness. The testbed **invokes** the plugins through
-Rush's real plugin machinery; it never imports them.
+`@butshouldwe/rush-worktree-plugin`); the `@butshouldwe/rush-oxfmt-plugin`
+suite builds its own scratch repo, and `@butshouldwe/rush-operation-priority-plugin`
+has no suite yet. The testbed **invokes** the plugins through Rush's real
+plugin machinery; it never imports them.
 
 ## The fixture (`fixture/`)
 
-Rush 5.177.2 / pnpm 11.11.0, seven projects with planted flaws that serve as
-acceptance criteria. `common/config/rush/rush-plugins.json` registers all four
-plugins from packed tarballs in the `rush-plugins` autoinstaller.
+Rush 5.178.1 / pnpm 11.11.0, eight projects with planted flaws and realism
+plants that serve as acceptance criteria. `common/config/rush/rush-plugins.json`
+registers the four plugins from packed tarballs in the `rush-plugins`
+autoinstaller.
 
 | Plant | Where | Must be caught by |
 |---|---|---|
@@ -21,6 +25,14 @@ plugins from packed tarballs in the `rush-plugins` autoinstaller.
 | devDependency `is-odd` | `web-app` | **excluded** from `rush sbom` output |
 | Two deploy scenarios | `deploy-web.json`, `deploy-docs.json` | different component sets in `rush sbom` output |
 | One configuration domain `tool` and its document | `common/config/rush-plugins/rush-config-plugin.json`, `lib-a/config/tool.json` | `rush config-discover` and `rush config-get` |
+| Scoped workspace project `@fixture/lib-s` in a nested folder | `projects/shared/lib-s` (`projectFolderMaxDepth: 3`), a dependency of `web-app` | in `rush sbom` web output as group `@fixture`; a clean `rush fallow-report` project; listed by `rush config-discover` |
+| Scoped registry | `.npmrc` routes `@nodelib` to a second registry; `lib-s` depends on `@nodelib/fs.stat` | the lockfile records the tarball URL; `rush sbom` gives it a distribution reference |
+| Nested manifest | `web-app/test/fixtures/legacy-config/package.json`: test data, not a project | never installed, never in `rush sbom` output |
+| Patched dependency | `common/pnpm-patches/kleur-4.1.5.patch` via `globalPatchedDependencies` in `pnpm-config.json`. Rush names patches `<name>@<version>.patch`; this one uses a hyphen because the public-export checker reads that name as an email address | applied exactly when the Rush and pnpm under test support it (see Quirks) |
+| `npm:` alias | `web-app` depends on `ms-legacy` = `npm:ms@2.1.2` beside `ms@2.1.3` | both versions in `rush sbom` web output; no false unused-dependency finding |
+
+`harness/fixture.integration.test.ts` asserts each realism plant is live at the
+Rush and pnpm under test, so a plant cannot go inert without a red test.
 
 ## Running
 
@@ -33,28 +45,34 @@ From the repository root:
 node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
 # the same at another Rush version (default: the fixture's rushVersion)
 TESTBED_RUSH_VERSION=5.172.0 node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
+# the same with another pnpm (default: the fixture's pnpmVersion)
+TESTBED_PNPM_VERSION=10.34.10 node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
 # regenerate golden/ (normalized artifacts)
 UPDATE_GOLDENS=1 node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
 node packages/rush-testbed/harness/benchmark.mjs   # Fallow vs Knip wall-time + parity table
 ```
 
-`TESTBED_RUSH_VERSION` takes an exact version. It has no `RUSH_` prefix because
-Rush refuses to start when it sees a `RUSH_` variable it does not recognize.
-The global setup writes the version into the fixture's `rush.json` (the
-fixture's rush binary then runs that version) and the global teardown restores
-the file. If a run is interrupted, the next run restores it from
-`tmp/fixture-rush.json.orig`. CI runs the suite at the fixture's version, at
-5.172.0 (the support floor) and at the latest Rush release (5.182.1; bump the
-lane in `.github/workflows/ci.yml` when Rush ships).
+`TESTBED_RUSH_VERSION` and `TESTBED_PNPM_VERSION` take an exact version. They
+have no `RUSH_` prefix because Rush refuses to start when it sees a `RUSH_`
+variable it does not recognize. The global setup writes the versions into the
+fixture's `rush.json` (the fixture's rush binary then runs that Rush, which
+installs with that pnpm) and the global teardown restores the file. If a run is
+interrupted, the next run restores it from `tmp/fixture-rush.json.orig`. CI runs
+the suite at the fixture's versions, at Rush 5.172.0 (the support floor), at the
+latest Rush release (5.182.1), and with the latest pnpm 10 and pnpm 12 (10.34.10
+and 12.29.0). Bump those lanes in `.github/workflows/ci.yml` when Rush or pnpm
+ships.
 
 Every suite ends by asserting `git status` is clean for this package — no
 tool run may mutate the repo (fallow caches, rush install state, and the rush
 plugin store are gitignored for exactly this reason). The one tracked change
 the harness makes itself, the `rushVersion` pin, is allowed only while it is
-byte-for-byte the committed file with that one value replaced. Under a pin,
-`rush update` also rewrites `common/scripts/install-run*.js` with the copies
-the pinned Rush ships; the harness's `rushUpdate()` puts the committed copies
-straight back, so they never reach a no-mutation check or fallow's rollup.
+byte-for-byte the committed file with the pinned values replaced. Under a Rush
+pin, `rush update` also rewrites `common/scripts/install-run*.js` with the
+copies the pinned Rush ships, and under either pin it can write another
+lockfile. The harness's `rushUpdate()` puts the committed copies straight back,
+so they never reach a no-mutation check or fallow's rollup; the run's own
+lockfile stays in `common/temp`, where the plugins read it.
 
 ## Quirks worth knowing (all receipted in REASONING_RECEIPT-rush.md)
 
@@ -77,3 +95,10 @@ straight back, so they never reach a no-mutation check or fallow's rollup.
   both ways installs on Rush 5.177.2 but fails `rush install` and `rush update`
   from 5.179.0 on, and `decoupledLocalDependencies` cannot declare a
   `workspace:` dependency.
+- pnpm 11 no longer reads the `pnpm` field of `package.json`. Rush before
+  5.178.0 still writes `globalPatchedDependencies` there, so with pnpm 11 the
+  patch is dropped without a warning (Rush CHANGELOG, 5.178.0). The fixture
+  runs 5.178.1 so its own lane applies the patch; the 5.172.0 lane does not,
+  and the plants suite asserts both.
+- After a change to `globalPatchedDependencies`, plain `rush update` left the
+  committed lockfile without the patch. `rush update --recheck` wrote it.

@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import {
   expectOk,
   fixtureRoot,
+  fixturePnpmVersion,
   fixtureRushVersion,
   gitStatusTestbed,
   run,
@@ -143,10 +144,14 @@ function scratchRushRepo(name: string, setup: ScratchRepo = {}): string {
   const rushConfig = path.join(root, 'common', 'config', 'rush');
   fs.mkdirSync(rushConfig, { recursive: true });
   fs.copyFileSync(path.join(fixtureConfig, '.npmrc'), path.join(rushConfig, '.npmrc'));
+  // The fixture's pnpm settings (its useWorkspaces seal) less its patch
+  // plant: a scratch repo installs none of the fixture's packages.
+  const fixturePnpmConfig = JSON.parse(
+    fs.readFileSync(path.join(fixtureConfig, 'pnpm-config.json'), 'utf8'),
+  ) as Record<string, unknown>;
+  delete fixturePnpmConfig.globalPatchedDependencies;
   writeJson(path.join(rushConfig, 'pnpm-config.json'), {
-    ...(JSON.parse(
-      fs.readFileSync(path.join(fixtureConfig, 'pnpm-config.json'), 'utf8'),
-    ) as object),
+    ...fixturePnpmConfig,
     ...setup.pnpmConfig,
   });
   const projects = Object.entries(setup.projects ?? {});
@@ -155,7 +160,7 @@ function scratchRushRepo(name: string, setup: ScratchRepo = {}): string {
   }
   writeJson(path.join(root, 'rush.json'), {
     rushVersion: fixtureRushVersion(),
-    pnpmVersion: '11.11.0',
+    pnpmVersion: fixturePnpmVersion(),
     nodeSupportedVersionRange: '>=22.0.0 <27.0.0',
     projects: projects.map(([folder, manifest]) => ({
       packageName: manifest.name,
@@ -404,7 +409,9 @@ describe('rush worktree-* run in-process', () => {
 
   it('worktree-template builds a template; a create copies its install state and installs the rest', () => {
     // pnpm's global virtual store keeps package folders out of the checkout,
-    // which is what makes the install state small enough to copy.
+    // which is what makes the install state small enough to copy. pnpm 10
+    // reads settings from npm_config_* variables and pnpm 11+ from
+    // pnpm_config_*, so the lane matrix needs both.
     const repo = scratchRushRepo('rush-hydrate', {
       projects: {
         'projects/lib': { name: 'lib', version: '1.0.0', private: true },
@@ -417,6 +424,7 @@ describe('rush worktree-* run in-process', () => {
       },
       pnpmConfig: {
         environmentVariables: {
+          npm_config_enable_global_virtual_store: { value: 'true', override: true },
           pnpm_config_enable_global_virtual_store: { value: 'true', override: true },
         },
       },

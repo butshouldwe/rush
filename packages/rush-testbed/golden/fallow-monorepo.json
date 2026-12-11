@@ -18,13 +18,13 @@
       "clone-instances": 2,
       "duplicated-lines": 190,
       "duplicated-tokens": 370,
-      "duplication-percentage": 16.421780466724286
+      "duplication-percentage": 16.225448334756617
     },
     "health": {
-      "files-analyzed": 12,
-      "functions-analyzed": 90,
-      "files-scored": 12,
-      "average-maintainability": 87.3,
+      "files-analyzed": 13,
+      "functions-analyzed": 92,
+      "files-scored": 13,
+      "average-maintainability": 88,
       "severity-critical-count": 2,
       "severity-high-count": 3,
       "severity-moderate-count": 6
@@ -84,6 +84,12 @@
     }
   },
   "projects": [
+    {
+      "project": "@fixture/lib-s",
+      "projectFolder": "projects/shared/lib-s",
+      "counts": {},
+      "findings": []
+    },
     {
       "project": "build-tool",
       "projectFolder": "projects/build-tool",

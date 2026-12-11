@@ -1,10 +1,10 @@
 {
   "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush.schema.json",
-  "rushVersion": "5.177.2",
+  "rushVersion": "5.178.1",
   "pnpmVersion": "11.11.0",
   "nodeSupportedVersionRange": ">=22.0.0 <27.0.0",
   "projectFolderMinDepth": 2,
-  "projectFolderMaxDepth": 2,
+  "projectFolderMaxDepth": 3,
   "projects": [
     {
       "packageName": "build-tool",
@@ -34,6 +34,11 @@
     {
       "packageName": "lib-d",
       "projectFolder": "projects/lib-d",
+      "shouldPublish": false
+    },
+    {
+      "packageName": "@fixture/lib-s",
+      "projectFolder": "projects/shared/lib-s",
       "shouldPublish": false
     },
     {

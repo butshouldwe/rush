@@ -155,10 +155,11 @@ jobs:
         run: test "$RESULTS" = "success success success"
   # Integration lane: the testbed spawns the fixture's own rush against a
   # nested Rush workspace, so it caches the fixture's pnpm-store separately.
-  # It runs at the fixture's own Rush version, at Rush 5.172.0 (the support
-  # floor) and at the latest Rush release. TESTBED_RUSH_VERSION selects the
-  # version (empty = the fixture's rushVersion); the harness restores rush.json
-  # after. Bump the latest lane when Rush ships a release.
+  # It runs at the fixture's own Rush and pnpm versions, at Rush 5.172.0 (the
+  # support floor), at the latest Rush release, and with the latest pnpm 10 and
+  # pnpm 12. TESTBED_RUSH_VERSION and TESTBED_PNPM_VERSION select the versions
+  # (empty = the fixture's rushVersion and pnpmVersion); the harness restores
+  # rush.json after. Bump the latest lanes when Rush or pnpm ships a release.
   integration-lane:
     name: integration (${{ matrix.lane }})
     runs-on: ubuntu-latest
@@ -173,8 +174,15 @@ jobs:
             rush-version: '5.172.0'
           - lane: Rush 5.182.1
             rush-version: '5.182.1'
+          # The fixture's Rush with the latest pnpm 10 and pnpm 12 (the fixture
+          # pins pnpm 11). Bump these when pnpm ships.
+          - lane: pnpm 10.34.10
+            pnpm-version: '10.34.10'
+          - lane: pnpm 12.29.0
+            pnpm-version: '12.29.0'
     env:
       TESTBED_RUSH_VERSION: ${{ matrix.rush-version }}
+      TESTBED_PNPM_VERSION: ${{ matrix.pnpm-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -188,8 +196,8 @@ jobs:
             common/temp/pnpm-store
             ~/.rush
             packages/rush-testbed/fixture/common/temp/pnpm-store
-          key: rush-integration-${{ matrix.rush-version || 'fixture' }}-${{ hashFiles('common/config/rush/pnpm-lock.yaml', 'packages/rush-testbed/fixture/common/config/rush/pnpm-lock.yaml') }}
-          restore-keys: rush-integration-${{ matrix.rush-version || 'fixture' }}-
+          key: rush-integration-${{ matrix.rush-version || 'fixture' }}${{ matrix.pnpm-version && format('-pnpm-{0}', matrix.pnpm-version) || '' }}-${{ hashFiles('common/config/rush/pnpm-lock.yaml', 'packages/rush-testbed/fixture/common/config/rush/pnpm-lock.yaml') }}
+          restore-keys: rush-integration-${{ matrix.rush-version || 'fixture' }}${{ matrix.pnpm-version && format('-pnpm-{0}', matrix.pnpm-version) || '' }}-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: common/temp/build-cache

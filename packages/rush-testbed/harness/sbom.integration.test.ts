@@ -48,13 +48,32 @@ describe('rush sbom (the real custom command, via the autoinstaller)', () => {
 
   it('web SBOM contains exactly the shipped closure and not the devDependency', () => {
     const bom = readJson(path.join(sbomOut, 'web.cdx.json'));
-    const components = (bom.components as Array<{ name: string }>).map((c) => c.name).toSorted();
-    expect(components).toEqual(['kleur', 'lib-a', 'lib-b', 'mri', 'ms']);
+    const entries = bom.components as Array<{ group?: string; name: string; version: string }>;
+    const components = entries
+      .map((c) => `${c.group ? `${c.group}/` : ''}${c.name}@${c.version}`)
+      .toSorted();
+    expect(components).toEqual([
+      // the scoped workspace project, and the scoped package it pulls from the scoped registry
+      '@fixture/lib-s@1.0.0',
+      '@nodelib/fs.stat@2.0.5',
+      // patched in common/pnpm-patches
+      'kleur@4.1.5',
+      'lib-a@1.0.0',
+      'lib-b@1.0.0',
+      'mri@1.2.0',
+      // `ms-legacy` is an npm: alias of ms@2.1.2, shipped beside ms@2.1.3
+      'ms@2.1.2',
+      'ms@2.1.3',
+    ]);
+    const names = entries.map((c) => c.name);
     // Plant #4: build-tool is a devDependency workspace project — pnpm's
     // filter traverses it, but it never shipped, so neither it nor its deps
     // may leak in (verified failure mode on microsoft/rush-example).
-    expect(components).not.toContain('build-tool');
-    expect(components).not.toContain('picocolors');
+    expect(names).not.toContain('build-tool');
+    expect(names).not.toContain('picocolors');
+    // The nested test-data manifest under web-app/test/fixtures is not a project.
+    expect(names).not.toContain('legacy-config-fixture');
+    expect(names).not.toContain('left-pad');
   });
 
   it('web SBOM dependency graph has no dangling refs', () => {
@@ -109,7 +128,7 @@ describe('rush sbom (the real custom command, via the autoinstaller)', () => {
     expect(scenarios.docs?.valid).toBe(true);
     expect(scenarios.web?.error).toBeNull();
     expect(scenarios.docs?.error).toBeNull();
-    expect(scenarios.web?.componentCount).toBe(5);
+    expect(scenarios.web?.componentCount).toBe(8);
     expect(scenarios.docs?.componentCount).toBe(1);
   });
 

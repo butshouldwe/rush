@@ -3,8 +3,8 @@ fixture/common/temp/
 fixture/common/deploy/
 fixture/common/deploy-*/
 fixture/common/autoinstallers/*/node_modules/
-fixture/projects/*/.rush/
-fixture/projects/*/node_modules/
+fixture/projects/**/.rush/
+fixture/projects/**/node_modules/
 # harness scratch output
 tmp/
 # fallow incremental cache — created by scans, never committed

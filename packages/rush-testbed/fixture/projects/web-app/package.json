@@ -9,11 +9,13 @@
     "dev-check": "node scripts/dev-check.mjs"
   },
   "dependencies": {
+    "@fixture/lib-s": "workspace:*",
     "kleur": "4.1.5",
     "lib-a": "workspace:*",
     "lib-b": "workspace:*",
     "mri": "1.2.0",
-    "ms": "2.1.3"
+    "ms": "2.1.3",
+    "ms-legacy": "npm:ms@2.1.2"
   },
   "devDependencies": {
     "is-odd": "3.0.1",

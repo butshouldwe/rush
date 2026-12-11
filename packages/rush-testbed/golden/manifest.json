@@ -13,7 +13,7 @@
     "web": {
       "mainProject": "web-app",
       "file": "web.cdx.json",
-      "componentCount": 5,
+      "componentCount": 8,
       "valid": true,
       "ntiaSatisfied": false,
       "generator": "lockfile-v9",

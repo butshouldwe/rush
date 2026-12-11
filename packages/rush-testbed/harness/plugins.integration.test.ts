@@ -75,6 +75,7 @@ describe('rush config-* (the real custom commands, via the autoinstaller)', () =
       domains: Array<{ name: string; versions: string[] }>;
     };
     expect(data.projects.map((p) => p.name)).toEqual([
+      '@fixture/lib-s',
       'build-tool',
       'docs-site',
       'lib-a',
