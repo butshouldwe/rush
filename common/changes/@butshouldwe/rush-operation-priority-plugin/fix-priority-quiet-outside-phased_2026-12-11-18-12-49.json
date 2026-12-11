@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Say why the plugin is off only in phased commands. rush install, rush list and other plugins' commands no longer print the Off warning.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-operation-priority-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-operation-priority-plugin",
+  "email": "chief@butshouldwe.com"
+}

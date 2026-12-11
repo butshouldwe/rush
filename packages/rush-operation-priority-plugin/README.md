@@ -79,14 +79,15 @@ Add the package to a `rush-plugins` autoinstaller and register the plugin:
 }
 ```
 
-Then `rush update-autoinstaller --name rush-plugins` and one `rush update`. The plugin loads for
-every phased command; it acts only on phases its options list.
+Then `rush update-autoinstaller --name rush-plugins` and one `rush update`. Rush loads the plugin
+for every command. It acts only in phased commands, and only on phases its options list.
 
 ## Configure
 
 `common/config/rush-plugins/rush-operation-priority-plugin.json`. Without it, or with a value the
-plugin cannot use, the plugin is off and prints one warning that says why; Rush and every command
-run as if it were not installed. The plugin checks the file itself rather than through an
+plugin cannot use, the plugin is off: each phased command (`rush build`, `rush test`, …) prints one
+warning that says why, other commands (`rush install`, `rush list`, other plugins' commands) print
+nothing, and Rush runs every command as if the plugin were not installed. The plugin checks the file itself rather than through an
 `optionsSchema` in its manifest: Rush refuses every command, `rush install` included, when a
 plugin that loads for every command declares a schema and its options file is missing.
 
