@@ -25,8 +25,9 @@ import type { ExtractorMetadata } from './types.js';
  */
 export type UnboundClass = 'extension edge' | 'optional peer' | 'hoist replica';
 
-/** The dependency fields of a deployed package.json that decide a class. */
+/** The fields of a deployed package.json that decide a class, and its licence. */
 export interface DeployedManifest {
+  license?: unknown;
   dependencies?: unknown;
   peerDependencies?: unknown;
   optionalDependencies?: unknown;
@@ -180,7 +181,7 @@ export function explainMissing(
 }
 
 /** The folder a package or link sits in: drop `name` or `@scope/name`. */
-function folderOf(entry: string): string {
+export function folderOf(entry: string): string {
   const segments = entry.split('/');
   return segments.slice(0, segments.at(-2)?.startsWith('@') ? -2 : -1).join('/');
 }

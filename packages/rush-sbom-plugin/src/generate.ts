@@ -5,11 +5,11 @@ import { packageManagerRefusal } from './rushRepo.js';
 import { deploymentSubspace, readWorkspaceLockfile, rushWorkspaceRoot } from './lockfile.js';
 import {
   buildLockfileBom,
-  GENERATOR,
   missingShippedProjects,
   type ShippedImporter,
   type WorkspaceProjectInfo,
 } from './lockfileBom.js';
+import { attestDeploy, GENERATOR, type DeployLink } from './deployBom.js';
 import { assertDeployContained } from './scenarios.js';
 import { packageKey, packageNameOf } from './identity.js';
 import { compareOrdinal } from './order.js';
@@ -419,6 +419,22 @@ function attestedKeys(bom: CdxBom): Set<string> {
   return attested;
 }
 
+/**
+ * Whether a link extractor-metadata.json lists is on the deploy folder's disk
+ * as listed: a symbolic link (or junction) that resolves to its target.
+ */
+function linkOnDisk(targetFolder: string): (link: DeployLink) => boolean {
+  return (link) => {
+    const at = path.join(targetFolder, ...link.linkPath.split(/[\\/]/));
+    const to = path.join(targetFolder, ...link.targetPath.split(/[\\/]/));
+    try {
+      return fs.lstatSync(at).isSymbolicLink() && fs.realpathSync(at) === fs.realpathSync(to);
+    } catch {
+      return false;
+    }
+  };
+}
+
 /** The deployed package.json of each registry `name@version`, read once. */
 function manifestReader(
   targetFolder: string,
@@ -444,7 +460,9 @@ function manifestReader(
 
 /**
  * Require the SBOM's `name@version` set to equal the deployment's, and throw
- * naming both differences (with the notes) when it does not.
+ * naming both differences (with the notes) when it does not. The SBOM is
+ * built from the deployment, so this holds by construction; the check keeps
+ * it holding.
  */
 function verifyDeployedDependencyInventory(
   bom: CdxBom,
@@ -496,14 +514,17 @@ function verifyDeployedDependencyInventory(
 }
 
 /**
- * Generate the SBOM of one deployment from the workspace lockfile, bound to
- * the deploy folder.
+ * Generate the SBOM of one deployment: what the deploy folder holds,
+ * described from the workspace lockfile.
  *
- * The lockfile supplies the closure, the dependency graph and the hashes
- * ({@link buildLockfileBom}); the deploy folder supplies what shipped. The
- * SBOM is accepted only when its `name@version` set equals the deployment's
- * package inventory and it lists every shipped project. Throws, with the
- * reason, otherwise.
+ * The deploy folder supplies the components (its shipped projects and package
+ * roots), their licences and the dependency edges it has on disk; the
+ * lockfile supplies each package's hashes, distribution and patch pedigree
+ * ({@link buildLockfileBom}, {@link attestDeploy}). Notes say how the deploy
+ * differs from the lockfile closure. Throws, with the reason, when the deploy
+ * holds a package the lockfile cannot describe, or when the SBOM's
+ * `name@version` set does not equal the deployment's or omits a shipped
+ * project.
  */
 export function generateSbom(
   repo: RushRepo,
@@ -545,7 +566,7 @@ export function generateSbom(
   );
   const deployed = inventory.keys;
   const lockfile = readWorkspaceLockfile(repo, subspace);
-  const { bom, skippedOptional } = buildLockfileBom({
+  const { bom: closure, skippedOptional } = buildLockfileBom({
     lockfile,
     mainProject,
     projects: shippedImporters(repo, projects, rushWorkspaceRoot(repo, subspace)),
@@ -562,7 +583,7 @@ export function generateSbom(
       : scenario.configPath,
   };
   if (skippedOptional.length > 0) {
-    const bound = new Set([...attestedKeys(bom)].filter((key) => deployed.has(key)));
+    const bound = new Set([...attestedKeys(closure)].filter((key) => deployed.has(key)));
     const peers = optionalPeerClause(unbound, bound, new Set(skippedOptional));
     notes.push(
       `optional: ${skippedOptional.length} optional package(s) in the lockfile closure are not ` +
@@ -571,6 +592,24 @@ export function generateSbom(
     );
   }
 
+  const pathOf = new Map(meta.projects.map((project) => [project.projectName, project.path]));
+  const shipped: Array<WorkspaceProjectInfo & { path: string }> = [];
+  for (const project of projects) shipped.push({ ...project, path: pathOf.get(project.name)! });
+  let attested: ReturnType<typeof attestDeploy>;
+  try {
+    attested = attestDeploy({
+      closure,
+      projects: shipped,
+      deploy: unbound,
+      linkOnDisk: linkOnDisk(targetFolder),
+    });
+  } catch (err) {
+    throw new Error(`${err instanceof Error ? err.message : String(err)}${bracketed(notes)}`, {
+      cause: err,
+    });
+  }
+  notes.push(...attested.notes);
+  const { bom } = attested;
   verifyDeployedDependencyInventory(bom, deployed, notes, (bound, missing, extra) =>
     unboundReasons(unbound, bound, missing, extra),
   );

@@ -122,7 +122,7 @@ function finished(exitCode: RunResult['exitCode'], outDir: string): RunResult {
       {
         scenario: 'web',
         mainProject: 'web-app',
-        generator: 'lockfile-v9',
+        generator: 'deploy-lockfile-v9',
         bom: { bomFormat: 'CycloneDX', specVersion: '1.6', version: 1 },
         outFile: path.join(outDir, 'web.cdx.json'),
         sha256: 'b'.repeat(64),

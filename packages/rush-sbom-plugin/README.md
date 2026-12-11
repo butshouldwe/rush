@@ -15,9 +15,9 @@ directly; no pnpm process runs (see [Requirements](#requirements)).
 A monorepo dependency dump is not a bill of materials for anything you
 actually ship. `rush deploy` has already computed the answer - the pruned,
 devDependency-excluded, closure-resolved file set for one deployable project -
-into a real folder. `sbom-rush` describes that artifact from the workspace
-lockfile, and accepts the result only after its package identity set is bound
-back to the packages materialized in the selected deploy output.
+into a real folder. `sbom-rush` lists what that folder holds and describes
+each package from the workspace lockfile, so the SBOM attests the artifact
+rather than the install that preceded it.
 
 ## Install
 
@@ -174,26 +174,37 @@ validate <file>`.
 
 ## How the SBOM is generated
 
-`sbom-rush` reads the lockfile of the Rush workspace that installed the
+`sbom-rush` builds one CycloneDX document per deployed project from two
+inputs. The deploy folder says what ships: the shipped projects, every package
+root (see [Binding to the deployment](#binding-to-the-deployment)) and the
+links `rush deploy` made. The lockfile of the Rush workspace that installed the
 deployment, `common/temp/pnpm-lock.yaml` (or a subspace's, see
-[The lockfile](#the-lockfile)), and builds one CycloneDX document per deployed
-project. No pnpm process runs,
-so the pnpm that installed the repo, or any pnpm on PATH, does not change the
-result. The generator is recorded as `lockfile-v9` in the SBOM's
-`metadata.properties` (`sbom-rush:generator`) and in `manifest.json`.
+[The lockfile](#the-lockfile)), says what each package is. No pnpm process
+runs, so the pnpm that installed the repo, or any pnpm on PATH, does not change
+the result. The generator is recorded as `deploy-lockfile-v9` in the SBOM's
+`metadata.properties` (`sbom-rush:generator`) and in `manifest.json`, and
+`metadata.lifecycles` is `post-build`, CycloneDX's phase for an SBOM of a built
+artifact.
 
-The walk starts at the importer of every project the deploy's
-`extractor-metadata.json` lists, follows that importer's `dependencies` and
-`optionalDependencies` (plus `devDependencies` when the scenario ships them)
-through the lockfile's `snapshots`, and from there every dependency each
-snapshot records. Each `name@version` becomes one component:
+The lockfile closure is the walk that starts at the importer of every project
+the deploy's `extractor-metadata.json` lists, follows that importer's
+`dependencies` and `optionalDependencies` (plus `devDependencies` when the
+scenario ships them) through the lockfile's `snapshots`, and from there every
+dependency each snapshot records. A deployed package in the closure is
+described as the closure reached it; a deployed package outside the closure is
+described from its own lockfile entry. Each `name@version` the deploy holds
+becomes one component:
 
 - **Registry packages** carry a purl, a bom-ref, and `hashes` decoded from the
   lockfile's `integrity` (SHA-1, SHA-256, SHA-384 or SHA-512). A `distribution`
   external reference is added only when the lockfile records an http(s)
   tarball URL. An npm alias (`"ms-legacy": "npm:ms@2.1.2"`) is described as the
   package it resolves to, and peer variants of one `name@version` are one
-  component.
+  component. `licenses` comes from the `license` field of the deployed
+  `package.json`: an SPDX id, an SPDX expression, or else a name, each with
+  `acknowledgement: declared`, since it is what the package says of itself
+  rather than a licence anyone concluded. The legacy `licenses` array and the
+  `{ type, url }` object give none.
 - **Patched packages** (pnpm `patchedDependencies`, which Rush keeps in
   `common/pnpm-patches/`) are not the registry tarball, so their purl stays
   and their hashes do not. The tarball, with its hashes and any tarball URL,
@@ -205,25 +216,38 @@ snapshot records. Each `name@version` becomes one component:
   `name@version` installed both patched and unpatched, or under two patches,
   is refused.
 - **Workspace projects** that shipped become components marked
-  `sbom-rush:workspace-project`, with the version, license and description
-  read from their deployed `package.json`. The main project is the root
+  `sbom-rush:workspace-project`, with the version, license (declared, as
+  above) and description read from their deployed `package.json`. The main project is the root
   (`metadata.component`). `link:` edges between shipped projects become
   dependency edges.
 
-The dependency graph lists every edge a snapshot records, including edges to a
-package already reached another way.
+Dependency edges are the links the deploy has on disk, since those are what
+Node resolves in it. A link in a package's own folder of pnpm's store
+(`.pnpm/<dir>/node_modules/<name>`) is an edge from that package, and a link in
+a shipped project's `node_modules` is an edge from that project. A package
+folder bundled inside another package's `node_modules` is an edge from that
+package. Edges between shipped projects come from the lockfile's `link:`
+entries. A lockfile edge the deploy has no link for gives no edge, and a link
+`extractor-metadata.json` lists that is not on disk, or that resolves to
+another folder, gives none either; the run notes those. Links in pnpm's hidden
+hoisting folder (`node_modules/.pnpm/node_modules`) give no edge: pnpm's
+`hoist` setting puts them there to make undeclared dependencies "accessible to
+all packages inside `node_modules`", so they belong to no one package. A
+package that shipped only because of them is marked instead (see
+[When the deploy differs from the lockfile closure](#when-the-deploy-differs-from-the-lockfile-closure)).
 
-A package reached **only** through optional edges is left out when the deploy
-folder does not hold it, since pnpm skips optional packages that do not
-install on the platform; the run reports what it left out. A package reached
-through any required edge is always kept, so one that should have shipped and
-did not fails the inventory check below.
+A closure package the deploy folder does not hold is left out, and a note says
+why. A package reached **only** through optional edges is the common case,
+since pnpm skips optional packages that do not install on the platform; the
+others are classed below.
 
 Anything the reader cannot describe as a registry package fails the scenario,
 naming the importer and the lockfile key: a missing `snapshots` or `packages`
 entry, a git, directory or local-tarball resolution, a missing or unusable
 integrity, a non-semver version, or a `link:` to a project the deploy did not
-ship.
+ship. So does a deployed `name@version` the lockfile does not list at all: it
+cannot have come from this install, so the deploy is older than the lockfile
+(run `rush install` and `rush deploy` again).
 
 ### The lockfile
 
@@ -270,7 +294,8 @@ generator, and tool version are stamped into `metadata`. The stamp uses the
 `sbom-rush:` property namespace (`sbom-rush:scenario`,
 `sbom-rush:main-project`, `sbom-rush:git-sha`, `sbom-rush:generator`,
 `sbom-rush:subspace` in a repo with subspaces, plus
-`sbom-rush:workspace-project` on workspace components) - CycloneDX
+`sbom-rush:workspace-project` on workspace components and
+`sbom-rush:deploy-reach` on deployed packages outside the lockfile closure) - CycloneDX
 `properties` are open name/value pairs; this namespace is documented here
 rather than registered in the official taxonomy.
 
@@ -299,33 +324,35 @@ towards keeping: a root kept by mistake makes the SBOM look incomplete and
 rejects it, which is visible, while a root dropped by mistake could let an
 SBOM that omits a shipped package pass.
 
-A lockfile version the deployment did not materialize, or a deployed package
-the lockfile closure does not reach, rejects the SBOM. This does **not** prove
-package byte equality or third-party dependency-edge equality: the deploy
-output has no bound lockfile, so hashes and edges come from the current
-workspace lockfile. Two artifacts with the same `name@version` set but
-different bytes or edge topology cannot be told apart by this check.
+The components are built from that set, and the run checks the finished SBOM
+against it once more before accepting it. This does **not** prove package byte
+equality: the deploy output has no bound lockfile, so hashes come from the
+current workspace lockfile, and two artifacts with the same `name@version` set
+but different bytes cannot be told apart. Edges come from the deploy's own
+links, so they are its topology, not the lockfile's.
 
-### When a default deploy is refused
+### When the deploy differs from the lockfile closure
 
 `rush deploy` does not copy the lockfile closure. Its extractor
 (`@rushstack/package-extractor`, read at Rush 5.182.1) starts at the deployed
 project and follows each package's own `package.json`: the keys of
 `dependencies`, `peerDependencies` and `optionalDependencies`. Unless the
 scenario sets `omitPnpmWorkaroundLinks`, it also copies, for every package it
-copies, the version pnpm hoisted under the same name. So the gate refuses a
-deploy made with a default scenario whenever hoisting replication or a package
-extension is in play, and the refusal lists each package under its class:
+copies, the version pnpm hoisted under the same name. So a deploy made with a
+default scenario can lack closure packages and hold packages outside the
+closure. The SBOM lists what the deploy holds. A `deploy:` note counts both
+sides and lists each package under its class, and every component outside the
+closure carries `sbom-rush:deploy-reach`:
 
 | Class | What happens | What changes it |
 |---|---|---|
-| extension edge | The lockfile gives a package a dependency its `package.json` does not declare, as Rush's `globalPackageExtensions` adds. The deploy never copies that subtree. | No deploy scenario setting. `additionalDependenciesToInclude` applies to workspace projects only. microsoft/rushstack#6267, open, makes `rush deploy` apply `globalPackageExtensions` (it fixes microsoft/rushstack#3849); on a Rush that includes it, this class goes away. No Rush release includes it yet. |
-| optional peer | A package names a dependency only in `peerDependenciesMeta`. pnpm links it as an optional peer; the extractor does not read that field. The lockfile records the edge as optional, so the SBOM leaves the package out with a note, and the gate fails only if another edge requires it. | No deploy scenario setting. |
-| hoist replica | pnpm hoisted another version of a package's name to `common/temp/node_modules/.pnpm/node_modules`, and the extractor copied it with its dependencies, so the deploy holds versions nothing in the closure uses. | `"omitPnpmWorkaroundLinks": true` in the scenario. That also changes what ships: the deploy loses the links that let a package load a dependency it does not declare. |
+| extension edge | The lockfile gives a package a dependency its `package.json` does not declare, as Rush's `globalPackageExtensions` adds. The deploy never copies that subtree, so the SBOM leaves it out. | No deploy scenario setting. `additionalDependenciesToInclude` applies to workspace projects only. microsoft/rushstack#6267, open, makes `rush deploy` apply `globalPackageExtensions` (it fixes microsoft/rushstack#3849); on a Rush that includes it, this class goes away. No Rush release includes it yet. |
+| optional peer | A package names a dependency only in `peerDependenciesMeta`. pnpm links it as an optional peer; the extractor does not read that field. The SBOM leaves the package out. | No deploy scenario setting. |
+| hoist replica | pnpm hoisted another version of a package's name to `common/temp/node_modules/.pnpm/node_modules`, and the extractor copied it with its dependencies, so the deploy holds versions nothing in the closure uses. The SBOM lists them, with `sbom-rush:deploy-reach` `hoist-replica` for the copied package and `hoist-replica-dependency` for each dependency copied with it. | `"omitPnpmWorkaroundLinks": true` in the scenario. That also changes what ships: the deploy loses the links that let a package load a dependency it does not declare. |
 
-A package that fits no class is listed under "no known class". The usual cause
-is a deploy made from an older install: run `rush install` and `rush deploy`
-again.
+A package that fits no class is listed under "no known class", and one outside
+the closure is marked `outside-closure`. The usual cause is a deploy made from
+an older install: run `rush install` and `rush deploy` again.
 
 ## Requirements
 

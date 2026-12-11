@@ -191,7 +191,7 @@ describe('cli contract (in-process, no build required)', () => {
         {
           scenario: 'web',
           mainProject: 'web-app',
-          generator: 'lockfile-v9',
+          generator: 'deploy-lockfile-v9',
           notes: [],
           bom: { bomFormat: 'CycloneDX', specVersion: '1.6', version: 1 },
           outFile: '/repo/common/deploy-sbom/web.cdx.json',

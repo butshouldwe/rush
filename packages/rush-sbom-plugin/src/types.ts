@@ -83,7 +83,7 @@ export interface ExtractorMetadata {
 export interface ScenarioResult {
   scenario: string;
   mainProject: string;
-  /** The generator that produced the SBOM (`lockfile-v9`), once one did. */
+  /** The generator that produced the SBOM (`deploy-lockfile-v9`), once one did. */
   generator?: string;
   /** Facts reported about an accepted SBOM (see generate.ts). */
   notes?: string[];
