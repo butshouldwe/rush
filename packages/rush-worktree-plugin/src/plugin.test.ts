@@ -122,7 +122,7 @@ afterEach(() => {
 describe('RushWorktreePlugin', () => {
   it('taps one hook per command', () => {
     const hooks = applyPlugin(recordingRun(0).load);
-    expect([...hooks.keys()]).toEqual(['worktree-create', 'worktree-remove']);
+    expect([...hooks.keys()]).toEqual(['worktree-create', 'worktree-remove', 'worktree-template']);
   });
 
   it('marks the command handled before reading parameters or running', async () => {

@@ -16,6 +16,7 @@ const PLUGIN_NAME = 'rush-worktree-plugin';
 export const VERB_ARGS: Readonly<Record<string, readonly string[]>> = {
   'worktree-create': ['create'],
   'worktree-remove': ['remove'],
+  'worktree-template': ['template'],
 };
 
 /** Each command's parameters by long name, in command-line.json order. A
@@ -31,6 +32,8 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
     '--no-install',
     '--no-warm-claude',
     '--no-share-store',
+    '--hydrate',
+    '--no-hydrate',
     '--layout',
     '--json',
   ],
@@ -43,6 +46,7 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
     '--layout',
     '--json',
   ],
+  'worktree-template': ['--from', '--offline', '--json', '--refresh', '--remove'],
 };
 
 /** The package's shared entry point, as exported by dist/index.mjs. */

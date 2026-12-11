@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Template hydration. `rush worktree-template --refresh` keeps one installed template per source checkout, a locked, detached worktree under `.git/rush-worktree-template/`, and `rush worktree-template` reports its status (`--remove` deletes it). `worktree-create --hydrate`, or `hydrate.enabled` in the options file, copies the template's install state into the new worktree, re-rooted to its path, before `rush install`, which then only rewrites paths and installs lockfile differences. It needs pnpm's global virtual store and macOS or Linux; anywhere else, and whenever the copy cannot be trusted, the create installs as before and the `hydrate` stage says why. A `hydrate-check` stage then links pnpm's hidden hoisting folder as the template has it, when both installed the same lockfile, and confirms no file names the template; when it cannot, or an install fails on the copy, the create installs from nothing. `hydrate.refresh` (`background` by default, or `manual`) decides whether a create starts a template refresh when it found the template missing or out of date. JSON create reports gain `hydration`.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}

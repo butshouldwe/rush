@@ -68,7 +68,17 @@ interface Report {
   removalProof?: string;
   engine?: { kind: string; detail: string };
   recycled?: string;
+  hydration?: { action: string; detail: string; template?: string; leftover?: number };
   stages: Array<{ name: string; ok: boolean; detail: string }>;
+}
+
+/** `rush worktree-template --json`: a refresh or removal report, or the status. */
+interface TemplateReport {
+  ok?: boolean;
+  exists?: boolean;
+  templatePath: string;
+  stamp?: { hydratable: boolean; reason?: string; commit: string };
+  stages?: Array<{ name: string; ok: boolean; detail: string }>;
 }
 
 /** The --json report. With `--json` on the command line Rush prints no
@@ -99,6 +109,73 @@ function git(args: string[], cwd: string): string {
     cwd,
     encoding: 'utf8',
   });
+}
+
+function writeJson(file: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+interface ScratchRepo {
+  /** Projects as folder → package.json. */
+  projects?: Record<string, Record<string, unknown>>;
+  /** Merged over the fixture's pnpm-config.json. */
+  pnpmConfig?: Record<string, unknown>;
+  /** Extra files to commit, by repo-relative path. */
+  files?: Record<string, string>;
+}
+
+/**
+ * A Rush repo under tmp/, pinned to the Rush the fixture runs so the
+ * launcher running a command asks for the same version, with `rush update`
+ * run and everything committed. The fixture's `useWorkspaces` seals a Rush
+ * repo nested in this pnpm workspace (README).
+ */
+function scratchRushRepo(name: string, setup: ScratchRepo = {}): string {
+  const root = path.join(scratch, name);
+  fs.rmSync(root, { recursive: true, force: true });
+  const scripts = path.join(root, 'common', 'scripts');
+  fs.mkdirSync(scripts, { recursive: true });
+  for (const file of ['install-run.js', 'install-run-rush.js', 'package.json']) {
+    fs.copyFileSync(path.join(fixtureRoot, 'common', 'scripts', file), path.join(scripts, file));
+  }
+  const fixtureConfig = path.join(fixtureRoot, 'common', 'config', 'rush');
+  const rushConfig = path.join(root, 'common', 'config', 'rush');
+  fs.mkdirSync(rushConfig, { recursive: true });
+  fs.copyFileSync(path.join(fixtureConfig, '.npmrc'), path.join(rushConfig, '.npmrc'));
+  writeJson(path.join(rushConfig, 'pnpm-config.json'), {
+    ...(JSON.parse(
+      fs.readFileSync(path.join(fixtureConfig, 'pnpm-config.json'), 'utf8'),
+    ) as object),
+    ...setup.pnpmConfig,
+  });
+  const projects = Object.entries(setup.projects ?? {});
+  for (const [folder, manifest] of projects) {
+    writeJson(path.join(root, folder, 'package.json'), manifest);
+  }
+  writeJson(path.join(root, 'rush.json'), {
+    rushVersion: fixtureRushVersion(),
+    pnpmVersion: '11.11.0',
+    nodeSupportedVersionRange: '>=22.0.0 <27.0.0',
+    projects: projects.map(([folder, manifest]) => ({
+      packageName: manifest.name,
+      projectFolder: folder,
+    })),
+  });
+  for (const [file, text] of Object.entries(setup.files ?? {})) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  }
+  fs.writeFileSync(path.join(root, '.gitignore'), 'common/temp/\nnode_modules/\n');
+  git(['init', '-q', '-b', 'main'], root);
+  expectOk(rushIn(root, ['update']), `rush update in the scratch Rush repo ${name}`);
+  git(['add', '-A'], root);
+  git(['commit', '-qm', 'init'], root);
+  return root;
+}
+
+function templateReport(result: RunResult): TemplateReport {
+  return JSON.parse(result.stdout) as TemplateReport;
 }
 
 /** Files under `folder` (compared by real path) that the recorded run loaded. */
@@ -289,40 +366,7 @@ describe('rush worktree-* run in-process', () => {
   });
 
   it('rush install in a new worktree reuses the running Rush; remove recycles the tree', () => {
-    // A Rush repo with no projects, pinned to the Rush the fixture runs, so
-    // the launcher running this command asks for the same version.
-    const rushSource = path.join(scratch, 'rush-source');
-    fs.rmSync(rushSource, { recursive: true, force: true });
-    const scripts = path.join(rushSource, 'common', 'scripts');
-    fs.mkdirSync(scripts, { recursive: true });
-    for (const name of ['install-run.js', 'install-run-rush.js', 'package.json']) {
-      fs.copyFileSync(path.join(fixtureRoot, 'common', 'scripts', name), path.join(scripts, name));
-    }
-    // useWorkspaces seals a Rush repo nested in this pnpm workspace (README).
-    const rushConfig = path.join(rushSource, 'common', 'config', 'rush');
-    fs.mkdirSync(rushConfig, { recursive: true });
-    fs.copyFileSync(
-      path.join(fixtureRoot, 'common', 'config', 'rush', 'pnpm-config.json'),
-      path.join(rushConfig, 'pnpm-config.json'),
-    );
-    fs.writeFileSync(
-      path.join(rushSource, 'rush.json'),
-      `${JSON.stringify(
-        {
-          rushVersion: fixtureRushVersion(),
-          pnpmVersion: '11.11.0',
-          nodeSupportedVersionRange: '>=22.0.0 <27.0.0',
-          projects: [],
-        },
-        null,
-        2,
-      )}\n`,
-    );
-    fs.writeFileSync(path.join(rushSource, '.gitignore'), 'common/temp/\n');
-    git(['init', '-q', '-b', 'main'], rushSource);
-    expectOk(rushIn(rushSource, ['update']), 'rush update in the scratch Rush repo');
-    git(['add', '-A'], rushSource);
-    git(['commit', '-qm', 'init'], rushSource);
+    const rushSource = scratchRushRepo('rush-source');
 
     const created = rushIn(fixtureRoot, [
       'worktree-create',
@@ -356,6 +400,126 @@ describe('rush worktree-* run in-process', () => {
       path.join(fs.realpathSync(rushSource), '.git', 'rush-worktree-recycler'),
     );
     expect(fs.existsSync(report.worktreePath)).toBe(false);
+  });
+
+  it('worktree-template builds a template; a create copies its install state and installs the rest', () => {
+    // pnpm's global virtual store keeps package folders out of the checkout,
+    // which is what makes the install state small enough to copy.
+    const repo = scratchRushRepo('rush-hydrate', {
+      projects: {
+        'projects/lib': { name: 'lib', version: '1.0.0', private: true },
+        'projects/app': {
+          name: 'app',
+          version: '1.0.0',
+          private: true,
+          dependencies: { lib: 'workspace:*', picocolors: '1.1.1' },
+        },
+      },
+      pnpmConfig: {
+        environmentVariables: {
+          pnpm_config_enable_global_virtual_store: { value: 'true', override: true },
+        },
+      },
+      files: {
+        [optionsFile]: `${JSON.stringify({ hydrate: { enabled: true, refresh: 'manual' } })}\n`,
+      },
+    });
+    const templatePath = path.join(
+      fs.realpathSync(repo),
+      '.git',
+      'rush-worktree-template',
+      'template',
+    );
+
+    const before = rushIn(fixtureRoot, ['worktree-template', '--from', repo, '--json']);
+    expectOk(before, 'rush worktree-template (status)');
+    expect(templateReport(before).exists).toBe(false);
+
+    const refreshed = rushIn(fixtureRoot, [
+      'worktree-template',
+      '--refresh',
+      '--from',
+      repo,
+      '--json',
+    ]);
+    expectOk(refreshed, 'rush worktree-template --refresh');
+    const template = templateReport(refreshed);
+    expect(template.templatePath).toBe(templatePath);
+    expect(template.stamp?.hydratable, template.stamp?.reason).toBe(true);
+    expect(template.stamp?.commit).toBe(git(['rev-parse', 'HEAD'], repo).trim());
+
+    // hydrate.enabled in the options file turns it on.
+    const created = rushIn(fixtureRoot, [
+      'worktree-create',
+      '--branch',
+      'testbed-hydrated',
+      '--from',
+      repo,
+      '--json',
+    ]);
+    expectOk(created, 'rush worktree-create (hydrated)');
+    const report = jsonReport(created);
+    expect(report.hydration?.action, report.hydration?.detail).toBe('hydrated');
+    expect(report.stages.map((stage) => stage.name)).toEqual(
+      expect.arrayContaining(['hydrate', 'rush-install', 'hydrate-check']),
+    );
+    expect(report.hydration?.leftover).toBe(0);
+    const flag = JSON.parse(
+      fs.readFileSync(
+        path.join(report.worktreePath, 'common', 'temp', 'last-install.flag'),
+        'utf8',
+      ),
+    ) as { rushJsonFolder: string };
+    expect(flag.rushJsonFolder).toBe(report.worktreePath);
+    // The project resolves its dependencies inside the worktree.
+    const resolved = run(
+      process.execPath,
+      ['-p', "[require.resolve('picocolors'), require.resolve('lib/package.json')].join('\\n')"],
+      path.join(report.worktreePath, 'projects', 'app'),
+    );
+    expectOk(resolved, 'require.resolve in the hydrated worktree');
+    expect(resolved.stdout).not.toContain(templatePath);
+    expect(resolved.stdout).toContain(path.join(report.worktreePath, 'projects', 'lib'));
+
+    // --no-hydrate reaches the plugin through Rush and wins over the options file.
+    const plain = rushIn(fixtureRoot, [
+      'worktree-create',
+      '--branch',
+      'testbed-plain',
+      '--from',
+      repo,
+      '--no-hydrate',
+      '--json',
+    ]);
+    expectOk(plain, 'rush worktree-create --no-hydrate');
+    const plainReport = jsonReport(plain);
+    expect(plainReport.stages.map((stage) => stage.name)).not.toContain('hydrate');
+    // pnpm's hidden hoisting folder, which bin shims put on NODE_PATH, holds
+    // the same packages either way.
+    const hidden = (root: string): string[] =>
+      fs
+        .readdirSync(path.join(root, 'common', 'temp', 'node_modules', '.pnpm', 'node_modules'))
+        .toSorted();
+    expect(hidden(plainReport.worktreePath).length).toBeGreaterThan(0);
+    expect(hidden(report.worktreePath)).toEqual(hidden(plainReport.worktreePath));
+
+    for (const branch of ['testbed-hydrated', 'testbed-plain']) {
+      expectOk(
+        rushIn(fixtureRoot, ['worktree-remove', '--branch', branch, '--from', repo, '--json']),
+        `rush worktree-remove ${branch}`,
+      );
+    }
+    const removed = rushIn(fixtureRoot, [
+      'worktree-template',
+      '--remove',
+      '--from',
+      repo,
+      '--json',
+    ]);
+    expectOk(removed, 'rush worktree-template --remove');
+    expect(templateReport(removed).ok).toBe(true);
+    expect(fs.existsSync(templatePath)).toBe(false);
+    expect(git(['worktree', 'list', '--porcelain'], repo)).not.toContain('rush-worktree-template');
   });
 
   it('leaves the repo clean (§0 no-mutation rule)', () => {

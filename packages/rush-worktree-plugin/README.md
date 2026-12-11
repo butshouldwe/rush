@@ -5,7 +5,10 @@ Formerly `@butshouldwe/worktree-rush`. The `worktree-rush` binary and the `rush 
 A [Rush](https://rushjs.io) plugin for **fast, fully-inherited git
 worktrees**. Adds the `rush worktree-create` and `rush worktree-remove`
 custom commands: one step from "I need a branch" to "an agent (or human) can
-start working with zero interactive prompts" — and one step back.
+start working with zero interactive prompts" — and one step back. A third,
+`rush worktree-template`, keeps an installed template whose install state new
+worktrees can copy instead of installing from nothing
+([Template hydration](#template-hydration)).
 
 ## Why
 
@@ -55,7 +58,7 @@ Then `rush update-autoinstaller --name rush-plugins` and one `rush update`
 
 The commands run inside the Rush process, through Rush's `globalPlugin`
 command API. Rush loads the plugin's entry point, `dist/plugin.cjs`, only
-when `rush worktree-create` or `rush worktree-remove` runs, and hands the
+when one of its commands runs, and hands the
 parsed parameters to worktree-rush as an argument array: no shell and no
 second Node process start in between. Other `rush` commands never load the
 plugin.
@@ -72,7 +75,8 @@ Optional. One plain-JSON file (no comments) at
   "claude": {
     "seedKeys": ["hasTrustDialogAccepted", "enabledMcpjsonServers"],
     "copySettingsLocal": false
-  }
+  },
+  "hydrate": { "enabled": true, "refresh": "background" }
 }
 ```
 
@@ -85,6 +89,8 @@ Optional. One plain-JSON file (no comments) at
 | `base.fetchTimeoutSeconds` | `1`–`600`: give up on a fetch and use the last-known ref, with a warning | `10` |
 | `claude.seedKeys` | any of the five keys in [What gets copied](#what-gets-copied) | `[]`: nothing |
 | `claude.copySettingsLocal` | `true` / `false` | `false` |
+| `hydrate.enabled` | `true` / `false`: copy the template's install state into every new worktree ([Template hydration](#template-hydration)); `--hydrate` and `--no-hydrate` override it for one create | `false` |
+| `hydrate.refresh` | `background`: a create that finds the template missing, built with another Rush, pnpm or Node, or on another lockfile refreshes it after its own install, detached · `manual`: only `rush worktree-template --refresh` does | `background` |
 
 A missing file means the defaults. A file that exists but doesn't parse, or
 holds an unknown key or value, stops the command with exit 2 before
@@ -126,6 +132,11 @@ worktree-rush create feat/my-feature                       # standalone form (po
 rush worktree-remove --branch feat/my-feature              # proves against the fetched base, squash merges included
 worktree-rush remove feat/my-feature --merged-into release/1.x
 worktree-rush remove feat/my-feature --force               # proof/dirty bypass; identity stays bound
+
+rush worktree-template --refresh                           # build the template, or move it to the current base
+rush worktree-create --branch feat/fast --hydrate          # copy the template's install state, then install the difference
+rush worktree-template                                     # status: commit, versions, whether it can be copied
+rush worktree-template --remove                            # delete it
 ```
 
 **Where the command runs.** Without `--from`, the source checkout is the git
@@ -194,7 +205,11 @@ timed and reported:
    monorepo: cold 9.5s → 0.7s all-from-cache. Sharing is an optimization,
    never a gate: if linking fails (see Windows notes) the install just runs
    cold, with a legible warning.
-5. **rush-install** — dependency materialization with the repo's Rush, run
+5. **hydrate** — with `--hydrate` or `hydrate.enabled` only: copies the
+   template's install state into the worktree, re-rooted to its path
+   ([Template hydration](#template-hydration)). It never fails the create:
+   when it cannot copy, the detail says why and the install runs as before.
+6. **rush-install** — dependency materialization with the repo's Rush, run
    with the same Node binary as worktree-rush (`--no-install` skips;
    `--to <project>` narrows the install to a project's dependency graph
    while the checkout stays full). `common/temp` is gitignored, so a new
@@ -208,7 +223,16 @@ timed and reported:
    `engine` field say which ran. A worktree whose engine was reused has an
    empty `common/temp/install-run`, so the first
    `node common/scripts/install-run-rush.js` typed inside it still installs
-   one. The global `rush` never needs it.
+   one. The global `rush` never needs it. An install that fails on a copied
+   state deletes the copy and installs once more from nothing, so hydration
+   never turns a create that would succeed into one that fails.
+7. **hydrate-check** — after a hydrated install only: links pnpm's hidden
+   hoisting folder from the template when pnpm left it out on the same
+   lockfile, then reads every file the install should have rewritten (bin
+   shims, pnpm's workspace state, `.modules.yaml`, `.pnpm-sync.json`) for
+   the template's path. A hit, or a hidden folder still missing, deletes the
+   install state and installs from nothing, so a hydrated worktree is never
+   one a fresh install would not produce.
 
 ### What gets copied
 
@@ -322,6 +346,137 @@ worktree and bootstraps agent state, skipping the Rush-specific stages with
 a legible message. Only the git toplevel can be worktree'd — a nested Rush
 workspace inside a bigger git repo resolves to the *outer* repo.
 
+## Template hydration
+
+A worktree is a new absolute path, so `rush install` in it starts from
+nothing even when the store is warm: 111 s, the median of five, on the
+188-project monorepo above, which has since grown to 353 projects. With pnpm's
+[global virtual store](https://pnpm.io/settings#enableglobalvirtualstore),
+package files live in the store and a checkout holds only links into it and
+a few small manifests: 23 MB on that monorepo. That is small enough to copy.
+
+`rush worktree-template --refresh` keeps one **template** per source
+checkout: a linked worktree, installed at the base. A create with
+`--hydrate` (or `hydrate.enabled`) then:
+
+1. registers as a reader of the template, so no refresh changes it
+   mid-copy, and reads its stamp. Rush, pnpm and Node must match exactly:
+   those are what Rush's own `common/temp/last-install.flag` records, and a
+   copy made under other versions is one Rush would throw away.
+2. copies `common/temp/node_modules`, each project's `node_modules` and the
+   flag. Files are cloned where the filesystem can (APFS, Btrfs, XFS) and
+   copied elsewhere (Node's `COPYFILE_FICLONE`). A link into the template is
+   re-pointed into the worktree, and `.modules.yaml`'s relative
+   `virtualStoreDir` is recomputed for the worktree's depth. pnpm's hidden
+   hoisting folder, `node_modules/.pnpm/node_modules`, stays behind, and so
+   does its record in `.modules.yaml`: pnpm 10.30.3 relinks a copied folder
+   and fails, racing itself (`ENOENT` on unlink, exit 254).
+3. re-roots the flag to the worktree and dates it before the copy, so Rush
+   does not take the copy on trust. It runs `pnpm install` with the frozen
+   lockfile, which finds every package linked, rewrites only what names a
+   path (bin shims, pnpm's workspace state), and registers the worktree with
+   the store. A lockfile that differs from the template's installs just the
+   difference, except under pnpm 11.11.0: it leaves the hidden hoisting
+   folder out there too, the copy cannot stand in for a different lockfile,
+   and the check installs from nothing, so that create costs what it would
+   without a template, plus the copy. When the difference came from the base
+   moving, the background refresh brings the template up to it.
+4. after the install (the **hydrate-check** stage), links the hidden
+   hoisting folder as the template has it if pnpm left it out and both
+   installed the same lockfile: bin shims put that folder on `NODE_PATH`, so
+   a worktree without it resolves less than a fresh install would. pnpm
+   10.30.3 and 11.11.0 both left it out on every hydrated install measured.
+   Then it checks that no file still names the template and that the folder
+   exists. Measured on the large monorepo against a fresh install of the
+   same commit, the hydrated worktree has the same files and the same hidden
+   folder; 23 of the 5,000 hoisting choices name another peer variant of the
+   same package, and the template differs from that fresh install by the
+   same 23, so that is pnpm's own variation between runs.
+
+**Why pnpm still runs.** Rush would accept a touched flag and skip pnpm
+entirely: 9.5 s for the install on that monorepo. But 4,183 files in that
+worktree still named the template, among them bin shims whose `NODE_PATH`
+resolves into the other checkout, and the store had no record of the
+worktree. A fast install with a wrong build is the one outcome this feature
+must not have, so it pays for pnpm's pass.
+
+**When it copies nothing.** Each case skips with its reason in the stage
+detail, and the create installs as it would without `--hydrate`:
+
+- pnpm without the global virtual store, or with a `nodeLinker` other than
+  `isolated`. Without the global store the package files sit in the
+  checkout, and copying them costs what installing them does. Turn it on in
+  `common/config/rush/pnpm-config.json`, which works for every pnpm that
+  has the setting:
+
+  ```json
+  {
+    "environmentVariables": {
+      "pnpm_config_enable_global_virtual_store": { "value": "true", "override": true }
+    }
+  }
+  ```
+
+  pnpm 10 also reads `enable-global-virtual-store=true` from
+  `common/config/rush/.npmrc`; pnpm 11 reads no settings from `.npmrc`.
+- a store the worktree would not share: it must live outside the checkout,
+  or be Rush's default `common/temp/pnpm-store` linked by
+  share-store-and-cache (so not with `--no-share-store`).
+- subspaces, and hotlinked packages (`rush link-package`,
+  `rush bridge-package`), whose links point outside the lockfile.
+- `--to`: a filtered install adds its selected projects to the state the
+  flag must match, so the template's full install never matches and Rush
+  would discard the copy.
+- an install state already in the worktree (a converge), no template or no
+  stamp, other Rush, pnpm or Node versions, and Windows, where pnpm writes
+  an absolute `virtualStoreDir` and links are junctions (not tested).
+
+**Where the template lives.** `<source>/.git/rush-worktree-template/` holds
+`template/` (the worktree), `stamp.json`, `refresh.lock/`, `readers/` and
+`refresh.log`. Inside `.git` it is invisible to `git status`,
+`git clean -fdx`, file watchers and both layouts' `.worktrees/` folders, and
+it moves with the repository. It is detached, so it holds no branch, and
+locked (`git worktree lock`), so `git worktree prune` keeps it.
+`rush worktree-remove` never touches it; `rush worktree-template --remove`
+unlocks it and deletes it through the recycler.
+
+**Refresh and concurrency.** A refresh resolves the base as a create does,
+checks the template out at it in place, and runs `rush install` there,
+incrementally after the first time. One refresh at a time holds
+`refresh.lock`, which is taken over when its owner has died or after six
+hours. Creates register in `readers/` while they copy, and again while the
+check reads the template after the install. They do not stay registered
+through the install, so a refresh never waits on one. A refresh waits up to
+two minutes for registered creates, deletes the stamp before it changes a
+file, and writes the stamp again only after a successful install. So no
+create copies from or checks against a half-refreshed template; a create
+whose check finds a refresh running installs from scratch. With `hydrate.refresh: "background"`, a create that
+found the template missing, built with other versions, or on another
+lockfile starts a refresh after its own install, detached, logging to
+`refresh.log`. It starts none within ten minutes of the last one (the log's
+age), so a refresh that keeps failing does not run on every create.
+
+**Disk.** One template per source checkout: a checkout of the base plus its
+install state, 566 MB and 23 MB on that monorepo. A refresh changes it in
+place, so there is nothing to evict.
+
+**Measured** with `packages/rush-testbed/harness/worktree-benchmark.mjs`.
+Each round creates a worktree with `rush install` and removes it, and the
+arms alternate. The hydrating arm refreshes its template once, before the
+rounds. Medians, with p90 in brackets, in seconds. macOS, APFS, 18 CPUs,
+Node 24.22.2, with other work on the machine.
+
+| repo (projects, Rush, pnpm) | n | create | create, `--hydrate` | ratio, paired by round |
+|---|---|---|---|---|
+| that monorepo (353, 5.182.1, 10.30.3) | 5 | 117.76 [134.38] | **36.25** [42.82] | 0.31 |
+| a synthetic repo (40, 5.181.0, 12.6.0) | 7 | 1.37 [1.52] | 1.36 [1.57] | 1.06 |
+| the testbed fixture (7, 5.177.2, 11.11.0) | 9 | 1.19 [1.46] | 1.09 [1.27] | 0.90 |
+
+On the monorepo the copy takes 4.18 s and the check 1.50 s, and the
+`rush-install` stage drops from 110.56 s to 22.60 s. On a small repo the
+global virtual store already brings a fresh install down to about a second,
+so the copy saves nothing measurable.
+
 ## The safety-net hook
 
 Worktrees created by hand with `git worktree add` skip the bootstrap. The
@@ -393,7 +548,9 @@ Rush 5.172.0 or later. On older Rush every `rush` command in the repo fails
 with `commandKind must be equal to one of the allowed values`, so upgrade
 Rush before the plugin.
 
-Node ≥ 22 · git ≥ 2.30 (older may work). The merge-tree-noop proof needs a
+Node ≥ 22 · git ≥ 2.30 (older may work). Template hydration needs macOS or
+Linux and pnpm's global virtual store; elsewhere a create installs as it
+always has. The merge-tree-noop proof needs a
 git whose `merge-tree` supports `--write-tree`; without it, proofs fall back
 to ancestry and tree equality, and the refusal says so. Works in
 any git repository — Rush-specific stages activate when `rush.json` is at

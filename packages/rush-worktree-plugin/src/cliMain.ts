@@ -6,6 +6,13 @@ import { parseLayout, type Layout } from './pluginOptions.js';
 import { findRepoRoot } from './rushRepo.js';
 import { UsageError } from './stages.js';
 import type { InvokingRush } from './rushEngine.js';
+import {
+  formatTemplateReport,
+  formatTemplateStatus,
+  refreshTemplate,
+  removeTemplate,
+  templateStatus,
+} from './template.js';
 import { toSelectorError } from './toSelector.js';
 import { createWorktree, formatReport } from './worktree.js';
 
@@ -13,8 +20,10 @@ const HELP = `worktree-rush: fast, fully-inherited git worktrees for Rush repos
 
 Usage (via Rush):   rush worktree-create --branch <name> [options]
                     rush worktree-remove --branch <name> [options]
+                    rush worktree-template [--refresh | --remove] [options]
 Usage (standalone): worktree-rush create <branch> [options]
                     worktree-rush remove <branch> [options]
+                    worktree-rush template [--refresh | --remove] [options]
 
 create makes the worktree (layout "sibling", the default:
 <parent-of-repo>/.worktrees/<repo>/<branch>; layout "in-repo":
@@ -59,6 +68,11 @@ Options (create):
                      in-repo needs .worktrees/ ignored by the repo.
   --no-warm-claude   Skip the agent-state bootstrap even when the options
                      file opts in to it.
+  --hydrate          Copy the install state of the repo's template before
+                     \`rush install\`, which then relinks it (pnpm's global
+                     virtual store required). Default: "hydrate.enabled" in
+                     the options file.
+  --no-hydrate       Do not copy from the template this time.
   --json             Print the stage-timing report as JSON on stdout.
   -h, --help         Show this help.
 
@@ -77,6 +91,14 @@ Options (remove):
   --offline          Never fetch: prove against the last-known ref.
   --layout <name>    Must match the layout the worktree was created with.
   --json             Print the stage-timing report as JSON on stdout.
+
+Options (template): with neither flag, prints the template's status.
+  --refresh          Build the template, or move it to the current base and
+                     reinstall it, in the foreground.
+  --remove           Delete the template.
+  --from <path>      Source checkout the template belongs to.
+  --offline          Never fetch: refresh at the last-known base.
+  --json             Print the report as JSON on stdout.
 
 Agent state (details: README and WORKTREE-INHERITANCE.md in this package):
 tracked files (.mcp.json, .claude/settings.json, skills) arrive via git.
@@ -134,13 +156,13 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
 export function cliMain(argv: string[], context: RunContext): number {
   const stdout = context.stdout ?? process.stdout;
   const stderr = context.stderr ?? process.stderr;
-  let verb: 'create' | 'remove' = 'create';
+  let verb: 'create' | 'remove' | 'template' = 'create';
   let positionalBranch: string | undefined;
   let rest = argv;
-  if (argv[0] === 'create' || argv[0] === 'remove') {
+  if (argv[0] === 'create' || argv[0] === 'remove' || argv[0] === 'template') {
     verb = argv[0];
     rest = argv.slice(1);
-    if (rest[0] && !rest[0].startsWith('-')) {
+    if (verb !== 'template' && rest[0] && !rest[0].startsWith('-')) {
       positionalBranch = rest[0];
       rest = rest.slice(1);
     }
@@ -158,6 +180,10 @@ export function cliMain(argv: string[], context: RunContext): number {
     'no-install'?: boolean;
     'no-share-store'?: boolean;
     'no-warm-claude'?: boolean;
+    hydrate?: boolean;
+    'no-hydrate'?: boolean;
+    refresh?: boolean;
+    remove?: boolean;
     layout?: string;
     json?: boolean;
     help?: boolean;
@@ -184,6 +210,10 @@ export function cliMain(argv: string[], context: RunContext): number {
         'no-install': { type: 'boolean' },
         'no-share-store': { type: 'boolean' },
         'no-warm-claude': { type: 'boolean' },
+        hydrate: { type: 'boolean' },
+        'no-hydrate': { type: 'boolean' },
+        refresh: { type: 'boolean' },
+        remove: { type: 'boolean' },
         layout: { type: 'string' },
         json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
@@ -238,6 +268,35 @@ export function cliMain(argv: string[], context: RunContext): number {
     return 2;
   }
 
+  // The template verb takes none of create's or remove's flags, and they
+  // take none of its own.
+  const templateFlags = new Set(['refresh', 'remove']);
+  const shared = new Set(['from', 'offline', 'json', 'help']);
+  for (const [flag, value] of Object.entries(values)) {
+    if (value === undefined) continue;
+    const forTemplate = templateFlags.has(flag);
+    if (verb === 'template' ? !forTemplate && !shared.has(flag) : forTemplate) {
+      stderr.write(
+        `--${flag} is valid only for ${forTemplate ? 'template' : 'create and remove'}\n\n${HELP}`,
+      );
+      return 2;
+    }
+  }
+  if (verb === 'remove' && (values.hydrate || values['no-hydrate'])) {
+    stderr.write(
+      `--${values.hydrate ? 'hydrate' : 'no-hydrate'} is valid only for create\n\n${HELP}`,
+    );
+    return 2;
+  }
+  if (values.hydrate && values['no-hydrate']) {
+    stderr.write(`--hydrate and --no-hydrate are mutually exclusive\n\n${HELP}`);
+    return 2;
+  }
+  if (values.refresh && values.remove) {
+    stderr.write(`--refresh and --remove are mutually exclusive\n\n${HELP}`);
+    return 2;
+  }
+
   let layout: Layout | undefined;
   if (values.layout !== undefined) {
     try {
@@ -248,6 +307,39 @@ export function cliMain(argv: string[], context: RunContext): number {
     }
   }
 
+  const from =
+    values.from === undefined
+      ? undefined
+      : path.resolve(context.repoRoot ?? context.cwd, values.from);
+
+  if (verb === 'template') {
+    try {
+      const { root: sourceRoot } = findRepoRoot(from ?? context.invokedFolder);
+      const options = {
+        from,
+        offline: values.offline,
+        ...(context.invokingRush === undefined ? {} : { invokingRush: context.invokingRush }),
+      };
+      if (values.refresh || values.remove) {
+        const result = values.refresh
+          ? refreshTemplate(sourceRoot, options)
+          : removeTemplate(sourceRoot, options);
+        stdout.write(
+          values.json ? `${JSON.stringify(result, null, 2)}\n` : formatTemplateReport(result),
+        );
+        return result.ok ? 0 : 1;
+      }
+      const status = templateStatus(sourceRoot, options);
+      stdout.write(
+        values.json ? `${JSON.stringify(status, null, 2)}\n` : formatTemplateStatus(status),
+      );
+      return 0;
+    } catch (err) {
+      stderr.write(`worktree-rush: ${err instanceof Error ? err.message : String(err)}\n`);
+      return err instanceof UsageError ? 2 : 1;
+    }
+  }
+
   const branch = values.branch ?? positionalBranch;
   if (!branch) {
     stderr.write(
@@ -255,11 +347,6 @@ export function cliMain(argv: string[], context: RunContext): number {
     );
     return 2;
   }
-
-  const from =
-    values.from === undefined
-      ? undefined
-      : path.resolve(context.repoRoot ?? context.cwd, values.from);
 
   try {
     const { root: sourceRoot } = findRepoRoot(from ?? context.invokedFolder);
@@ -289,6 +376,7 @@ export function cliMain(argv: string[], context: RunContext): number {
       install: !values['no-install'],
       shareStore: !values['no-share-store'],
       warmClaude: !values['no-warm-claude'],
+      ...(values.hydrate ? { hydrate: true } : values['no-hydrate'] ? { hydrate: false } : {}),
       layout,
       ...(context.invokingRush === undefined ? {} : { invokingRush: context.invokingRush }),
     });

@@ -50,10 +50,26 @@ export interface BaseOptions {
   fetchTimeoutSeconds: number;
 }
 
+/** When a background refresh of the template runs. */
+export const REFRESH_MODES = ['background', 'manual'] as const;
+export type RefreshMode = (typeof REFRESH_MODES)[number];
+
+/** Whether new worktrees copy their install state from the template (see
+ * template.ts). */
+export interface HydrateOptions {
+  /** Copy from the template before `rush install`. Default false. */
+  enabled: boolean;
+  /** `background` (default): a create that finds the template missing or
+   * stale starts a detached refresh after its own install. `manual`: only
+   * `rush worktree-template --refresh` builds or refreshes it. */
+  refresh: RefreshMode;
+}
+
 export interface PluginOptions {
   layout: Layout;
   claude: ClaudeBootstrapOptions;
   base: BaseOptions;
+  hydrate: HydrateOptions;
   /** The options file that was read, or undefined when none exists. */
   source?: string;
 }
@@ -68,7 +84,30 @@ export function defaultPluginOptions(): PluginOptions {
     layout: 'sibling',
     claude: { seedKeys: [], copySettingsLocal: false },
     base: { fetch: true, fetchMaxAgeSeconds: 600, fetchTimeoutSeconds: 10 },
+    hydrate: { enabled: false, refresh: 'background' },
   };
+}
+
+function parseHydrateOptions(raw: unknown, where: string): HydrateOptions {
+  const hydrate = defaultPluginOptions().hydrate;
+  if (!isRecord(raw)) throw new UsageError(`${where}: expected an object`);
+  rejectUnknownKeys(raw, ['enabled', 'refresh'], where);
+  if (raw.enabled !== undefined) {
+    if (typeof raw.enabled !== 'boolean') {
+      throw new UsageError(`${where}.enabled: expected true or false`);
+    }
+    hydrate.enabled = raw.enabled;
+  }
+  if (raw.refresh !== undefined) {
+    if (
+      typeof raw.refresh !== 'string' ||
+      !(REFRESH_MODES as readonly string[]).includes(raw.refresh)
+    ) {
+      throw new UsageError(`${where}.refresh: expected one of ${REFRESH_MODES.join(', ')}`);
+    }
+    hydrate.refresh = raw.refresh as RefreshMode;
+  }
+  return hydrate;
 }
 
 /** The longest fetch timeout accepted: a create that waits longer than this
@@ -147,8 +186,11 @@ function rejectUnknownKeys(
 export function parsePluginOptions(raw: unknown, where: string): PluginOptions {
   const options = defaultPluginOptions();
   if (!isRecord(raw)) throw new UsageError(`${where}: expected a JSON object`);
-  rejectUnknownKeys(raw, ['$schema', 'layout', 'claude', 'base'], where);
+  rejectUnknownKeys(raw, ['$schema', 'layout', 'claude', 'base', 'hydrate'], where);
   if (raw.base !== undefined) options.base = parseBaseOptions(raw.base, `${where} → base`);
+  if (raw.hydrate !== undefined) {
+    options.hydrate = parseHydrateOptions(raw.hydrate, `${where} → hydrate`);
+  }
   if (raw.layout !== undefined) {
     if (typeof raw.layout !== 'string') throw new UsageError(`${where}: layout must be a string`);
     options.layout = parseLayout(raw.layout, where);

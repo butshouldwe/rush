@@ -46,11 +46,29 @@ export {
 } from './claudeState.js';
 export { worktreePathFor, worktreesRootFor, validateBranchName } from './gitWorktree.js';
 export {
+  refreshTemplate,
+  removeTemplate,
+  templateStatus,
+  templatePathsOf,
+  formatTemplateReport,
+  formatTemplateStatus,
+  TEMPLATE_DIR,
+  type Hydration,
+  type TemplateOptions,
+  type TemplatePaths,
+  type TemplateResult,
+  type TemplateStamp,
+  type TemplateStatus,
+} from './template.js';
+export {
   loadPluginOptions,
   parsePluginOptions,
   PLUGIN_OPTIONS_FILE,
   LAYOUTS,
+  REFRESH_MODES,
   type Layout,
+  type HydrateOptions,
+  type RefreshMode,
   type PluginOptions,
   type BaseOptions,
   type ClaudeBootstrapOptions,
