@@ -918,3 +918,43 @@ describe('degraded analysis in a shallow clone (real fallow)', () => {
     TIMEOUT,
   );
 });
+
+describe('an opt-in Fallow rule the plugin does not map (real fallow)', () => {
+  it(
+    "low-signal tests, once the repository's config turns the rule on, are counted as unsupported and fail --fail-on-findings",
+    async () => {
+      // One project with no other findings, so exit 3 can come only from the opt-in rule.
+      const repo = rushRepo([{ packageName: 'lib', projectFolder: 'projects/lib' }], {
+        'projects/lib/package.json': {
+          name: 'lib',
+          version: '1.0.0',
+          private: true,
+          type: 'module',
+          main: 'src/index.js',
+        },
+        'projects/lib/src/index.js': 'export function used() {\n  return 1;\n}\n',
+        // A test with no assertion: what fallow's rule calls a "smoke" test.
+        'projects/lib/src/index.test.js':
+          "import { used } from './index.js';\nit('runs', () => {\n  used();\n});\n",
+      });
+      // Control: the rule is off by default, and the run is clean.
+      const off = await runCli(repo, ['--fail-on-findings']);
+      expect(off.status, off.stderr).toBe(0);
+      expect(off.rollup?.monorepo.unsupported).toEqual([]);
+
+      fs.writeFileSync(
+        path.join(repo, '.fallowrc.json'),
+        `${JSON.stringify({ rules: { 'low-signal-tests': 'warn' } })}\n`,
+      );
+      const on = await runCli(repo, ['--fail-on-findings']);
+      expect(on.status, on.stderr).toBe(3);
+      expect(on.rollup?.monorepo.totalFindings).toBe(0);
+      expect(on.rollup?.monorepo.unsupported).toEqual([{ category: 'low_signal_tests', count: 1 }]);
+      expect(on.rollup?.monorepo.accounting.rootPass).toMatchObject({ total: 1, unsupported: 1 });
+      expect(on.stderr).toContain(
+        'fallow-rush: unsupported Fallow finding categories: low_signal_tests (1)',
+      );
+    },
+    TIMEOUT,
+  );
+});

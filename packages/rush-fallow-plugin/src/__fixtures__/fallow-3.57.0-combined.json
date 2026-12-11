@@ -1,8 +1,8 @@
 {
   "kind": "combined",
   "schema_version": 16,
-  "version": "3.55.0",
-  "elapsed_ms": 106,
+  "version": "3.57.0",
+  "elapsed_ms": 84,
   "gate_outcomes": {
     "error-severity-findings": {
       "status": "fail",
@@ -18,9 +18,9 @@
     }
   },
   "check": {
-    "schema_version": 12,
-    "version": "3.55.0",
-    "elapsed_ms": 27,
+    "schema_version": 13,
+    "version": "3.57.0",
+    "elapsed_ms": 5,
     "total_issues": 5,
     "entry_points": {
       "total": 1,
@@ -383,7 +383,7 @@
     }
   },
   "health": {
-    "schema_version": 13,
+    "schema_version": 14,
     "findings": [],
     "summary": {
       "files_analyzed": 5,
@@ -637,7 +637,7 @@
   ],
   "_meta": {
     "telemetry": {
-      "analysis_run_id": "run_914ad703aead64c7"
+      "analysis_run_id": "run_a058fc58009cb64d"
     }
   }
 }

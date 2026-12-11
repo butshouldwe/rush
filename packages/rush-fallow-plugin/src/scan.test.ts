@@ -52,7 +52,7 @@ const fakeExec: ProcessRunner = (bin, args, cwd) => {
       status: isWebApp ? 1 : 0,
       stdout: JSON.stringify({
         kind: 'dead-code',
-        schema_version: 12,
+        schema_version: 13,
         total_issues: isWebApp ? 1 : 0,
         summary: {},
         unused_files: [],
@@ -348,7 +348,20 @@ describe('scan fails closed on what fallow reports', () => {
         return { ...base, stdout: JSON.stringify(document) };
       }),
     );
-    expect(projectError.message).toMatch(/"dead-code" report at schema_version null .*reads 12/);
+    expect(projectError.message).toMatch(/"dead-code" report at schema_version null .*reads 13/);
+  });
+
+  it("refuses fallow 3.55.0's dead-code schema (12): the plugin reads one schema per fallow pin", () => {
+    const error = scanError(() =>
+      scan(repoFixture(), {}, (bin, args, cwd) => {
+        const base = fakeExec(bin, args, cwd);
+        if (args[1] !== 'dead-code') return base;
+        const document = JSON.parse(base.stdout) as Record<string, unknown>;
+        return { ...base, stdout: JSON.stringify({ ...document, schema_version: 12 }) };
+      }),
+    );
+    expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect(error.message).toMatch(/"dead-code" report at schema_version 12 .*this build reads 13/);
   });
 
   it('a --changed-since ref fallow did not apply exits 2 with fallow’s reason', () => {
@@ -422,7 +435,7 @@ describe('scan fails closed on what fallow reports', () => {
           status: 1,
           stdout: JSON.stringify({
             kind: 'dead-code',
-            schema_version: 12,
+            schema_version: 13,
             total_issues: 2,
             unlisted_dependencies: [
               { package_name: 'kept', imported_from: [{ path: 'src/index.js', line: 1, col: 0 }] },
@@ -475,7 +488,7 @@ function auditDocument(
       dead_code_introduced: entries.filter((e) => e.introduced === true).length,
       dead_code_inherited: entries.filter((e) => e.introduced === false).length,
     },
-    ...(deadCode === null ? {} : { dead_code: { schema_version: 12, ...deadCode } }),
+    ...(deadCode === null ? {} : { dead_code: { schema_version: 13, ...deadCode } }),
     ...overrides,
   };
 }
@@ -694,14 +707,20 @@ describe('scan --base fails closed on what fallow audit reports', () => {
     expect(error.message).toContain('no dead-code section for 3 changed file(s)');
   });
 
-  it('rejects a dead-code section at a schema version this build does not read', () => {
-    const document = auditDocument(ROOT_DEAD_CODE);
-    const error = failure({
-      ...document,
-      dead_code: { ...(document.dead_code as object), schema_version: 13 },
-    });
-    expect(error.message).toMatch(/dead-code section at schema_version 13; this build reads 12/);
-  });
+  it.each([12, 14])(
+    'rejects a dead-code section at schema_version %i: this build reads only 13',
+    (version) => {
+      const document = auditDocument(ROOT_DEAD_CODE);
+      const error = failure({
+        ...document,
+        dead_code: { ...(document.dead_code as object), schema_version: version },
+      });
+      expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+      expect(error.message).toContain(
+        `dead-code section at schema_version ${version}; this build reads 13`,
+      );
+    },
+  );
 
   it('rejects an entry with no introduced flag instead of reading it as either', () => {
     const error = failure(

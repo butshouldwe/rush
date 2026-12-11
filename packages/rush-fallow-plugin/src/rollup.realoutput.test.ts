@@ -7,7 +7,7 @@ import { buildRollup, MAPPED_CHECK_CATEGORIES } from './rollup.js';
 import type { FallowCombinedOutput, FallowDeadCodeOutput, RushProject } from './types.js';
 
 /**
- * Recorded output of the real pinned fallow 3.55.0 binary (see
+ * Recorded output of the real pinned fallow 3.57.0 binary (see
  * __fixtures__/README.md for regeneration). These tests pin the plugin to
  * fallow's *actual* JSON shapes — schema drift on a fallow upgrade must land
  * here first, not in production.
@@ -18,20 +18,20 @@ function load<T>(name: string): T {
   return JSON.parse(fs.readFileSync(path.join(fixturesDir, name), 'utf8')) as T;
 }
 
-const combined = load<FallowCombinedOutput>('fallow-3.55.0-combined.json');
-const deadCode = load<FallowDeadCodeOutput>('fallow-3.55.0-dead-code.json');
+const combined = load<FallowCombinedOutput>('fallow-3.57.0-combined.json');
+const deadCode = load<FallowDeadCodeOutput>('fallow-3.57.0-dead-code.json');
 
 // The recorded project is single-package; attribute everything to one project.
 const projects: RushProject[] = [{ packageName: 'fixture-gen', projectFolder: 'src' }];
 
-describe('against recorded fallow 3.55.0 output', () => {
-  it('is combined schema_version 16, dead-code 12 (bump = re-verify every shape in types.ts)', () => {
+describe('against recorded fallow 3.57.0 output', () => {
+  it('is combined schema_version 16, dead-code 13 (bump = re-verify every shape in types.ts)', () => {
     expect(combined.schema_version).toBe(16);
-    expect(deadCode.schema_version).toBe(12);
+    expect(deadCode.schema_version).toBe(13);
   });
 
   const rollup = buildRollup({
-    fallowVersion: '3.55.0',
+    fallowVersion: '3.57.0',
     gitSha: 'b'.repeat(40),
     changedSince: null,
     projectsFilter: null,
@@ -112,7 +112,7 @@ describe('against recorded fallow 3.55.0 output', () => {
       total_issues: check.total_issues + unmapped.length,
     };
     const tripRollup = buildRollup({
-      fallowVersion: '3.55.0',
+      fallowVersion: '3.57.0',
       gitSha: 'b'.repeat(40),
       changedSince: null,
       projectsFilter: null,

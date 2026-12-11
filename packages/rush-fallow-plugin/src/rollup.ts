@@ -635,7 +635,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
     .toSorted((a, b) => compareOrdinal(a.project, b.project));
 
   // fallow's dupes section has no `summary` (confirmed unchanged through
-  // 3.55.0); the numbers live in dupes.stats. Whitelist the metrics that
+  // 3.57.0); the numbers live in dupes.stats. Whitelist the metrics that
   // describe found duplication
   // (total_files/total_lines etc. are corpus size, not findings).
   const DUPE_METRICS = [

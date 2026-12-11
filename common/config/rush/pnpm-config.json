@@ -2,6 +2,29 @@
   "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json",
   "useWorkspaces": true,
   /**
+   * Release-age exception for fallow 3.57.0 only. pnpm holds back any version
+   * published less than a day ago (minimumReleaseAge, 1440 minutes by default)
+   * and checks the lockfile against that rule on every install. fallow 3.57.0
+   * and its platform packages were published on 2026-12-11 and fix the base
+   * comparison that @butshouldwe/rush-fallow-plugin's --base gate relies on
+   * (fallow-rs/fallow#6113, #6120). Each entry names one package at the exact
+   * version (pnpm 12.6 accepts no name patterns here), so no other version and
+   * no other package skips the check.
+   * By 2026-12-12T15:20Z every one of them is more than a day old and the
+   * entries do nothing: remove after 2026-12-12T15:20Z.
+   */
+  "minimumReleaseAgeExclude": [
+    "fallow@3.57.0",
+    "@fallow-cli/darwin-arm64@3.57.0",
+    "@fallow-cli/darwin-x64@3.57.0",
+    "@fallow-cli/linux-arm64-gnu@3.57.0",
+    "@fallow-cli/linux-arm64-musl@3.57.0",
+    "@fallow-cli/linux-x64-gnu@3.57.0",
+    "@fallow-cli/linux-x64-musl@3.57.0",
+    "@fallow-cli/win32-arm64-msvc@3.57.0",
+    "@fallow-cli/win32-x64-msvc@3.57.0"
+  ],
+  /**
    * Security remediation pins (Dependabot alerts). pnpm 10 reads overrides
    * from here in a Rush repo, not from a package.json "pnpm" field. Versions
    * verified against the advisories: js-yaml >=5.2.2 fixes the merge-key DoS
