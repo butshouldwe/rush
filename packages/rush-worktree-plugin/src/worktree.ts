@@ -25,6 +25,13 @@ import {
   worktreePathFor,
 } from './gitWorktree.js';
 import {
+  findTemplateReferences,
+  INSTALL_FLAG,
+  restoreHiddenHoist,
+  tempFolderOf,
+} from './hydrate.js';
+import { linkSharedState, runRushInstall } from './install.js';
+import {
   loadPluginOptions,
   PLUGIN_OPTIONS_FILE,
   type ClaudeBootstrapOptions,
@@ -36,8 +43,18 @@ import {
   sweepRecycler,
   type BackgroundDelete,
 } from './recycler.js';
-import { mainRootOf } from './rushRepo.js';
-import { resolveRushEngine, type InvokingRush, type RushEngineKind } from './rushEngine.js';
+import { canonicalSource, mainRootOf } from './rushRepo.js';
+import type { InvokingRush, RushEngineKind } from './rushEngine.js';
+import {
+  hydrateFromTemplate,
+  readTemplate,
+  refreshBlocker,
+  removeInstallState,
+  spawnBackgroundRefresh,
+  templatePathsOf,
+  type Hydration,
+  type SpawnRefresh,
+} from './template.js';
 import { isAuthenticatedLinkedWorktree } from './worktreeRegistration.js';
 import {
   formatStageReport,
@@ -50,6 +67,7 @@ import {
 } from './stages.js';
 
 export type { ProcessRunner, Stage } from './stages.js';
+export { canonicalSource } from './rushRepo.js';
 
 export interface CreateOptions {
   branch: string;
@@ -91,6 +109,12 @@ export interface CreateOptions {
   /** Deletes leftover recycler entries without blocking (tests). Default: a
    * detached Node process. */
   backgroundDelete?: BackgroundDelete;
+  /** Copy install state from the repo's template before `rush install`.
+   * Default: `hydrate.enabled` in the options file, else false. */
+  hydrate?: boolean;
+  /** Starts a background refresh of the template (tests). Default: a
+   * detached run of this package's bin. */
+  spawnRefresh?: SpawnRefresh;
 }
 
 export interface CreateResult {
@@ -109,99 +133,12 @@ export interface CreateResult {
   base?: CreatedBase;
   /** Which Rush ran `rush install`. Absent when no install ran. */
   engine?: { kind: RushEngineKind; detail: string };
+  /** What the hydrate stage did. Absent when hydration was not asked for. */
+  hydration?: Hydration;
 }
 
 export interface CreatedBase extends ResolvedBase {
   selectedBy: 'start-point' | 'base' | 'options-file' | 'default';
-}
-
-/** Normalize a user-supplied source path: relative spellings, trailing
- * slashes, and symlinked variants must all resolve to the one canonical
- * absolute path — the worktree location derives from it AND it is the exact
- * string key looked up in ~/.claude.json. A raw `--from .` would otherwise
- * create `.worktrees/` INSIDE the repo and seed from a key with no entry. */
-export function canonicalSource(raw: string): string {
-  const resolved = path.resolve(raw);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    return resolved;
-  }
-}
-
-/** Share the source checkout's pnpm store and build cache with the worktree.
- * Both live under common/temp (never tracked), so symlinks are safe and make
- * installs hardlink from a warm store and builds restore from a warm cache.
- *
- * Resilience contract: sharing is an optimization, never a gate. Any failure
- * (Windows symlink privileges, races with a parallel create, exotic
- * filesystems) downgrades to a legible warning and the install simply runs
- * cold. On win32 a directory junction — which needs no privilege — is tried
- * before giving up. An EEXIST from a parallel create is success: someone
- * linked it first. lstat (not exists) classifies the target, so a dangling
- * link is repaired and real pre-existing content is reported truthfully as
- * NOT shared rather than as "already linked". */
-function linkSharedState(sourceRoot: string, worktreePath: string): StageOutcome {
-  const linked: string[] = [];
-  const already: string[] = [];
-  const notShared: string[] = [];
-  const warnings: string[] = [];
-  for (const rel of [
-    path.join('common', 'temp', 'pnpm-store'),
-    path.join('common', 'temp', 'build-cache'),
-  ]) {
-    const source = path.join(sourceRoot, rel);
-    const target = path.join(worktreePath, rel);
-    try {
-      fs.mkdirSync(source, { recursive: true });
-      const existing = fs.lstatSync(target, { throwIfNoEntry: false });
-      if (existing?.isSymbolicLink()) {
-        if (fs.existsSync(target)) {
-          already.push(rel);
-          continue;
-        }
-        fs.rmSync(target); // dangling link (source moved/removed) — relink
-      } else if (existing) {
-        notShared.push(rel); // real content (e.g. an earlier cold install) — never clobber
-        continue;
-      }
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      try {
-        fs.symlinkSync(source, target, 'dir');
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'EEXIST') {
-          already.push(rel); // a parallel create linked it first — same outcome
-          continue;
-        }
-        if (process.platform === 'win32') {
-          fs.symlinkSync(source, target, 'junction');
-        } else {
-          throw err;
-        }
-      }
-      linked.push(rel);
-    } catch (err) {
-      warnings.push(`${rel}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-  const parts: string[] = [];
-  if (linked.length > 0) parts.push(`linked ${linked.join(', ')}`);
-  if (
-    already.length > 0 &&
-    linked.length === 0 &&
-    notShared.length === 0 &&
-    warnings.length === 0
-  ) {
-    parts.push('already linked');
-  }
-  if (notShared.length > 0) {
-    parts.push(`pre-existing content, NOT shared: ${notShared.join(', ')}`);
-  }
-  if (warnings.length > 0) {
-    parts.push(`sharing unavailable (${warnings.join('; ')}) — installs will run cold`);
-  }
-  return { detail: parts.join(' · ') || 'already linked', ok: true };
 }
 
 /** Classify an existing path at the worktree location for converge-by-default:
@@ -269,8 +206,10 @@ function checkIgnored(from: string, worktreePath: string, exec: ProcessRunner): 
  *  2. agent-state bootstrap (trust, permissions, MCP approvals,
  *     settings.local) — BEFORE dependency work, so agent state never depends
  *     on an install succeeding.
- *  3. dependency materialization (store/cache sharing + rush install,
- *     optionally filtered with --to).
+ *  3. dependency materialization (store/cache sharing, then, when asked,
+ *     a copy of the template's install state (template.ts), then rush
+ *     install, optionally filtered with --to; after a copy, a check that
+ *     nothing in the worktree still names the template).
  * Every stage is timed; the report is the product as much as the worktree.
  */
 export function createWorktree(
@@ -497,40 +436,90 @@ export function createWorktree(
     if (options.shareStore !== false) {
       stage('share-store-and-cache', () => linkSharedState(from, worktreePath));
     }
-    stage('rush-install', () => {
-      const filters = (options.to ?? []).flatMap((project) => ['--to', project]);
-      const args = ['install', '--bypass-policy', ...filters];
-      // An engine already installed for this Rush version and this Node is
-      // reused in place; only without one does install-run-rush.js install
-      // it into the worktree with npm. process.execPath, not `node`: the
-      // running binary is the one Node the caller chose, while a PATH lookup
-      // can hit a version-manager shim that has vanished mid-session.
-      const engine = resolveRushEngine({
-        worktreePath,
-        sourceRoot: from,
-        ...(options.invokingRush === undefined ? {} : { invokingRush: options.invokingRush }),
+    let copied: string[] = [];
+    const hydrate = options.hydrate ?? pluginOptions.hydrate.enabled;
+    if (hydrate) {
+      stage('hydrate', () => {
+        const hydrated = hydrateFromTemplate({
+          sourceRoot: from,
+          worktreePath,
+          to: options.to ?? [],
+        });
+        result.hydration = hydrated.hydration;
+        copied = hydrated.created;
+        return { detail: hydrated.hydration.detail, ok: true };
       });
-      result.engine = { kind: engine.kind, detail: engine.detail };
-      const r = exec(
-        engine.bin,
-        [...engine.prefixArgs, ...args],
-        worktreePath,
-        engine.env === undefined ? undefined : { env: engine.env },
-      );
-      if (r.error) return { detail: String(r.error.message), ok: false };
-      if (r.status !== 0) {
-        const tail = (r.stderr || r.stdout).trim().split('\n').slice(-3).join(' | ').slice(0, 400);
-        return { detail: `${tail} · engine: ${engine.detail}`, ok: false };
-      }
+    }
+    const install = (): StageOutcome => {
+      const run = runRushInstall(worktreePath, from, options.to ?? [], options.invokingRush, exec);
+      result.engine = { kind: run.engine.kind, detail: run.engine.detail };
+      return run.outcome;
+    };
+    const installed = stage('rush-install', () => {
+      const outcome = install();
+      if (outcome.ok || copied.length === 0) return outcome;
+      // Hydration must never make a create fail that would succeed without
+      // it: drop the copied state and install from scratch once.
+      removeInstallState(copied);
+      copied = [];
+      const retried = install();
       return {
-        detail: `${
-          filters.length > 0
-            ? `rush install ok (filtered: ${(options.to ?? []).join(', ')})`
-            : 'rush install ok'
-        } · engine: ${engine.detail}`,
-        ok: true,
+        detail: `the install on the copied state failed (${outcome.detail}); removed the copy and installed from scratch: ${retried.detail}`,
+        ok: retried.ok,
       };
     });
+    if (installed && copied.length > 0 && result.hydration?.template !== undefined) {
+      stage('hydrate-check', () => {
+        // Registered as a reader again: a refresh may have started during
+        // the install, and this reads the template.
+        const checked = readTemplate(from, (template) => ({
+          hidden: restoreHiddenHoist(template, worktreePath),
+          refs: findTemplateReferences(worktreePath, template),
+        }));
+        let why: string;
+        if (checked.ok) {
+          const { hidden, refs } = checked.value;
+          result.hydration!.leftover = refs.count;
+          if (refs.count === 0) {
+            const restored =
+              hidden.action === 'restored'
+                ? `linked pnpm's hidden hoisting folder as the template has it (${hidden.links} links) · `
+                : '';
+            return {
+              detail: `${restored}no file names the template (${refs.checked} checked)`,
+              ok: true,
+            };
+          }
+          why = `${refs.count} file(s) still named the template (${refs.sample.join(', ')})`;
+        } else {
+          why = `could not read the template to check the install (${checked.detail})`;
+        }
+        // Start over from scratch, so nothing in the worktree depends on
+        // another checkout or on a check that could not run.
+        removeInstallState([
+          path.join(tempFolderOf(worktreePath), 'node_modules'),
+          path.join(tempFolderOf(worktreePath), INSTALL_FLAG),
+        ]);
+        const retried = install();
+        return { detail: `${why}; installed from scratch: ${retried.detail}`, ok: retried.ok };
+      });
+    }
+    // After this create's own install, so the two do not compete.
+    if (result.hydration?.refresh === true && pluginOptions.hydrate.refresh === 'background') {
+      const paths = templatePathsOf(from);
+      const blocker = paths === undefined ? 'no .git directory' : refreshBlocker(paths);
+      if (paths !== undefined && blocker === undefined) {
+        const spawned = (options.spawnRefresh ?? spawnBackgroundRefresh)(from, paths.log);
+        result.hydration.detail +=
+          spawned === 'spawned'
+            ? ` · refreshing the template in the background (log: ${paths.log})`
+            : ' · cannot start a background refresh from a source build: run `rush worktree-template --refresh`';
+      } else {
+        result.hydration.detail += ` · not refreshing the template: ${blocker}`;
+      }
+      const hydrateStage = stages.find((s) => s.name === 'hydrate');
+      if (hydrateStage !== undefined) hydrateStage.detail = result.hydration.detail;
+    }
   }
 
   result.ok = stages.every((s) => s.ok);

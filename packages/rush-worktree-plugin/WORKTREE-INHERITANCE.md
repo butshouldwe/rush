@@ -35,7 +35,8 @@ copies no Cursor-specific state; that is a documented gap.
 
 ## Bootstrap ordering (v2)
 
-Stage order is `git-worktree-add → claude-bootstrap → share → install`:
+Stage order is `git-worktree-add → claude-bootstrap → share → install`
+(with template hydration, `share → hydrate → install → hydrate-check`):
 agent state (classes 2–3) lands **before** dependency work, so a failed
 install never strands a worktree an agent can't even open a session in.
 Creation is **converge-by-default** — re-running against an existing
@@ -47,8 +48,11 @@ same-branch worktree repairs/completes every class instead of refusing, so
 - Session history, resumable conversations, per-project caches inside
   `~/.claude.json` — session state starts fresh by design.
 - `node_modules` — materialized by `rush install` against the shared store,
-  never copied (symlinked stores make this cheap; copying would be slower and
-  fork the store).
+  never copied from the source checkout (symlinked stores make this cheap;
+  copying would be slower and fork the store). Template hydration is the one
+  exception, and it copies links, not packages: from a separate template
+  installed at the base, only under pnpm's global virtual store, and with
+  `rush install` still running over the copy (README, Template hydration).
 
 ## Failure modes this contract prevents
 

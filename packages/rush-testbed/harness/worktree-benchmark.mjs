@@ -3,18 +3,22 @@
  * Worktree create and remove, timed per stage, one plugin build against
  * another on the same source checkout.
  *
- *   node harness/worktree-benchmark.mjs prepare-fixture <dir>
+ *   node harness/worktree-benchmark.mjs prepare-fixture <dir> [--gvs]
  *     Copies the testbed fixture into <dir> as its own git repository
  *     (plugin registration removed: the benchmark runs the plugin's own
  *     bin), then installs it, which also installs its Rush engine.
- *   node harness/worktree-benchmark.mjs prepare-synthetic <dir> [--projects N]
+ *   node harness/worktree-benchmark.mjs prepare-synthetic <dir> [--projects N] [--gvs]
  *     Generates a Rush repository of N projects (default 40) that depend on
  *     file-heavy public packages and on each other, resolves it with
  *     `rush update` (network), commits the lockfile and installs it. It
  *     pins this repository's own Rush and pnpm, a second version pair next
  *     to the fixture's.
+ *   --gvs turns on pnpm's global virtual store (`enableGlobalVirtualStore`),
+ *     which template hydration needs, through pnpm-config.json's
+ *     environmentVariables: pnpm 11 and later read no settings from .npmrc.
  *   node harness/worktree-benchmark.mjs run --source <dir>
- *       --arm <name>=<plugin dist folder> [--arm ...] [--runs N] [--out <file>]
+ *       --arm <name>=<plugin dist folder> [--arm ...] [--arm-flag <name>=<flag> ...]
+ *       [--runs N] [--out <file>] [--real-home] [--no-same]
  *     Each round creates a worktree with install and removes it again, once
  *     per arm. Arms alternate order every round, so drift in machine load
  *     falls on both. A remove whose files are still being deleted in the
@@ -22,11 +26,20 @@
  *     reported separately: it is off the command's critical path, but it
  *     still competes for the disk. Reports p50 and p90 per stage and the
  *     load average before and after every step.
+ *   --arm-flag adds a flag to one arm's creates, such as `after=--hydrate`.
+ *     An arm that creates with --hydrate refreshes the source's template
+ *     once before the first round, untimed and reported on its own, and
+ *     removes it after the last.
+ *   --no-same skips step 2 of each round, removing a worktree the first arm
+ *     built: it measures removal alone, and costs a full create per arm.
  *
  * Every command runs with HOME in a scratch folder, so no ~/.claude.json
  * lock is taken; the npm cache, ~/.npmrc and Rush's global folder stay the
  * user's, so the npm bootstrap of the Rush engine costs what it costs in
- * daily use.
+ * daily use. --real-home keeps your own HOME instead, for a source whose
+ * installs read more than that from it (pnpm's default store, an
+ * autoinstaller's registry credentials). Both plugin builds then read
+ * ~/.claude.json on remove, and write it only when the source opts in.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -130,7 +143,18 @@ function finishRepo(dir, update) {
   console.log(`${dir}: installed; common/temp holds ${installed} entries`);
 }
 
-function prepareFixture(dir) {
+/** pnpm-config.json's environmentVariables entry that turns on pnpm's global
+ * virtual store for every pnpm Rush runs. */
+const GVS_ENV = { pnpm_config_enable_global_virtual_store: { value: 'true', override: true } };
+
+function enableGvs(dir) {
+  const file = path.join(dir, 'common', 'config', 'rush', 'pnpm-config.json');
+  const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+  config.environmentVariables = { ...config.environmentVariables, ...GVS_ENV };
+  writeJson(file, config);
+}
+
+function prepareFixture(dir, gvs) {
   if (fs.existsSync(dir)) fail(`${dir} exists`);
   fs.cpSync(fixtureRoot, dir, {
     recursive: true,
@@ -147,6 +171,7 @@ function prepareFixture(dir) {
   fs.rmSync(path.join(dir, 'common', 'config', 'rush', 'rush-plugins.json'), { force: true });
   fs.rmSync(path.join(dir, 'common', 'config', 'rush-plugins'), { recursive: true, force: true });
   fs.rmSync(path.join(dir, 'common', 'autoinstallers'), { recursive: true, force: true });
+  if (gvs) enableGvs(dir);
   finishRepo(dir, false);
 }
 
@@ -175,7 +200,7 @@ const HEAVY = [
   'prettier',
 ];
 
-function prepareSynthetic(dir, projects) {
+function prepareSynthetic(dir, projects, gvs) {
   if (fs.existsSync(dir)) fail(`${dir} exists`);
   const ownRushJson = fs.readFileSync(path.join(repoRoot, 'rush.json'), 'utf8');
   const version = (key) => new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`).exec(ownRushJson)[1];
@@ -189,6 +214,7 @@ function prepareSynthetic(dir, projects) {
   writeJson(path.join(dir, 'common', 'config', 'rush', 'pnpm-config.json'), {
     useWorkspaces: true,
     globalAllowBuilds: { 'core-js': false, '@parcel/watcher': false, esbuild: false },
+    ...(gvs ? { environmentVariables: GVS_ENV } : {}),
   });
   copyRushScripts(repoRoot, dir);
   names.forEach((name, i) => {
@@ -208,7 +234,7 @@ function prepareSynthetic(dir, projects) {
 }
 
 const STAGES = {
-  create: ['git-worktree-add', 'share-store-and-cache', 'rush-install'],
+  create: ['git-worktree-add', 'share-store-and-cache', 'hydrate', 'rush-install', 'hydrate-check'],
   remove: ['removal-preflight', 'git-worktree-remove', 'branch-delete', 'state-prune'],
 };
 
@@ -237,20 +263,22 @@ function timed(fn) {
 
 function runBenchmark(options) {
   const source = fs.realpathSync(options.source);
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-bench-home-'));
-  for (const name of ['.npmrc', '.npm']) {
+  const home = options.realHome
+    ? undefined
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-bench-home-'));
+  for (const name of home === undefined ? [] : ['.npmrc', '.npm']) {
     const real = path.join(os.homedir(), name);
     if (fs.existsSync(real)) fs.symlinkSync(real, path.join(home, name));
   }
   const env = {
-    HOME: home,
+    ...(home === undefined ? {} : { HOME: home }),
     RUSH_GLOBAL_FOLDER: process.env.RUSH_GLOBAL_FOLDER ?? path.join(os.homedir(), '.rush'),
   };
   const recycler = path.join(source, '.git', 'rush-worktree-recycler');
 
   const step = (arm, verb, branch) => {
     const args = [path.join(arm.dist, 'cli.mjs'), verb, branch, '--from', source, '--json'];
-    if (verb === 'create') args.push('--no-warm-claude');
+    if (verb === 'create') args.push('--no-warm-claude', ...arm.flags);
     const loadBefore = load();
     const ran = timed(() => sh(process.execPath, args, source, env));
     const report = JSON.parse(must(ran.value, `${arm.name} ${verb}`).stdout);
@@ -276,6 +304,28 @@ function runBenchmark(options) {
     return { ...removed, recycled, backgroundMs: recycled ? backgroundMs : 0 };
   };
 
+  // A hydrating arm copies from a template that is current at the start.
+  const hydrating = options.arms.filter((arm) => arm.flags.includes('--hydrate'));
+  const template = (arm, flag) => {
+    const args = [path.join(arm.dist, 'cli.mjs'), 'template', flag, '--from', source, '--json'];
+    const ran = timed(() => sh(process.execPath, args, source, env));
+    const report = JSON.parse(must(ran.value, `${arm.name} template ${flag}`).stdout);
+    if (!report.ok) fail(`${arm.name} template ${flag} reported failure:\n${ran.value.stdout}`);
+    return { ms: ran.ms, report };
+  };
+  let refreshed;
+  if (hydrating.length > 0) {
+    const built = template(hydrating[0], '--refresh');
+    if (built.report.stamp?.hydratable !== true) {
+      fail(`the template cannot be copied: ${built.report.stamp?.reason ?? 'no stamp'}`);
+    }
+    refreshed = {
+      ms: built.ms,
+      stages: Object.fromEntries(built.report.stages.map((s) => [s.name, s.ms])),
+    };
+    console.log(`template refresh ${secs(built.ms)} (${hydrating[0].name})`);
+  }
+
   const builder = options.arms[0];
   const samples = [];
   for (let round = 0; round < options.runs; round += 1) {
@@ -288,39 +338,56 @@ function runBenchmark(options) {
       const removedOwn = removeTimed(arm, own);
       // 2. The arm removes a worktree the first arm built, so every arm
       //    removes the same tree.
-      const same = `bench-${arm.name}-${round}-same`;
-      const built = step(builder, 'create', same);
-      const sameTree = countEntries(built.report.worktreePath);
-      drainRecycler();
-      const removedSame = removeTimed(arm, same);
+      let sameTree;
+      let removedSame;
+      if (!options.noSame) {
+        const same = `bench-${arm.name}-${round}-same`;
+        const built = step(builder, 'create', same);
+        sameTree = countEntries(built.report.worktreePath);
+        drainRecycler();
+        removedSame = removeTimed(arm, same);
+        delete removedSame.report;
+      }
 
       const sample = {
         arm: arm.name,
         round,
         engine: created.report.engine?.kind ?? 'install-run-rush.js',
+        hydration: created.report.hydration?.action,
         create: { ms: created.ms, stages: created.stages, load: created.load },
         ownTree,
         removeOwn: removedOwn,
-        sameTree,
-        removeSame: removedSame,
+        ...(removedSame === undefined ? {} : { sameTree, removeSame: removedSame }),
       };
       delete sample.removeOwn.report;
-      delete sample.removeSame.report;
       samples.push(sample);
+      if (arm.flags.includes('--hydrate') && sample.hydration !== 'hydrated') {
+        fail(`${arm.name} round ${round} did not hydrate: ${created.report.hydration?.detail}`);
+      }
       console.log(
         `${arm.name.padEnd(8)} round ${round}: create ${secs(created.ms)} (${sample.engine}) · ` +
           `remove own ${secs(removedOwn.ms)} (${ownTree} entries) · ` +
-          `remove same ${secs(removedSame.ms)} (${sameTree} entries)` +
-          `${removedSame.recycled ? `, +${secs(removedSame.backgroundMs)} in the background` : ''} · ` +
-          `load ${created.load[0]} → ${removedSame.load[1]}`,
+          (removedSame === undefined
+            ? ''
+            : `remove same ${secs(removedSame.ms)} (${sameTree} entries)` +
+              `${removedSame.recycled ? `, +${secs(removedSame.backgroundMs)} in the background` : ''} · `) +
+          `load ${created.load[0]} → ${(removedSame ?? removedOwn).load[1]}`,
       );
     }
   }
-  fs.rmSync(home, { recursive: true, force: true });
+  if (hydrating.length > 0) {
+    template(hydrating[0], '--remove');
+    drainRecycler();
+  }
+  if (home !== undefined) fs.rmSync(home, { recursive: true, force: true });
   return {
     source,
     runs: options.runs,
     builder: builder.name,
+    flags: Object.fromEntries(options.arms.map((arm) => [arm.name, arm.flags])),
+    realHome: options.realHome,
+    noSame: options.noSame,
+    ...(refreshed === undefined ? {} : { templateRefresh: refreshed }),
     cpus: os.cpus().length,
     node: process.version,
     samples,
@@ -339,47 +406,81 @@ function summarize(result) {
         .filter((s) => s.arm === arm)
         .map(pick)
         .filter((v) => v !== undefined);
+      if (values.length === 0) return '–';
       return `${(percentile(values, 50) / 1000).toFixed(2)} / ${(percentile(values, 90) / 1000).toFixed(2)}`;
     });
-    lines.push(`| ${label} | ${cells.join(' | ')} |`);
+    if (cells.some((cell) => cell !== '–')) lines.push(`| ${label} | ${cells.join(' | ')} |`);
   };
   metric('create, total', (s) => s.create.ms);
   for (const stage of STAGES.create) metric(`  ${stage}`, (s) => s.create.stages[stage]);
   metric('remove its own worktree, total', (s) => s.removeOwn.ms);
-  metric('remove the same worktree, total', (s) => s.removeSame.ms);
-  for (const stage of STAGES.remove) metric(`  ${stage}`, (s) => s.removeSame.stages[stage]);
-  metric('  then deleted in the background', (s) => s.removeSame.backgroundMs);
-  const loads = result.samples.flatMap((s) => [s.create.load[0], s.removeSame.load[1]]);
+  metric('remove the same worktree, total', (s) => s.removeSame?.ms);
+  for (const stage of STAGES.remove) metric(`  ${stage}`, (s) => s.removeSame?.stages[stage]);
+  metric('  then deleted in the background', (s) => s.removeSame?.backgroundMs);
+  const loads = result.samples.flatMap((s) => [
+    s.create.load[0],
+    (s.removeSame ?? s.removeOwn).load[1],
+  ]);
   lines.push('');
   lines.push(
-    `n = ${result.runs} per arm, arms alternating · same worktree built by ${result.builder} · ` +
+    `n = ${result.runs} per arm, arms alternating · ` +
+      `${result.noSame ? 'no same-worktree step' : `same worktree built by ${result.builder}`} · ` +
       `${result.cpus} CPUs · Node ${result.node} · 1-min load ${Math.min(...loads)}–${Math.max(...loads)}`,
   );
+  if (result.templateRefresh !== undefined) {
+    lines.push(
+      `template refresh, once before the rounds: ${secs(result.templateRefresh.ms)} ` +
+        `(${Object.entries(result.templateRefresh.stages)
+          .map(([name, ms]) => `${name} ${secs(ms)}`)
+          .join(', ')})`,
+    );
+  }
   for (const arm of arms) {
     const own = result.samples.filter((s) => s.arm === arm);
     const median = (pick) => Math.round(percentile(own.map(pick), 50));
+    const flags = result.flags?.[arm] ?? [];
     lines.push(
-      `${arm}: engine ${[...new Set(own.map((s) => s.engine))].join(', ')} · ` +
-        `own worktree ${median((s) => s.ownTree)} entries · same worktree ${median((s) => s.sameTree)} entries`,
+      `${arm}${flags.length > 0 ? ` (${flags.join(' ')})` : ''}: ` +
+        `engine ${[...new Set(own.map((s) => s.engine))].join(', ')} · ` +
+        `own worktree ${median((s) => s.ownTree)} entries` +
+        (result.noSame ? '' : ` · same worktree ${median((s) => s.sameTree)} entries`),
     );
   }
   return lines.join('\n');
 }
 
 function parseRunArgs(argv) {
-  const options = { arms: [], runs: 5 };
+  const options = { arms: [], runs: 5, realHome: false, noSame: false };
+  const armFlags = [];
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     const value = argv[i + 1];
+    if (flag === '--real-home' || flag === '--no-same') {
+      options[flag === '--real-home' ? 'realHome' : 'noSame'] = true;
+      continue;
+    }
     if (flag === '--source') options.source = value;
-    else if (flag === '--runs') options.runs = Number(value);
+    else if (flag === '--arm-flag') {
+      const at = value?.indexOf('=') ?? -1;
+      if (at <= 0) fail(`--arm-flag takes <name>=<flag>, got ${value}`);
+      armFlags.push([value.slice(0, at), value.slice(at + 1)]);
+    } else if (flag === '--runs') options.runs = Number(value);
     else if (flag === '--out') options.out = value;
     else if (flag === '--arm') {
       const at = value.indexOf('=');
       if (at <= 0) fail(`--arm takes <name>=<dist folder>, got ${value}`);
-      options.arms.push({ name: value.slice(0, at), dist: path.resolve(value.slice(at + 1)) });
+      options.arms.push({
+        name: value.slice(0, at),
+        dist: path.resolve(value.slice(at + 1)),
+        flags: [],
+      });
     } else fail(`unknown flag ${flag}`);
     i += 1;
+  }
+  for (const [name, flag] of armFlags) {
+    const arm = options.arms.find((candidate) => candidate.name === name);
+    if (arm === undefined) fail(`--arm-flag names ${name}, which is not an --arm`);
+    arm.flags.push(flag);
   }
   if (!options.source || options.arms.length === 0 || !(options.runs >= 1)) {
     fail('run needs --source <dir> and at least one --arm <name>=<dist folder>');
@@ -389,10 +490,14 @@ function parseRunArgs(argv) {
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === 'prepare-fixture' && rest[0]) {
-  prepareFixture(path.resolve(rest[0]));
+  prepareFixture(path.resolve(rest[0]), rest.includes('--gvs'));
 } else if (command === 'prepare-synthetic' && rest[0]) {
   const at = rest.indexOf('--projects');
-  prepareSynthetic(path.resolve(rest[0]), at === -1 ? 40 : Number(rest[at + 1]));
+  prepareSynthetic(
+    path.resolve(rest[0]),
+    at === -1 ? 40 : Number(rest[at + 1]),
+    rest.includes('--gvs'),
+  );
 } else if (command === 'run') {
   const options = parseRunArgs(rest);
   const result = runBenchmark(options);

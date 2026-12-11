@@ -15,6 +15,20 @@ export interface RepoRoot {
   isRushWorkspace: boolean;
 }
 
+/** Normalize a user-supplied source path: relative spellings, trailing
+ * slashes, and symlinked variants must all resolve to the one canonical
+ * absolute path — the worktree location derives from it AND it is the exact
+ * string key looked up in ~/.claude.json. A raw `--from .` would otherwise
+ * create `.worktrees/` INSIDE the repo and seed from a key with no entry. */
+export function canonicalSource(raw: string): string {
+  const resolved = path.resolve(raw);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 /**
  * If `root` is itself a linked worktree (its `.git` is a gitdir-pointer FILE,
  * not a directory), remap to the main checkout. Without this, running

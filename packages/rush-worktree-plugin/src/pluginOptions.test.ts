@@ -26,7 +26,15 @@ describe('loadPluginOptions', () => {
       layout: 'sibling',
       claude: { seedKeys: [], copySettingsLocal: false },
       base: { fetch: true, fetchMaxAgeSeconds: 600, fetchTimeoutSeconds: 10 },
+      hydrate: { enabled: false, refresh: 'background' },
     });
+  });
+
+  it('reads the hydrate options', () => {
+    writeOptions(JSON.stringify({ hydrate: { enabled: true, refresh: 'manual' } }));
+    expect(loadPluginOptions(tmp).hydrate).toEqual({ enabled: true, refresh: 'manual' });
+    writeOptions(JSON.stringify({ hydrate: {} }));
+    expect(loadPluginOptions(tmp).hydrate).toEqual({ enabled: false, refresh: 'background' });
   });
 
   it('reads the base policy', () => {
@@ -108,6 +116,18 @@ describe('loadPluginOptions', () => {
       '{"base":{"fetchTimeoutSeconds":1.5}}',
       /fetchTimeoutSeconds: expected a whole number/,
     ],
+    ['a hydrate that is not an object', '{"hydrate":true}', /→ hydrate: expected an object/],
+    [
+      'a string hydrate.enabled',
+      '{"hydrate":{"enabled":"yes"}}',
+      /hydrate.enabled: expected true or false/,
+    ],
+    [
+      'an unknown refresh mode',
+      '{"hydrate":{"refresh":"nightly"}}',
+      /refresh: expected one of background, manual/,
+    ],
+    ['an unknown hydrate key', '{"hydrate":{"enable":true}}', /unknown key "enable"/],
   ])('refuses %s with a usage error', (_label, contents, message) => {
     writeOptions(contents);
     expect(() => loadPluginOptions(tmp)).toThrow(UsageError);

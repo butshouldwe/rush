@@ -81,6 +81,37 @@ Symlinking (or junctioning) the source checkout's pnpm store and Rush build
 cache into the worktree. An optimization, never a gate.
 _Avoid_: cache inheritance
 
+**Template**:
+`<source>/.git/rush-worktree-template/template`, a detached, locked linked
+worktree kept installed at the base, whose install state new worktrees copy.
+One per source checkout.
+_Avoid_: cache (the build cache is a different thing), golden worktree
+
+**Install state**:
+What `rush install` leaves in a checkout besides package contents:
+`common/temp/node_modules`, each project's `node_modules`, and
+`common/temp/last-install.flag`. With pnpm's global virtual store it is
+links and a few small files.
+_Avoid_: node_modules (names only part of it)
+
+**Hydrate**:
+Copying the template's install state into a new worktree, re-rooted to the
+worktree's path, so the `rush install` after it has only paths to rewrite
+and lockfile differences to install. Never a gate: a refusal is a reason in
+the stage detail, and the install runs either way.
+_Avoid_: clone (of the worktree), restore
+
+**Stamp**:
+`<source>/.git/rush-worktree-template/stamp.json`, written after a
+successful refresh: the commit, Rush, pnpm and Node versions, lockfile hash,
+and whether the install state can be copied. No stamp means no copy.
+_Avoid_: marker (that is Rush's last-install.flag)
+
+**Refresh** (template):
+Building the template, or moving it to the current base and reinstalling it
+in place. One writer at a time; it waits for creates still copying.
+_Avoid_: rebuild, update (that is `rush update`)
+
 **Filtered install**:
 `--to <project>` narrowing of dependency materialization to a project's
 dependency graph; the checkout itself stays full.

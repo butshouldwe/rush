@@ -172,7 +172,61 @@ describe('cli contract (in-process, no build required)', () => {
     expect(stdout).toContain("the upstream remote's default branch, fetched first");
     expect(base?.description).toContain("the upstream remote's default branch, fetched first");
     expect(base?.associatedCommands).toEqual(['worktree-create']);
-    expect(offline?.associatedCommands).toEqual(['worktree-create', 'worktree-remove']);
+    expect(offline?.associatedCommands).toEqual([
+      'worktree-create',
+      'worktree-remove',
+      'worktree-template',
+    ]);
+  });
+
+  it('documents the template verb and the hydrate flags in both helps', () => {
+    const { stdout } = runCliInProcess(['--help']);
+    const commandLine = JSON.parse(
+      fs.readFileSync(path.join(pkgDir, 'command-line.json'), 'utf8'),
+    ) as { parameters: Array<{ longName: string; associatedCommands: string[] }> };
+    for (const flag of ['--hydrate', '--no-hydrate', '--refresh', '--remove']) {
+      expect(stdout, flag).toContain(`  ${flag} `);
+      expect(
+        commandLine.parameters.some((p) => p.longName === flag),
+        flag,
+      ).toBe(true);
+    }
+    expect(stdout).toContain('worktree-rush template [--refresh | --remove]');
+  });
+
+  it.each([
+    [['template', '--branch', 'x'], '--branch is valid only for create and remove'],
+    [['template', '--to', '@a/b'], '--to is valid only for create and remove'],
+    [['create', 'x', '--refresh'], '--refresh is valid only for template'],
+    [['remove', 'x', '--hydrate'], '--hydrate is valid only for create'],
+    [
+      ['create', 'x', '--hydrate', '--no-hydrate'],
+      '--hydrate and --no-hydrate are mutually exclusive',
+    ],
+    [['template', '--refresh', '--remove'], '--refresh and --remove are mutually exclusive'],
+  ])('rejects %j with exit 2', (args, message) => {
+    const { status, stderr } = runCliInProcess(args);
+    expect(status).toBe(2);
+    expect(stderr).toContain(message);
+  });
+
+  it('template with no flag prints the status of a repo without one', () => {
+    const repo = realTmpDir('cli-template-');
+    try {
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+      const { status, stdout } = runCliInProcess(['template', '--json'], repo);
+      expect(status).toBe(0);
+      expect(JSON.parse(stdout)).toMatchObject({
+        templatePath: path.join(repo, '.git', 'rush-worktree-template', 'template'),
+        exists: false,
+        lock: { held: false },
+      });
+      expect(runCliInProcess(['template'], repo).stdout).toContain(
+        'none yet: `rush worktree-template --refresh` builds it',
+      );
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it('standalone and Rush help describe the same creation-only start-point contract', () => {

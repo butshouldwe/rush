@@ -14,6 +14,13 @@
       "summary": "Remove a worktree created by worktree-create, including its seeded agent state",
       "description": "The symmetric inverse of worktree-create: performs a read-only dirty-tree and merge-proof preflight, removes the worktree at its layout path, deletes the authorized branch, prunes the seeded ~/.claude.json project entry, and runs `git worktree prune`. The proof shows the merge target (by default the base recorded at create, else the upstream remote's default branch, fetched first) already contains the branch: ancestry, tree equality, or a no-op merge, so squash merges prove without --force. --merged-into names another target; --force bypasses proof and is mutually exclusive with it. Already-absent worktrees/branches are success, not errors. Rush global commands take no positional arguments, so the branch is passed via --branch (standalone `worktree-rush remove <branch>` accepts a positional).",
       "safeForSimultaneousRushProcesses": true
+    },
+    {
+      "commandKind": "globalPlugin",
+      "name": "worktree-template",
+      "summary": "Show, refresh or remove the installed template that new worktrees copy their install state from",
+      "description": "The template is one installed checkout per repository, a detached and locked linked worktree under <source>/.git/rush-worktree-template, at the base new branches start from. With \"hydrate\" enabled in common/config/rush-plugins/rush-worktree-plugin.json (or --hydrate), worktree-create copies its install state (pnpm's global virtual store required) and `rush install` relinks it, an incremental install instead of a full one. With no flag this prints the template's status; --refresh builds it or moves it to the current base and reinstalls it in the foreground; --remove deletes it.",
+      "safeForSimultaneousRushProcesses": true
     }
   ],
   "parameters": [
@@ -29,8 +36,8 @@
       "parameterKind": "string",
       "longName": "--from",
       "argumentName": "PATH",
-      "description": "Source checkout to inherit state from (create) or that the worktree belongs to (remove). Default: the repo the command runs in.",
-      "associatedCommands": ["worktree-create", "worktree-remove"]
+      "description": "Source checkout to inherit state from (create), that the worktree belongs to (remove), or whose template to act on (template). Default: the repo the command runs in.",
+      "associatedCommands": ["worktree-create", "worktree-remove", "worktree-template"]
     },
     {
       "parameterKind": "stringList",
@@ -56,8 +63,8 @@
     {
       "parameterKind": "flag",
       "longName": "--offline",
-      "description": "Never fetch: create from, or prove removal against, the last-known remote-tracking ref.",
-      "associatedCommands": ["worktree-create", "worktree-remove"]
+      "description": "Never fetch: create from, prove removal against, or refresh the template at the last-known remote-tracking ref.",
+      "associatedCommands": ["worktree-create", "worktree-remove", "worktree-template"]
     },
     {
       "parameterKind": "flag",
@@ -75,6 +82,18 @@
       "parameterKind": "flag",
       "longName": "--no-share-store",
       "description": "Do not link the source checkout's pnpm store and build cache into the worktree before installing.",
+      "associatedCommands": ["worktree-create"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--hydrate",
+      "description": "Copy the install state of the repo's template before `rush install`, which then relinks it. Needs pnpm's global virtual store. Default: \"hydrate.enabled\" in the plugin options file.",
+      "associatedCommands": ["worktree-create"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--no-hydrate",
+      "description": "Do not copy from the template this time, even when the plugin options file enables it.",
       "associatedCommands": ["worktree-create"]
     },
     {
@@ -110,7 +129,19 @@
       "parameterKind": "flag",
       "longName": "--json",
       "description": "Print the stage-timing report as JSON on stdout.",
-      "associatedCommands": ["worktree-create", "worktree-remove"]
+      "associatedCommands": ["worktree-create", "worktree-remove", "worktree-template"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--refresh",
+      "description": "Build the template, or move it to the current base and reinstall it, in the foreground.",
+      "associatedCommands": ["worktree-template"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--remove",
+      "description": "Delete the template. Its files go to the recycler and are deleted in the background.",
+      "associatedCommands": ["worktree-template"]
     }
   ]
 }
