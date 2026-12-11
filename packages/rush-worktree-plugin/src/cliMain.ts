@@ -4,6 +4,7 @@ import type { Writable } from 'node:stream';
 import { formatRemoveReport, removeWorktree } from './remove.js';
 import { parseLayout, type Layout } from './pluginOptions.js';
 import { findRepoRoot } from './rushRepo.js';
+import { jsonFileRefusal, writeResultFile } from './jsonFile.js';
 import { UsageError } from './stages.js';
 import type { InvokingRush } from './rushEngine.js';
 import {
@@ -74,6 +75,11 @@ Options (create):
                      the options file.
   --no-hydrate       Do not copy from the template this time.
   --json             Print the stage-timing report as JSON on stdout.
+  --json-file <file> Also write the result to <file> as one JSON document,
+                     { status, exitCode, data }, and print its path. The
+                     file must not exist; it is never overwritten. A
+                     relative path is from the folder the command was
+                     typed in.
   -h, --help         Show this help.
 
 Options (remove):
@@ -91,6 +97,7 @@ Options (remove):
   --offline          Never fetch: prove against the last-known ref.
   --layout <name>    Must match the layout the worktree was created with.
   --json             Print the stage-timing report as JSON on stdout.
+  --json-file <file> As for create.
 
 Options (template): with neither flag, prints the template's status.
   --refresh          Build the template, or move it to the current base and
@@ -99,6 +106,7 @@ Options (template): with neither flag, prints the template's status.
   --from <path>      Source checkout the template belongs to.
   --offline          Never fetch: refresh at the last-known base.
   --json             Print the report as JSON on stdout.
+  --json-file <file> As for create.
 
 Agent state (details: README and WORKTREE-INHERITANCE.md in this package):
 tracked files (.mcp.json, .claude/settings.json, skills) arrive via git.
@@ -186,9 +194,10 @@ export function cliMain(argv: string[], context: RunContext): number {
     remove?: boolean;
     layout?: string;
     json?: boolean;
+    'json-file'?: string;
     help?: boolean;
   };
-  for (const flag of ['--start-point', '--base', '--merged-into']) {
+  for (const flag of ['--start-point', '--base', '--merged-into', '--json-file']) {
     const occurrences = rest.filter((arg) => arg === flag || arg.startsWith(`${flag}=`)).length;
     if (occurrences > 1) {
       stderr.write(`${flag} may be specified only once\n\n${HELP}`);
@@ -216,6 +225,7 @@ export function cliMain(argv: string[], context: RunContext): number {
         remove: { type: 'boolean' },
         layout: { type: 'string' },
         json: { type: 'boolean' },
+        'json-file': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -271,7 +281,7 @@ export function cliMain(argv: string[], context: RunContext): number {
   // The template verb takes none of create's or remove's flags, and they
   // take none of its own.
   const templateFlags = new Set(['refresh', 'remove']);
-  const shared = new Set(['from', 'offline', 'json', 'help']);
+  const shared = new Set(['from', 'offline', 'json', 'json-file', 'help']);
   for (const [flag, value] of Object.entries(values)) {
     if (value === undefined) continue;
     const forTemplate = templateFlags.has(flag);
@@ -312,6 +322,44 @@ export function cliMain(argv: string[], context: RunContext): number {
       ? undefined
       : path.resolve(context.repoRoot ?? context.cwd, values.from);
 
+  // An error in the command line, including a missing branch name (checked
+  // below), writes no file. A run that gets past the command line writes
+  // one: exit 0, exit 1, or exit 2 for a usage error found while running.
+  let jsonFile: string | undefined;
+  if (values['json-file'] !== undefined) {
+    if (values['json-file'] === '') {
+      stderr.write(`--json-file requires one non-empty value\n\n${HELP}`);
+      return 2;
+    }
+    jsonFile = path.resolve(context.invokedFolder, values['json-file']);
+    const refusal = jsonFileRefusal(jsonFile);
+    if (refusal !== undefined) {
+      stderr.write(`worktree-rush: ${refusal}\n`);
+      return 2;
+    }
+  }
+  /** Prints the result as before (JSON or the human report), then writes it
+   * to the --json-file, if any. */
+  const finish = (exitCode: number, data: unknown, human: () => string): number => {
+    stdout.write(values.json ? `${JSON.stringify(data, null, 2)}\n` : human());
+    if (jsonFile === undefined) return exitCode;
+    return writeResultFile(jsonFile, exitCode, data, values.json ? undefined : stdout, stderr);
+  };
+  /** A run that threw: usage errors are 2, anything else 1. */
+  const fail = (err: unknown): number => {
+    const message = err instanceof Error ? err.message : String(err);
+    stderr.write(`worktree-rush: ${message}\n`);
+    const exitCode = err instanceof UsageError ? 2 : 1;
+    if (jsonFile === undefined) return exitCode;
+    return writeResultFile(
+      jsonFile,
+      exitCode,
+      { error: message },
+      values.json ? undefined : stdout,
+      stderr,
+    );
+  };
+
   if (verb === 'template') {
     try {
       const { root: sourceRoot } = findRepoRoot(from ?? context.invokedFolder);
@@ -324,19 +372,12 @@ export function cliMain(argv: string[], context: RunContext): number {
         const result = values.refresh
           ? refreshTemplate(sourceRoot, options)
           : removeTemplate(sourceRoot, options);
-        stdout.write(
-          values.json ? `${JSON.stringify(result, null, 2)}\n` : formatTemplateReport(result),
-        );
-        return result.ok ? 0 : 1;
+        return finish(result.ok ? 0 : 1, result, () => formatTemplateReport(result));
       }
       const status = templateStatus(sourceRoot, options);
-      stdout.write(
-        values.json ? `${JSON.stringify(status, null, 2)}\n` : formatTemplateStatus(status),
-      );
-      return 0;
+      return finish(0, status, () => formatTemplateStatus(status));
     } catch (err) {
-      stderr.write(`worktree-rush: ${err instanceof Error ? err.message : String(err)}\n`);
-      return err instanceof UsageError ? 2 : 1;
+      return fail(err);
     }
   }
 
@@ -359,12 +400,7 @@ export function cliMain(argv: string[], context: RunContext): number {
         offline: values.offline,
         layout,
       });
-      if (values.json) {
-        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      } else {
-        stdout.write(formatRemoveReport(result));
-      }
-      return result.ok ? 0 : 1;
+      return finish(result.ok ? 0 : 1, result, () => formatRemoveReport(result));
     }
     const result = createWorktree(sourceRoot, {
       branch,
@@ -380,16 +416,10 @@ export function cliMain(argv: string[], context: RunContext): number {
       layout,
       ...(context.invokingRush === undefined ? {} : { invokingRush: context.invokingRush }),
     });
-    if (values.json) {
-      stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    } else {
-      stdout.write(formatReport(result));
-    }
-    return result.ok ? 0 : 1;
+    return finish(result.ok ? 0 : 1, result, () => formatReport(result));
   } catch (err) {
-    stderr.write(`worktree-rush: ${err instanceof Error ? err.message : String(err)}\n`);
     // Family exit contract: 2 is reserved for usage/validation errors
     // (bad branch name, not in a repo); unexpected runtime throws are 1.
-    return err instanceof UsageError ? 2 : 1;
+    return fail(err);
   }
 }

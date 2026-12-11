@@ -558,3 +558,173 @@ describe('cli contract (in-process, no build required)', () => {
     });
   });
 });
+
+describe('--json-file', () => {
+  interface Envelope {
+    status: string;
+    exitCode: number;
+    data: Record<string, unknown>;
+  }
+  const readEnvelope = (file: string): Envelope =>
+    JSON.parse(fs.readFileSync(file, 'utf8')) as Envelope;
+
+  it('writes { status, exitCode, data } and prints its path after the report', () => {
+    const repo = realTmpDir('cli-json-file-');
+    try {
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+      const file = path.join(repo, 'result.json');
+      const { status, stdout } = runCliInProcess(['template', '--json-file', file], repo);
+      expect(status).toBe(0);
+      expect(stdout).toContain('none yet: `rush worktree-template --refresh` builds it');
+      expect(stdout.endsWith(`Result: ${file}\n`)).toBe(true);
+      const envelope = readEnvelope(file);
+      expect(envelope).toMatchObject({ status: 'success', exitCode: 0, data: { exists: false } });
+      expect(Object.keys(envelope)).toEqual(['status', 'exitCode', 'data']);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('with --json too, stdout stays one JSON document and the file holds the same data', () => {
+    const repo = realTmpDir('cli-json-file-');
+    try {
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+      const file = path.join(repo, 'result.json');
+      const { status, stdout } = runCliInProcess(['template', '--json', '--json-file', file], repo);
+      expect(status).toBe(0);
+      expect(readEnvelope(file).data).toEqual(JSON.parse(stdout));
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('a relative path is from the folder the command was typed in, not the repo root', () => {
+    const tmp = realTmpDir('cli-json-file-');
+    try {
+      const repo = path.join(tmp, 'demo');
+      initRepo(repo);
+      const typedIn = path.join(tmp, 'elsewhere');
+      fs.mkdirSync(typedIn);
+      const status = cliMain(['template', '--from', '.', '--json-file', 'result.json'], {
+        invokedFolder: typedIn,
+        cwd: typedIn,
+        repoRoot: repo,
+        stdout: captureWriter().stream,
+        stderr: captureWriter().stream,
+      });
+      expect(status).toBe(0);
+      expect(fs.existsSync(path.join(typedIn, 'result.json'))).toBe(true);
+      expect(fs.existsSync(path.join(repo, 'result.json'))).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('a stage failure writes status failure with exit 1 and the report', () => {
+    const tmp = realTmpDir('cli-json-file-');
+    try {
+      const repo = path.join(tmp, 'demo');
+      initRepo(repo);
+      const junk = path.join(tmp, '.worktrees', 'demo', 'feat/dup');
+      fs.mkdirSync(junk, { recursive: true });
+      fs.writeFileSync(path.join(junk, 'stray.txt'), 'not a worktree');
+      const file = path.join(tmp, 'result.json');
+      const result = runCliInProcess(
+        ['create', 'feat/dup', '--no-install', '--no-warm-claude', '--json-file', file],
+        repo,
+      );
+      expect(result.status).toBe(1);
+      expect(readEnvelope(file)).toMatchObject({
+        status: 'failure',
+        exitCode: 1,
+        data: { ok: false },
+      });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('a usage error found while running writes exit 2 and the error', () => {
+    const tmp = realTmpDir('cli-json-file-');
+    try {
+      const file = path.join(tmp, 'result.json');
+      const missing = path.join(tmp, 'missing');
+      const result = runCliInProcess(['create', 'b', '--from', missing, '--json-file', file], tmp);
+      expect(result.status).toBe(2);
+      const envelope = readEnvelope(file);
+      expect(envelope).toMatchObject({ status: 'failure', exitCode: 2 });
+      expect(envelope.data.error).toContain(`"${missing}" is not inside a git repository`);
+      expect(result.stdout).toBe(`Result: ${file}\n`);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('an error in the command line writes no file and exits 2', () => {
+    const tmp = realTmpDir('cli-json-file-');
+    try {
+      const file = path.join(tmp, 'result.json');
+      const cases: Array<[string[], string]> = [
+        [['create', '--json-file', file], 'a branch name is required'],
+        [['create', 'b', '--json-file', ''], '--json-file requires one non-empty value'],
+        [['create', 'b', '--json-file', file, '--json-file', file], 'only once'],
+        [['create', 'b', '--json-file', path.join(tmp, 'gone', 'r.json')], 'does not exist'],
+        [['create', 'b', '--layout', 'nested', '--json-file', file], 'layout must be one of'],
+      ];
+      for (const [args, message] of cases) {
+        const result = runCliInProcess(args, tmp);
+        expect(result.status, args.join(' ')).toBe(2);
+        expect(result.stderr, args.join(' ')).toContain(message);
+        expect(fs.readdirSync(tmp), args.join(' ')).toEqual([]);
+      }
+      expect(runCliInProcess(['--help', '--json-file', file], tmp).status).toBe(0);
+      expect(fs.readdirSync(tmp)).toEqual([]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a path that exists before doing anything, and leaves it as it was', () => {
+    const tmp = realTmpDir('cli-json-file-');
+    try {
+      const repo = path.join(tmp, 'demo');
+      initRepo(repo);
+      const file = path.join(tmp, 'result.json');
+      fs.writeFileSync(file, 'kept\n');
+      const result = runCliInProcess(
+        ['create', 'feat/kept', '--no-install', '--no-warm-claude', '--json-file', file],
+        repo,
+      );
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain(`--json-file ${file} already exists`);
+      expect(fs.readFileSync(file, 'utf8')).toBe('kept\n');
+      expect(fs.existsSync(path.join(tmp, '.worktrees'))).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('both helps document it with the same contract', () => {
+    const { stdout } = runCliInProcess(['--help']);
+    const commandLine = JSON.parse(
+      fs.readFileSync(path.join(pkgDir, 'command-line.json'), 'utf8'),
+    ) as {
+      parameters: Array<{
+        longName: string;
+        parameterKind: string;
+        argumentName?: string;
+        description: string;
+        associatedCommands: string[];
+      }>;
+    };
+    const json = commandLine.parameters.find((p) => p.longName === '--json');
+    const jsonFile = commandLine.parameters.find((p) => p.longName === '--json-file');
+    expect(json?.parameterKind).toBe('flag');
+    expect(jsonFile).toMatchObject({ parameterKind: 'string', argumentName: 'FILE' });
+    expect(jsonFile?.associatedCommands).toEqual(json?.associatedCommands);
+    for (const contract of ['{ status, exitCode, data }', 'never overwritten']) {
+      expect(stdout).toContain(contract);
+      expect(jsonFile?.description).toContain(contract);
+    }
+  });
+});

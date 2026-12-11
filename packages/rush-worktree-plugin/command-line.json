@@ -132,6 +132,13 @@
       "associatedCommands": ["worktree-create", "worktree-remove", "worktree-template"]
     },
     {
+      "parameterKind": "string",
+      "longName": "--json-file",
+      "argumentName": "FILE",
+      "description": "Also write the result to FILE as one JSON document, { status, exitCode, data }, and print its path. For a caller that reads the result from a file instead of from stdout. FILE must not exist; it is never overwritten. A relative path is from the folder the command was typed in.",
+      "associatedCommands": ["worktree-create", "worktree-remove", "worktree-template"]
+    },
+    {
       "parameterKind": "flag",
       "longName": "--refresh",
       "description": "Build the template, or move it to the current base and reinstall it, in the foreground.",

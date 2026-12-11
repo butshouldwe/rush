@@ -286,6 +286,60 @@ describe('rush worktree-* run in-process', () => {
     expect(fs.existsSync(worktree)).toBe(false);
   });
 
+  it('--json-file holds the result while Rush prints its banner on stdout', () => {
+    const createdFile = path.join(scratch, 'json-file-create.json');
+    const removedFile = path.join(scratch, 'json-file-remove.json');
+    for (const file of [createdFile, removedFile]) fs.rmSync(file, { force: true });
+    const createArgs = [
+      'worktree-create',
+      '--branch',
+      'testbed-json-file',
+      '--from',
+      source,
+      '--json-file',
+      createdFile,
+    ];
+    const created = rushIn(fixtureRoot, createArgs);
+    expectOk(created, 'rush worktree-create --json-file');
+    // No --json, so stdout is Rush's banner and the human report, not JSON.
+    expect(created.stdout).toContain('Rush Multi-Project Build Tool');
+    expect(() => JSON.parse(created.stdout) as unknown).toThrow();
+    expect(created.stdout.trimEnd().endsWith(`Result: ${createdFile}`)).toBe(true);
+    const envelope = JSON.parse(fs.readFileSync(createdFile, 'utf8')) as {
+      status: string;
+      exitCode: number;
+      data: Report;
+    };
+    const worktree = fs.realpathSync(path.join(worktreesRoot, 'testbed-json-file'));
+    expect(envelope).toMatchObject({ status: 'success', exitCode: 0 });
+    expect(envelope.data.ok).toBe(true);
+    expect(envelope.data.worktreePath).toBe(worktree);
+
+    // The same path again: refused before anything runs, the file kept.
+    const written = fs.readFileSync(createdFile, 'utf8');
+    const again = rushIn(fixtureRoot, createArgs);
+    expect(again.status).toBe(2);
+    expect(again.stderr).toContain(`--json-file ${createdFile} already exists`);
+    expect(fs.readFileSync(createdFile, 'utf8')).toBe(written);
+
+    const removed = rushIn(fixtureRoot, [
+      'worktree-remove',
+      '--branch',
+      'testbed-json-file',
+      '--from',
+      source,
+      '--json-file',
+      removedFile,
+    ]);
+    expectOk(removed, 'rush worktree-remove --json-file');
+    expect(JSON.parse(fs.readFileSync(removedFile, 'utf8'))).toMatchObject({
+      status: 'success',
+      exitCode: 0,
+      data: { ok: true, removalProof: 'ancestry' },
+    });
+    expect(fs.existsSync(worktree)).toBe(false);
+  });
+
   it('an invalid options file in the source checkout is still a usage error (exit 2)', () => {
     withFile(sourceOptions, '{ "nope": 1 }\n', () => {
       const result = rushIn(fixtureRoot, [

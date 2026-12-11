@@ -36,6 +36,7 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
     '--no-hydrate',
     '--layout',
     '--json',
+    '--json-file',
   ],
   'worktree-remove': [
     '--branch',
@@ -45,8 +46,9 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
     '--merged-into',
     '--layout',
     '--json',
+    '--json-file',
   ],
-  'worktree-template': ['--from', '--offline', '--json', '--refresh', '--remove'],
+  'worktree-template': ['--from', '--offline', '--json', '--json-file', '--refresh', '--remove'],
 };
 
 /** The package's shared entry point, as exported by dist/index.mjs. */

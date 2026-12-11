@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Add `--json-file <file>` to every command that takes `--json`: it writes the result as one JSON document, `{ status, exitCode, data }`, to a new file (never overwritten; an existing path is refused with exit 2 before anything runs) and prints `Result: <file>`. `--json` is unchanged.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}

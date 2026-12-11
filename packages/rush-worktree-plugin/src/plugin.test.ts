@@ -1,12 +1,13 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AlreadyReportedError } from '@rushstack/node-core-library';
 import type { IGlobalCommand, RushConfiguration, RushSession } from '@rushstack/rush-sdk';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { RunContext } from './cliMain.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { run, type RunContext } from './cliMain.js';
 import { PARAMETERS, RushWorktreePlugin, VERB_ARGS, type RunFunction } from './plugin.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const builtPlugin = path.join(pkgDir, 'dist', 'plugin.cjs');
@@ -149,6 +150,7 @@ describe('RushWorktreePlugin', () => {
       '--no-share-store': true,
       '--layout': 'in-repo',
       '--json': true,
+      '--json-file': AWKWARD,
     });
     await applyPlugin(load).get('worktree-create')!(fake.command);
     expect(recorded).toHaveLength(1);
@@ -172,6 +174,8 @@ describe('RushWorktreePlugin', () => {
       '--layout',
       'in-repo',
       '--json',
+      '--json-file',
+      AWKWARD,
     ]);
     expect(fake.calls.slice(1)).toEqual(PARAMETERS['worktree-create']);
   });
@@ -236,6 +240,63 @@ describe('RushWorktreePlugin', () => {
       expect(process.exitCode).toBe(code);
     },
   );
+});
+
+describe('--json-file through the globalPlugin path', () => {
+  /** Runs the template command's hook with the real `run`, as Rush does,
+   * and returns what it printed and the exit code it left. */
+  async function templateThroughRush(values: Record<string, Value>) {
+    let stdout = '';
+    let stderr = '';
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      stdout += String(chunk);
+      return true;
+    });
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderr += String(chunk);
+      return true;
+    });
+    let thrown: unknown;
+    try {
+      const hook = applyPlugin(async () => run).get('worktree-template')!;
+      await hook(fakeCommand('worktree-template', values).command);
+    } catch (error) {
+      thrown = error;
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+    return { stdout, stderr, thrown, exitCode: process.exitCode };
+  }
+
+  it('writes the file, prints its path, and refuses the same path the second time', async () => {
+    const repo = realTmpDir('plugin-json-file-');
+    try {
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+      const file = path.join(repo, 'result.json');
+      const values = { '--from': repo, '--json-file': file };
+
+      const first = await templateThroughRush(values);
+      expect(first.thrown).toBeUndefined();
+      expect(first.exitCode).toBeUndefined();
+      expect(first.stdout.endsWith(`Result: ${file}\n`)).toBe(true);
+      const written = fs.readFileSync(file, 'utf8');
+      expect(JSON.parse(written)).toMatchObject({
+        status: 'success',
+        exitCode: 0,
+        data: { exists: false },
+      });
+
+      const second = await templateThroughRush(values);
+      expect(second.thrown).toBeInstanceOf(AlreadyReportedError);
+      expect(second.exitCode).toBe(2);
+      expect(second.stderr).toContain(`--json-file ${file} already exists`);
+      expect(second.stdout).toBe('');
+      expect(fs.readFileSync(file, 'utf8')).toBe(written);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('the plugin constants match command-line.json', () => {
