@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   expectOk,
+  fixturePatchApplies,
   fixtureRoot,
   gitStatusTestbed,
   normalizeBom,
@@ -361,6 +362,140 @@ describe('a repo whose autoinstaller has another name', () => {
       path.join(variant, 'invalid-reported', 'manifest.json'),
     );
     expect(manifest.scenarios.docs?.valid).toBe(false);
+  });
+});
+
+/**
+ * A small repo of its own where a default `rush deploy` differs from the
+ * lockfile closure both ways. `app` reaches ms@2.1.2 through debug, and
+ * `other` depends on ms@2.1.3 directly, so pnpm hoists ms@2.1.3 to
+ * `common/temp/node_modules/.pnpm/node_modules` and rush deploy copies it
+ * alongside the ms@2.1.2 app uses: a hoist replica. A `globalPackageExtensions`
+ * entry gives ms a dependency on mri that ms's package.json does not declare,
+ * so the lockfile closure has mri and the deploy does not: an extension edge.
+ */
+describe('a default deploy that differs from the lockfile closure', () => {
+  const repo = path.join(work, 'attest');
+  const inRepo = (args: string[]): RunResult => run(rushBin, args, repo);
+  const write = (relative: string, value: unknown): void => {
+    const file = path.join(repo, ...relative.split('/'));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+  };
+  // Rush before 5.178.0 writes globalPackageExtensions only where pnpm 11 no
+  // longer reads it (Rush CHANGELOG 5.178.0), the same rule as the patch.
+  const extended = fixturePatchApplies();
+  let result: RunResult;
+  let bom: {
+    components: Array<{
+      purl: string;
+      licenses?: unknown;
+      properties?: Array<{ name: string; value: string }>;
+    }>;
+    dependencies: Array<{ ref: string; dependsOn?: string[] }>;
+    metadata: { lifecycles?: unknown; properties: Array<{ name: string; value: string }> };
+  };
+
+  beforeAll(() => {
+    const sbomPackage = readJson<{ name: string }>(
+      path.join(repoRoot, 'packages', 'rush-sbom-plugin', 'package.json'),
+    );
+    const rushJson = readJson<Record<string, unknown>>(path.join(fixtureRoot, 'rush.json'));
+    write('rush.json', {
+      ...rushJson,
+      projects: [
+        { packageName: 'app', projectFolder: 'projects/app', shouldPublish: false },
+        { packageName: 'other', projectFolder: 'projects/other', shouldPublish: false },
+      ],
+    });
+    write('projects/app/package.json', {
+      name: 'app',
+      version: '1.0.0',
+      license: 'MIT',
+      dependencies: { debug: '4.3.4' },
+    });
+    write('projects/other/package.json', {
+      name: 'other',
+      version: '1.0.0',
+      license: 'MIT',
+      dependencies: { ms: '2.1.3' },
+    });
+    write('common/config/rush/pnpm-config.json', {
+      useWorkspaces: true,
+      globalPackageExtensions: { 'ms@2': { dependencies: { mri: '1.2.0' } } },
+    });
+    write('common/config/rush/deploy-app.json', { deploymentProjectNames: ['app'] });
+    write('common/config/rush/rush-plugins.json', {
+      plugins: [
+        {
+          packageName: sbomPackage.name,
+          pluginName: 'rush-sbom-plugin',
+          autoinstallerName: 'sbom-tools',
+        },
+      ],
+    });
+    write('common/autoinstallers/sbom-tools/package.json', {
+      name: 'sbom-tools',
+      version: '0.0.0',
+      private: true,
+      dependencies: { [sbomPackage.name]: `file:${pluginTarball(sbomPackage.name)}` },
+    });
+    fs.writeFileSync(
+      path.join(repo, 'common', 'autoinstallers', 'sbom-tools', 'pnpm-workspace.yaml'),
+      'packages: []\n',
+    );
+    expectOk(inRepo(['update-autoinstaller', '--name', 'sbom-tools']), 'attest: autoinstaller');
+    expectOk(inRepo(['update']), 'attest: rush update');
+    expectOk(
+      inRepo(['deploy', '--scenario', 'app', '--target-folder', 'common/deploy-app']),
+      'attest: rush deploy app',
+    );
+    result = inRepo(['sbom', '--scenario', 'app', '--fail-on-invalid']);
+    bom = readJson(path.join(repo, 'common', 'deploy-sbom', 'app.cdx.json'));
+  }, 600_000);
+
+  const reachOf = (purl: string): string | undefined =>
+    bom.components
+      .find((component) => component.purl === purl)
+      ?.properties?.find((property) => property.name === 'sbom-rush:deploy-reach')?.value;
+
+  it('control: pnpm hoisted the ms that app does not use', () => {
+    const hoisted = path.join(repo, 'common', 'temp', 'node_modules', '.pnpm', 'node_modules');
+    expect(fs.realpathSync(path.join(hoisted, 'ms'))).toContain(`${path.sep}ms@2.1.3`);
+    expect(fs.existsSync(path.join(repo, 'common', 'deploy-app', 'common', 'temp'))).toBe(true);
+  });
+
+  it('accepts the deploy and lists what it holds, marking the replica', () => {
+    expectReportedOnce(result, 0);
+    expect(result.stdout).toContain('hoist replica, 1 deployed outside the lockfile closure');
+    const generator = bom.metadata.properties.find((p) => p.name === 'sbom-rush:generator');
+    expect(generator?.value).toBe('deploy-lockfile-v9');
+    expect(bom.metadata.lifecycles).toEqual([{ phase: 'post-build' }]);
+    expect(reachOf('pkg:npm/ms@2.1.2')).toBeUndefined();
+    expect(reachOf('pkg:npm/ms@2.1.3')).toBe('hoist-replica');
+    expect(bom.components.find((c) => c.purl === 'pkg:npm/ms@2.1.3')?.licenses).toEqual([
+      { license: { id: 'MIT', acknowledgement: 'declared' } },
+    ]);
+  });
+
+  it('leaves out the extension edge the deploy lacks, and names it', () => {
+    expect(bom.components.map((component) => component.purl)).not.toContain('pkg:npm/mri@1.2.0');
+    if (extended) {
+      expect(result.stdout).toContain('extension edge, 1 not deployed');
+      expect(result.stdout).toContain('ms@2.1.2 -> "mri": mri@1.2.0');
+    } else {
+      expect(result.stdout).not.toContain('extension edge');
+    }
+  });
+
+  it('takes edges from the links on disk: app to debug to ms@2.1.2, nothing to the replica', () => {
+    const edges = new Map(bom.dependencies.map((d) => [d.ref, d.dependsOn ?? []]));
+    expect(edges.get('pkg:npm/app@1.0.0')).toEqual(['pkg:npm/debug@4.3.4']);
+    expect(edges.get('pkg:npm/debug@4.3.4')).toEqual(['pkg:npm/ms@2.1.2']);
+    // The lockfile gives ms@2.1.2 an edge to mri; the deploy has no link for it.
+    expect(edges.get('pkg:npm/ms@2.1.2')).toEqual([]);
+    const reachesReplica = [...edges].filter(([, to]) => to.includes('pkg:npm/ms@2.1.3'));
+    expect(reachesReplica).toEqual([]);
   });
 });
 
