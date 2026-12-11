@@ -109,6 +109,36 @@ describe('restoreWeights', () => {
     expect(app.weight).toBe(1);
   });
 
+  // Failure class: Rush 5.180.0 and older do not add a consumer's critical path length to its
+  // dependencies. The prioritized test's own length reflects its priority, but its build does not
+  // start early, so the test does not either. The log must not claim an order Rush did not make.
+  it('flags a record whose dependency did not inherit its priority', () => {
+    const build = record('app-web', '_phase:build');
+    const test = record('app-web', '_phase:test', { dependencies: new Set([build]) });
+    const applied = applyPriorities([build, test], PRIORITIES);
+    build.criticalPathLength = 1;
+    test.criticalPathLength = 191;
+    expect(restoreWeights(applied)).toEqual({ ordered: [], unordered: ['app-web (test)'] });
+    expect(test.weight).toBe(1);
+  });
+
+  it('counts a record as ordered when its dependencies inherited its priority', () => {
+    const build = record('app-web', '_phase:build');
+    const test = record('app-web', '_phase:test', { dependencies: new Set([build]) });
+    const applied = applyPriorities([build, test], PRIORITIES);
+    build.criticalPathLength = 192;
+    test.criticalPathLength = 191;
+    expect(restoreWeights(applied)).toEqual({ ordered: ['app-web (test)'], unordered: [] });
+  });
+
+  it('ignores a dependency that Rush computed no critical path length for', () => {
+    const outside = record('app-web', '_phase:build');
+    const test = record('app-web', '_phase:test', { dependencies: new Set([outside]) });
+    const applied = applyPriorities([test], PRIORITIES);
+    test.criticalPathLength = 191;
+    expect(restoreWeights(applied).ordered).toEqual(['app-web (test)']);
+  });
+
   it('lists operations that tie on priority by name, in code-unit order', () => {
     // Created in the order a locale sort gives, so neither creation order nor a localeCompare
     // tiebreak passes: by code unit "Z" (0x5A) sorts before "a" (0x61).
