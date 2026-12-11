@@ -426,6 +426,8 @@ describe('rush worktree-* run in-process', () => {
         environmentVariables: {
           npm_config_enable_global_virtual_store: { value: 'true', override: true },
           pnpm_config_enable_global_virtual_store: { value: 'true', override: true },
+          // pnpm 10 turns the store off whenever it detects CI (pnpm 10.34.10 dist/pnpm.cjs:19620); hydration runs on developer machines, so this makes pnpm 10 behave as it does there.
+          npm_config_ci: { value: 'false', override: true },
         },
       },
       files: {
@@ -528,6 +530,80 @@ describe('rush worktree-* run in-process', () => {
     expect(templateReport(removed).ok).toBe(true);
     expect(fs.existsSync(templatePath)).toBe(false);
     expect(git(['worktree', 'list', '--porcelain'], repo)).not.toContain('rush-worktree-template');
+  });
+
+  it('under CI with no override, pnpm 10 refuses the copy with its reason and pnpm 11+ hydrates', () => {
+    // pnpm 10.34.10 turns the global virtual store off in CI whatever is set
+    // (dist/pnpm.cjs:19620); pnpm 11.11.0 only when nothing set it
+    // (dist/pnpm.mjs:149181). Either way the create installs: a refused copy
+    // is a reason in the report, not a failure and not a silent fallback.
+    const refuses = Number(fixturePnpmVersion().split('.')[0]) <= 10;
+    const repo = scratchRushRepo('rush-hydrate-ci', {
+      projects: {
+        'projects/app': {
+          name: 'app',
+          version: '1.0.0',
+          private: true,
+          dependencies: { picocolors: '1.1.1' },
+        },
+      },
+      pnpmConfig: {
+        environmentVariables: {
+          CI: { value: 'true', override: true },
+          npm_config_enable_global_virtual_store: { value: 'true', override: true },
+          pnpm_config_enable_global_virtual_store: { value: 'true', override: true },
+        },
+      },
+      files: {
+        [optionsFile]: `${JSON.stringify({ hydrate: { enabled: true, refresh: 'manual' } })}\n`,
+      },
+    });
+
+    const refreshed = rushIn(fixtureRoot, [
+      'worktree-template',
+      '--refresh',
+      '--from',
+      repo,
+      '--json',
+    ]);
+    expectOk(refreshed, 'rush worktree-template --refresh (CI)');
+    const stamp = templateReport(refreshed).stamp;
+    expect(stamp?.hydratable, stamp?.reason).toBe(!refuses);
+    expect(stamp?.reason).toEqual(
+      refuses ? expect.stringContaining('enableGlobalVirtualStore') : undefined,
+    );
+
+    const created = rushIn(fixtureRoot, [
+      'worktree-create',
+      '--branch',
+      'testbed-ci',
+      '--from',
+      repo,
+      '--json',
+    ]);
+    expectOk(created, 'rush worktree-create (CI)');
+    const report = jsonReport(created);
+    expect(report.hydration?.action, report.hydration?.detail).toBe(
+      refuses ? 'skipped' : 'hydrated',
+    );
+    expect(report.hydration?.detail).toContain(
+      refuses
+        ? `the template cannot be copied: ${stamp?.reason}`
+        : 'copied install state from the template',
+    );
+    expect(report.stages.map((stage) => stage.name)).toContain('rush-install');
+    expect(
+      fs.existsSync(path.join(report.worktreePath, 'common', 'temp', 'last-install.flag')),
+    ).toBe(true);
+
+    expectOk(
+      rushIn(fixtureRoot, ['worktree-remove', '--branch', 'testbed-ci', '--from', repo, '--json']),
+      'rush worktree-remove testbed-ci',
+    );
+    expectOk(
+      rushIn(fixtureRoot, ['worktree-template', '--remove', '--from', repo, '--json']),
+      'rush worktree-template --remove (CI)',
+    );
   });
 
   it('leaves the repo clean (§0 no-mutation rule)', () => {

@@ -409,12 +409,13 @@ detail, and the create installs as it would without `--hydrate`:
 - pnpm without the global virtual store, or with a `nodeLinker` other than
   `isolated`. Without the global store the package files sit in the
   checkout, and copying them costs what installing them does. Turn it on in
-  `common/config/rush/pnpm-config.json`, which works for every pnpm that
-  has the setting:
+  `common/config/rush/pnpm-config.json`. pnpm 10 reads settings from
+  `npm_config_*` variables and pnpm 11 from `pnpm_config_*`, so set both:
 
   ```json
   {
     "environmentVariables": {
+      "npm_config_enable_global_virtual_store": { "value": "true", "override": true },
       "pnpm_config_enable_global_virtual_store": { "value": "true", "override": true }
     }
   }
@@ -422,6 +423,9 @@ detail, and the create installs as it would without `--hydrate`:
 
   pnpm 10 also reads `enable-global-virtual-store=true` from
   `common/config/rush/.npmrc`; pnpm 11 reads no settings from `.npmrc`.
+- pnpm 10 under CI. pnpm 10 turns the global virtual store off whenever it
+  detects CI, whatever is set, so hydration in CI needs pnpm 11 or later, or
+  `npm_config_ci=false`.
 - a store the worktree would not share: it must live outside the checkout,
   or be Rush's default `common/temp/pnpm-store` linked by
   share-store-and-cache (so not with `--no-share-store`).
