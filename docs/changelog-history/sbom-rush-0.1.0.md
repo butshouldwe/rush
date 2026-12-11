@@ -101,6 +101,3 @@ forwards only declared parameter values to the underlying `shellCommand` —
 there is no way to pass a bare `<file>` positional through `rush sbom
 validate <file>` as-is. See the README's "Validating a third-party SBOM"
 section for the standalone invocation and the reasoning in full.
-
-Pre-release testing pinned `publishConfig.registry` to a private registry.
-Remove the pin before publishing to the public registry.

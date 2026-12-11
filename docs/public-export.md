@@ -1,9 +1,12 @@
-# Public export and registry configuration
+# Public export check
 
-Forgejo is canonical and retains full history and internal documents. The
-public GitHub repository starts with a fresh single commit from a filtered
-HEAD tree. Exporting does not create that commit, push, publish packages, or
-change source Git state.
+This repository is public, so every commit is published. Two checks catch an
+accidental disclosure. The `checks` CI job exports a filtered copy of HEAD and
+scans it (`scripts/public-export.sh`, then `scripts/public-export-check.sh`).
+The privacy-scan workflow scans the raw snapshot of every commit a push or
+pull request adds, with the same policy, so a later deletion or an export
+exclusion cannot hide committed bytes. Exporting does not create a commit,
+push, release packages, or change source Git state.
 
 ## Export
 
@@ -61,8 +64,9 @@ IPv4-mapped forms), host paths and personal email addresses. Credentials are
 checked by both the patterns in `scripts/public_export.py` and `gitleaks dir`,
 which must be on PATH (the check fails without it; CI installs a pinned,
 checksum-verified release). The only email
-exemptions are reserved example domains and two exact non-personal
-changefile automation identities, scoped to Rush changefile JSON paths.
+exemptions are the reserved example domains and the records in
+`.public-export-emails`: today one non-personal change-file identity, scoped
+to Rush change-file JSON paths.
 There is no credential-prefix prose exemption today. Add any future
 exemption narrowly, with a comment and a regression test.
 
@@ -87,72 +91,25 @@ public repository directly, so the scanner cannot be the control for that;
 review of every public push is. Hostile-input findings are tracked as
 follow-ups, not release blockers, unless they show a realistic accident.
 
-## What is omitted, and why
+## What the export leaves out
 
-- Agent configuration/instructions/adapters and their lock: private host
-  wiring and internal procedures, not needed to install, build or test.
-- Handoffs, progress ledgers, operational receipts and reasoning receipts:
-  internal coordination/provenance, retained in canonical history.
-- Forgejo workflow: private registry routing/auth setup, while the public
-  GitHub workflow remains available.
-- Two internal infrastructure ADRs and the host hook installation note:
-  topology/operations, not the public package behavior contract. ADR 0003
-  (worktree convergence behavior) stays public.
-- Internal worktree plugin dogfooding autoinstaller and registration:
-  its previously published vendored tarball embeds internal host paths.
-  Preserve the exact artifact internally; do not silently repack it or
-  switch canonical dogfooding to local sources. The public root does not
-  load `rush worktree-create`/`worktree-remove` until maintainers register
-  a public artifact after launch. All plugin sources and tests remain.
-- `somewhere/`: generated Fallow rollups from a historical run, accidentally
-  tracked output, not an input, maintained report, or test golden. Kept on
-  Forgejo rather than deleted with internal evidence.
-- The host-specific worktree benchmark: internal experiment setup. Unit
-  tests and synthetic integration goldens remain public.
+`.public-export-exclude` lists paths the filtered copy omits even if one is
+committed: agent configuration and instructions, coordination records
+(handoffs, progress ledgers, receipts), forge-specific CI configuration, two
+decision records and a hook note that are not part of the packages' behavior
+contract, an accidentally generated report directory, and a host-specific
+benchmark. None of these paths is in the repository today. ADR 0003 (worktree
+convergence) is public. An exclusion narrows only the filtered copy: the
+privacy-scan workflow still scans every committed path.
 
-## Public and internal install routing
+## Registries and releases
 
-Checked-in npm configs default to `https://registry.npmjs.org/`. All sibling
-plugin dependencies in the testbed use `workspace:*`; they do not require
-published copies of our packages. The canonical worktree autoinstaller
-still uses its vendored published artifact, not a registry lookup.
-
-For internal installs, configure the `@butshouldwe:registry` scoped key in
-the user's npm configuration using the organization's approved registry
-URL. CI already configures that scoped key and authentication in its user
-npm configuration; removing a checked-in scope override does not remove
-CI's routing. No private registry URL or credential is required by the
-public checkout. Credentials must come from the approved secret mechanism,
-not checked-in files or hand-built commands.
-
-## Publishing (not performed by export)
-
-All four publishable manifests declare MIT, repository directory, bugs,
-homepage and `publishConfig.access: public`. They have no pinned registry.
-A release owner must explicitly select the destination and credentials:
-
-- Public: use `.github/workflows/publish.yml` and npm OIDC Trusted Publishing,
-  with `--provenance` and the protected `npm-release` environment. No stored
-  npm write token is needed. [NPM-RELEASE.md](NPM-RELEASE.md) covers a maintainer's
-  first interactive publish and the npm/GitHub settings. worktree-rush joined
-  the public publish allowlist once its bundle was proven host-path free; its
-  internal autoinstaller and export exclusion remain until the public package
-  is registered.
-- Internal: select `rush publish --registry <approved-internal-registry-url>` and
-  approved runtime injection of `NPM_AUTH_TOKEN` plus the non-secret
-  `BUTSHOULDWE_NPM_AUTH_PATH` (`//host/path/` matching that registry).
-
-Rush creates an isolated publish HOME from `.npmrc-publish`; auth lines
-with missing environment variables are commented out. `rush publish` is
-read-only unless release owners separately approve and supply `--publish`
-and any required version/changefile application flags. For the initial
-public scoped release, explicitly use `--set-access-level public`: Rush's
-CLI otherwise defaults its access argument to restricted, even though the
-manifests declare public access. Internal scoped install
-routing is separate from the publish destination. This change intentionally
-makes npm the safe public default, so internal release jobs must select
-`--registry` explicitly. No release command has been run as part of export
-readiness.
+The export installs and releases nothing. The six publishable manifests
+declare MIT, the repository directory, bugs, homepage and
+`publishConfig.access: public`, and none pins a registry. A checkout needs no
+private registry URL and no credential. Releases go through
+`.github/workflows/publish.yml` with npm trusted publishing and provenance;
+[NPM-RELEASE.md](NPM-RELEASE.md) describes the flow and its one-time setup.
 
 ## Stranger verification
 
@@ -161,6 +118,6 @@ repository when running integration tests: the test harness checks Git
 cleanliness and the worktree tests create their own synthetic Git fixtures.
 Use an isolated HOME and npm configuration, with public npm as the only
 registry and no credentials. Run the commands in CONTRIBUTING.md, including
-format and publish checks, plus the export and hash checks above. If local
-Git policy blocks Rush in the canonical worktree, use `install --bypass-policy`
+format and publish checks, plus the export and hash checks above. If a local
+Git policy blocks Rush in your checkout, use `install --bypass-policy`
 locally; clean public clones do not need the bypass.

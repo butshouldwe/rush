@@ -88,6 +88,3 @@ Known gaps (tracked, deliberate):
   mini-fixture is the follow-up if this plugin becomes load-bearing for CI.
 - Windows code paths are implemented and unit-tested but pending
   verification on a real Windows host.
-
-Pre-release testing pinned `publishConfig.registry` to a private registry.
-Remove the pin before publishing to the public registry.
