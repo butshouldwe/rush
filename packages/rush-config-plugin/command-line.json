@@ -158,7 +158,7 @@
     {
       "parameterKind": "string",
       "longName": "--result-file",
-      "description": "Fresh invocation-bound JSON output path; never overwritten",
+      "description": "Deprecated alias of --json-file, kept for one release. Fresh invocation-bound JSON output path; never overwritten",
       "associatedCommands": [
         "config-discover",
         "config-get",
@@ -175,6 +175,27 @@
         "config-set-version"
       ],
       "argumentName": "VALUE"
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--json-file",
+      "description": "Write the JSON result to this new file, never overwritten, and print its path",
+      "associatedCommands": [
+        "config-discover",
+        "config-get",
+        "config-explain",
+        "config-validate",
+        "config-preview",
+        "config-apply",
+        "config-status",
+        "config-init",
+        "config-set",
+        "config-unset",
+        "config-suppress",
+        "config-remove-suppression",
+        "config-set-version"
+      ],
+      "argumentName": "FILE"
     },
     {
       "parameterKind": "string",

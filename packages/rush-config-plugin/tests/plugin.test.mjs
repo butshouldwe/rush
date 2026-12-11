@@ -107,7 +107,26 @@ test('VERB_ARGS and PARAMETERS match command-line.json, and the manifest names e
   expect(new Set(Object.values(PARAMETERS).flat())).toEqual(
     new Set(commandLine.parameters.map((p) => p.longName)),
   );
-  expect(commandLine.parameters).toHaveLength(15);
+  // By name, not a count: two branches that each add a parameter must conflict here, not merge
+  // silently to the same wrong number.
+  expect(commandLine.parameters.map((p) => p.longName)).toEqual([
+    '--root',
+    '--project',
+    '--domain',
+    '--optional',
+    '--result-file',
+    '--json-file',
+    '--invocation-id',
+    '--json',
+    '--allow-empty',
+    '--request-file',
+    '--plan-file',
+    '--operation-id',
+    '--document-file',
+    '--pointer',
+    '--value',
+    '--contract-version',
+  ]);
   expect(commandLine.commands.every((c) => c.commandKind === 'globalPlugin')).toBe(true);
   for (const command of commandLine.commands) {
     expect(command).not.toHaveProperty('shellCommand');
@@ -265,4 +284,66 @@ test('run takes the repository from its context, so a subfolder behaves like the
   expect(process.cwd()).toBe(cwd);
   expect(process.env).toEqual(env);
   expect(process.exitCode).toBeUndefined();
+});
+
+test('through Rush, --json-file writes the result, prints its path and refuses an existing one', async () => {
+  const f = fixture();
+  const session = fakeSession();
+  new pluginModule.default().apply(session, { rushJsonFolder: f.root });
+  const discover = (values) =>
+    session.taps
+      .get('config-discover')
+      .handler(fakeCommand('config-discover', { '--invocation-id': 'json-file', ...values }))
+      .then(
+        () => undefined,
+        (error) => error,
+      );
+  let stdout = '';
+  let stderr = '';
+  const stdoutWrite = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    stdout += String(chunk);
+    return true;
+  });
+  const stderrWrite = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+    stderr += String(chunk);
+    return true;
+  });
+  const jsonFile = path.join(f.root, 'discover.json');
+  const legacyFile = path.join(f.root, 'discover-legacy.json');
+  const both = path.join(f.root, 'both.json');
+  let outcomes;
+  try {
+    outcomes = {
+      written: await discover({ '--json-file': jsonFile }),
+      existing: await discover({ '--json-file': jsonFile }),
+      legacy: await discover({ '--result-file': legacyFile }),
+      both: await discover({ '--json-file': both, '--result-file': both }),
+    };
+  } finally {
+    stdoutWrite.mockRestore();
+    stderrWrite.mockRestore();
+  }
+  expect(outcomes.written).toBeUndefined();
+  expect(stdout).toContain(`Result: ${jsonFile}\n`);
+  const envelope = read(jsonFile);
+  expect(envelope).toMatchObject({
+    invocationId: 'json-file',
+    operation: 'discover',
+    status: 'success',
+    exitCode: 0,
+  });
+  expect(envelope.data.projects.map((p) => p.name)).toEqual(['@example/app']);
+  // A second run to the same path fails before it publishes anything, and the file is unchanged.
+  expect(outcomes.existing).toBeInstanceOf(AlreadyReportedError);
+  expect(stderr).toContain('Result path already exists');
+  expect(read(jsonFile)).toEqual(envelope);
+  // The deprecated name writes the same result.
+  expect(outcomes.legacy).toBeUndefined();
+  expect(stdout).toContain(`Result: ${legacyFile}\n`);
+  expect(read(legacyFile)).toEqual(envelope);
+  // One output, so one of the two names at most.
+  expect(outcomes.both).toBeInstanceOf(AlreadyReportedError);
+  expect(stderr).toContain('--result-file is a deprecated alias of --json-file');
+  expect(fs.existsSync(both)).toBe(false);
+  expect(process.exitCode).toBe(2);
 });
