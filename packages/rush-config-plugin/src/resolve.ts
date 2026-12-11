@@ -4,7 +4,14 @@ import { Predicate } from 'effect';
 import { interpretPaths } from './paths.js';
 import { runSemanticValidators, skippedValidators } from './semantic.js';
 import { contained, fail, pointer, pointerParts } from './json.js';
-import { checked, domainNamed, envelope, validators, type Resource } from './registry.js';
+import {
+  checked,
+  domainNamed,
+  followsRig,
+  readDocument,
+  validators,
+  type Resource,
+} from './registry.js';
 import type { Workspace } from './workspace.js';
 import type { Origin, Query, ResolvedConfiguration, VersionContract } from './types.js';
 
@@ -133,7 +140,13 @@ export async function resolve(
     );
   evaluated.push({ project: query.project, domain: query.domain });
   const folder = contained(root, project.projectFolder, reads);
-  const { local, localIdentity, start } = discoverSource(root, folder, domain.projectFile, reads);
+  const { local, localIdentity, start } = discoverSource(
+    root,
+    folder,
+    domain.projectFile,
+    reads,
+    followsRig(domain),
+  );
   if (!start) {
     if (!query.optional || domain.required)
       return fail('REQUIRED_DOMAIN_MISSING', `Configuration for ${query.domain} is absent`, local);
@@ -148,7 +161,7 @@ export async function resolve(
       suppressed: {},
     };
   }
-  const first = envelope(start.file, reads);
+  const first = readDocument(domain, start.file, reads);
   const contract =
     domain.versions[first.contractVersion] ??
     fail(
@@ -165,7 +178,7 @@ export async function resolve(
         return fail('INHERITANCE_CYCLE', 'Configuration inheritance cycle', current.file);
       active.add(current.file);
       if (!sources.includes(current.file)) sources.push(current.file);
-      const data = envelope(current.file, reads);
+      const data = readDocument(domain, current.file, reads);
       if (data.domain !== query.domain)
         return fail(
           'DOMAIN_MISMATCH',

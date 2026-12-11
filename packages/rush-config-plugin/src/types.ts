@@ -118,6 +118,14 @@ export interface Domain {
   name: string;
   projectFile: string;
   required?: boolean;
+  /**
+   * `envelope` (the default): config-rush's own document, with a contract version, values and
+   * inheritance. `json` or `jsonc`: a tool's own file, read as the tool reads it, whose values are
+   * the whole file. A native domain registers exactly one version and has no inheritance.
+   */
+  format?: 'envelope' | 'json' | 'jsonc';
+  /** Native domains only: whether a project with no file reads its rig profile's copy. */
+  resolution?: 'none' | 'rig';
   versions: Record<string, VersionContract>;
 }
 export interface ValidatorAdmission {

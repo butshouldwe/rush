@@ -164,6 +164,8 @@ export function createClient(options: ClientOptions) {
             .map((d) => ({
               name: d.name,
               projectFile: d.projectFile,
+              format: d.format ?? 'envelope',
+              ...(d.resolution ? { resolution: d.resolution } : {}),
               required: d.required ?? false,
               versions: Object.keys(d.versions).toSorted(),
             }))

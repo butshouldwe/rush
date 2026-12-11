@@ -73,6 +73,8 @@ const registrySchema = {
           name: { type: 'string', pattern: '^[a-z][a-z0-9-]*$' },
           projectFile: text,
           required: { type: 'boolean' },
+          format: { enum: ['envelope', 'json', 'jsonc'] },
+          resolution: { enum: ['none', 'rig'] },
           versions: {
             type: 'object',
             minProperties: 1,
@@ -149,6 +151,7 @@ export function readRegistry(root: string, reads: ReadContext = liveReads): Regi
     const rel = path.normalize(domain.projectFile);
     if (path.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${path.sep}`))
       fail('PATH_ESCAPE', 'Domain file must be project-relative', file);
+    checkNative(domain, file);
   }
   return registry;
 }
@@ -174,6 +177,63 @@ export function readProjects(root: string, reads: ReadContext = liveReads): Proj
 }
 export function envelope(file: string, reads: ReadContext = liveReads): Envelope {
   return checked(checkEnvelope, readJson(file, reads), file);
+}
+
+/** Whether a domain governs a tool's own file, read as it stands, rather than an envelope. */
+export function isNative(domain: Domain): boolean {
+  return (domain.format ?? 'envelope') !== 'envelope';
+}
+
+/**
+ * Whether a project without its own document reads its rig profile's copy. An envelope always
+ * does; a tool's own file only when the domain says the tool does, because a tool that never
+ * reads the rig would otherwise be judged by a file it ignores.
+ */
+export function followsRig(domain: Domain): boolean {
+  return !isNative(domain) || domain.resolution === 'rig';
+}
+
+/** The fields a native domain cannot use: each needs an inheritance chain or a version choice. */
+const inheritanceOnly = ['fragmentSchema', 'merge', 'projectOwned'] as const;
+
+function checkNative(domain: Domain, file: string): void {
+  const reject = (message: string): never =>
+    fail('NATIVE_DOMAIN_INVALID', `Domain ${domain.name}: ${message}`, file);
+  if (!isNative(domain)) {
+    if (domain.resolution !== undefined)
+      reject('resolution applies only to a json or jsonc domain; an envelope follows the rig');
+    return;
+  }
+  const versions = Object.values(domain.versions);
+  if (versions.length !== 1)
+    reject(
+      'a json or jsonc domain registers exactly one version, because its file names none to choose between them',
+    );
+  for (const field of inheritanceOnly)
+    if (versions[0]?.[field] !== undefined)
+      reject(`${field} needs inheritance, which a json or jsonc file does not have`);
+}
+
+/**
+ * A domain document as composition reads it. An envelope is checked as one. A native file is
+ * parsed as its format says, and becomes the values of a document with the domain's only
+ * version and no parent, suppressions or extends, so it composes as a single source.
+ */
+export function readDocument(
+  domain: Domain,
+  file: string,
+  reads: ReadContext = liveReads,
+): Envelope {
+  if (!isNative(domain)) return envelope(file, reads);
+  const values = parseJson(readResourceText(file, reads), file, domain.format === 'json');
+  if (!Predicate.isObject(values) || Array.isArray(values))
+    return fail('NATIVE_NOT_OBJECT', `A ${domain.name} file must hold a JSON object`, file);
+  return {
+    formatVersion: 1,
+    domain: domain.name,
+    contractVersion: Object.keys(domain.versions)[0]!,
+    values: values as Record<string, unknown>,
+  };
 }
 
 export interface Resource {

@@ -12,7 +12,14 @@ import { contained, fail, parseJson, pointerParts, diagnostic } from './json.js'
 import { RigConfig } from '@rushstack/rig-package';
 import { removeValue } from './jsonc-edits.js';
 import { discoverSource, sourceParent } from './sources.js';
-import { domainNamed, envelope, resource, packageReferenceName } from './registry.js';
+import {
+  domainNamed,
+  followsRig,
+  isNative,
+  readDocument,
+  resource,
+  packageReferenceName,
+} from './registry.js';
 import { loadWorkspace, type Workspace } from './workspace.js';
 import { evaluateCandidateTargets } from './candidates.js';
 import { affectedConsumers } from './affected.js';
@@ -385,7 +392,13 @@ export function authoringScope(
     for (const domain of registry.domains) {
       let current: { file: string; boundary: string } | undefined;
       try {
-        const discovered = discoverSource(root, folder, domain.projectFile, reads);
+        const discovered = discoverSource(
+          root,
+          folder,
+          domain.projectFile,
+          reads,
+          followsRig(domain),
+        );
         current = discovered.start;
         if (current && current.file !== discovered.local)
           edges.push(JSON.stringify(['source', discovered.local, current.file]));
@@ -417,7 +430,7 @@ export function authoringScope(
           );
         let data;
         try {
-          data = envelope(file, reads);
+          data = readDocument(domain, file, reads);
         } catch (error) {
           if (observationFailure(error)) throw error;
           unproven(project.packageName, domain.name, error);
@@ -482,6 +495,18 @@ export async function previewInWorkspace(
     const domain = domainNamed(registry, first.domain);
     const folder = contained(repository, project.projectFolder, reads);
     const file = path.resolve(folder, domain.projectFile);
+    if (isNative(domain))
+      throw new ConfigurationError([
+        {
+          code: 'NATIVE_READ_ONLY',
+          message: `${domain.name} is a ${domain.format ?? ''} domain: a tool's own file, which authoring does not edit yet`,
+          project: first.project,
+          domain: domain.name,
+          file,
+          nextAction:
+            'Edit the file directly, then check it with validate, or check proposed contents first with previewCandidates',
+        },
+      ]);
     new ReadContext().addCandidate(folder, file, '');
     const before = reads.exists(file) ? reads.readText(file) : null;
     const { after, notes } = editDocument(before, edits, file);
