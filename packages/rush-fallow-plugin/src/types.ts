@@ -102,6 +102,11 @@ export interface Rollup {
     unattributed: Finding[];
     /** Per-pass accounting; project passes are summed. */
     accounting: { rootPass: PassAccounting; projectPasses: PassAccounting };
+    /** fallow's diagnostics that say a pass's results are degraded (`degrades_analysis`),
+     * root pass first. Absent when there are none. The root pass's `node-modules-missing` for
+     * the Rush root is left out: Rush installs each project's dependencies in that project,
+     * never at the root. */
+    degraded?: DegradedAnalysis[];
   };
   projects: ProjectRollup[];
 }
@@ -188,6 +193,8 @@ export interface FallowCheckSection {
   dev_dependencies_in_production?: DevDependencyInProductionEntry[];
   circular_dependencies?: CircularDependencyEntry[];
   boundary_violations?: BoundaryViolationEntry[];
+  /** In a `fallow audit` dead-code section, the section's own diagnostics. */
+  workspace_diagnostics?: WorkspaceDiagnosticEntry[];
   [key: string]: unknown;
 }
 
@@ -198,6 +205,26 @@ export interface FallowEnvelope {
   version?: string;
   /** What fallow did with each request (e.g. `changed-since`). */
   request_outcomes?: Fallow.RequestOutcomes | null;
+  /** Notes about the run; `degrades_analysis` marks the ones that say its results are degraded. */
+  workspace_diagnostics?: WorkspaceDiagnosticEntry[];
+}
+
+export type WorkspaceDiagnosticEntry = Slice<
+  Fallow.WorkspaceDiagnostic,
+  'path' | 'kind' | 'message',
+  'degrades_analysis'
+>;
+
+/** A fallow diagnostic that says a pass's results are degraded: incomplete, or open to misreporting. */
+export interface DegradedAnalysis {
+  /** The Rush package whose project pass reported it, or null for the root pass. */
+  project: string | null;
+  /** fallow's diagnostic kind, e.g. `node-modules-missing`. */
+  kind: string;
+  /** Repo-relative path the diagnostic is about. */
+  path: string;
+  /** fallow's own message, which ends with the next step. */
+  message: string;
 }
 
 /** `fallow --format json` (kind "combined", schema_version 16 as of 3.55.0). */

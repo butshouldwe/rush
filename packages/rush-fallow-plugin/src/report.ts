@@ -106,6 +106,21 @@ export function monorepoMarkdown(rollup: Rollup): string {
     '',
   ];
 
+  const degraded = rollup.monorepo.degraded ?? [];
+  if (degraded.length > 0) {
+    lines.push(
+      '## Degraded analysis',
+      '',
+      'Fallow reports that these passes ran degraded. Each message says what that leaves incomplete:',
+      '',
+      ...degraded.map(
+        ({ project, kind, path: where, message }) =>
+          `- ${project === null ? 'root pass' : `project pass for ${markdownCode(project)}`}: ` +
+          `${markdownCode(kind)} at ${markdownCode(where)}. ${markdownText(message)}`,
+      ),
+      '',
+    );
+  }
   if (Object.keys(rollup.monorepo.dupes).length > 0) {
     lines.push('## Duplication (monorepo-wide)', '');
     lines.push(

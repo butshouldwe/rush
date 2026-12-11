@@ -4,11 +4,12 @@ import { compareOrdinal } from './order.js';
 import {
   attributePath,
   buildRollup,
+  degradedAnalyses,
   findingsFromCheck,
   RUSH_PLUMBING,
   UNATTRIBUTED,
 } from './rollup.js';
-import type { FallowCheckSection, RushProject } from './types.js';
+import type { FallowCheckSection, RushProject, WorkspaceDiagnosticEntry } from './types.js';
 import type { BuildRollupInput } from './rollup.js';
 
 const projects: RushProject[] = [
@@ -505,5 +506,150 @@ describe('ordering is ordinal, not locale-sensitive', () => {
       'projects/alpha/src/B.js',
       'projects/alpha/src/b.js',
     ]);
+  });
+});
+
+/** fallow 3.55.0's own text for the diagnostic (a Rush-layout fixture run with no install). */
+const NODE_MODULES_MISSING =
+  "'node_modules' does not exist. Package exports and conditional exports cannot be read, " +
+  'framework plugins that activate on an installed package stay inactive, and dependency ' +
+  'classification degrades, so imports and dependencies can be misreported. Run npm install / ' +
+  'pnpm install / yarn / bun install first.';
+
+function missing(where = 'node_modules'): WorkspaceDiagnosticEntry {
+  return {
+    path: where,
+    kind: 'node-modules-missing',
+    message: NODE_MODULES_MISSING,
+    degrades_analysis: true,
+  };
+}
+const NOT_CONFIGURED: WorkspaceDiagnosticEntry = {
+  path: '.',
+  kind: 'boundaries-not-configured',
+  message: 'No architecture boundaries are configured.',
+};
+
+describe('degradedAnalyses (fallow workspace_diagnostics)', () => {
+  it('keeps what degrades a pass and leaves out the Rush root, which never has node_modules', () => {
+    const malformed: WorkspaceDiagnosticEntry = {
+      path: 'projects/lib-b/package.json',
+      kind: 'malformed-package-json',
+      message: 'package.json could not be parsed; fix the JSON syntax.',
+      degrades_analysis: true,
+    };
+    const degraded = degradedAnalyses(
+      { kind: 'combined', workspace_diagnostics: [missing(), NOT_CONFIGURED, malformed] },
+      new Map([
+        ['web-app', { total_issues: 0, workspace_diagnostics: [missing(), NOT_CONFIGURED] }],
+        ['lib-b', { total_issues: 0, workspace_diagnostics: [NOT_CONFIGURED] }],
+      ]),
+      projects,
+    );
+    expect(degraded).toEqual([
+      {
+        project: null,
+        kind: 'malformed-package-json',
+        path: 'projects/lib-b/package.json',
+        message: malformed.message,
+      },
+      {
+        project: 'web-app',
+        kind: 'node-modules-missing',
+        path: 'projects/web-app/node_modules',
+        message: NODE_MODULES_MISSING,
+      },
+    ]);
+  });
+
+  it('reads an audit dead-code section, as an introduced-only run hands it over, once per entry', () => {
+    const root = {
+      kind: 'audit',
+      check: { total_issues: 0, workspace_diagnostics: [missing('projects/lib-c/node_modules')] },
+      dupes: null,
+      health: null,
+    };
+    const project = {
+      total_issues: 0,
+      workspace_diagnostics: [missing(), missing()],
+    };
+    expect(
+      degradedAnalyses(root, new Map([['lib-d', project]]), projects).map(
+        (d) => `${d.project ?? 'root'} ${d.path}`,
+      ),
+    ).toEqual(['root projects/lib-c/node_modules', 'lib-d projects/lib-d/node_modules']);
+  });
+
+  it('leaves out node-modules-missing for a project that declares no dependencies, and only that', () => {
+    const malformed: WorkspaceDiagnosticEntry = {
+      path: 'tsconfig.json',
+      kind: 'malformed-tsconfig',
+      message: 'Fix the JSONC.',
+      degrades_analysis: true,
+    };
+    const passes = new Map([
+      ['web-app', { total_issues: 0, workspace_diagnostics: [missing(), malformed] }],
+      ['lib-b', { total_issues: 0, workspace_diagnostics: [missing()] }],
+    ]);
+    const root = { kind: 'combined' as const, workspace_diagnostics: [] };
+    const described = (without: Set<string>): string[] =>
+      degradedAnalyses(root, passes, projects, without).map((d) => `${d.project} ${d.kind}`);
+    // pnpm creates no node_modules for web-app here: its missing folder is expected.
+    expect(described(new Set(['web-app']))).toEqual([
+      'lib-b node-modules-missing',
+      'web-app malformed-tsconfig',
+    ]);
+    // Control: when web-app declares dependencies, its missing node_modules is reported.
+    expect(described(new Set())).toEqual([
+      'lib-b node-modules-missing',
+      'web-app malformed-tsconfig',
+      'web-app node-modules-missing',
+    ]);
+  });
+
+  it('leaves out a shallow clone, which degrades only churn and hotspots, and keeps an unknown kind', () => {
+    const shallow: WorkspaceDiagnosticEntry = {
+      path: '.',
+      kind: 'shallow-clone',
+      message: 'This is a shallow clone, so churn covers only the fetched history.',
+      degrades_analysis: true,
+    };
+    // A degrading kind this build does not know, as a later fallow could add one.
+    const later = { ...shallow, kind: 'some-later-kind' } as unknown as WorkspaceDiagnosticEntry;
+    const kinds = degradedAnalyses(
+      { kind: 'combined', workspace_diagnostics: [shallow, later] },
+      new Map([['web-app', { total_issues: 0, workspace_diagnostics: [shallow] }]]),
+      projects,
+    ).map((d) => `${d.project ?? 'root'} ${d.kind}`);
+    expect(kinds).toEqual(['root some-later-kind']);
+  });
+
+  it('buildRollup records them under monorepo.degraded, and leaves the field out when there are none', () => {
+    const input: BuildRollupInput = {
+      fallowVersion: '3.55.0',
+      gitSha: 'a'.repeat(40),
+      changedSince: null,
+      projectsFilter: null,
+      projects,
+      rootPass: { kind: 'combined', check: emptyCheck(), workspace_diagnostics: [missing()] },
+      projectPasses: new Map([
+        ['web-app', { ...emptyCheck(), workspace_diagnostics: [missing()] }],
+      ]),
+    };
+    expect(buildRollup(input).monorepo.degraded).toEqual([
+      {
+        project: 'web-app',
+        kind: 'node-modules-missing',
+        path: 'projects/web-app/node_modules',
+        message: NODE_MODULES_MISSING,
+      },
+    ]);
+    const clean = buildRollup({
+      ...input,
+      projectPasses: new Map([
+        ['web-app', { ...emptyCheck(), workspace_diagnostics: [NOT_CONFIGURED] }],
+      ]),
+    });
+    expect(clean.monorepo).not.toHaveProperty('degraded');
   });
 });

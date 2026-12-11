@@ -495,6 +495,33 @@ describe('markdown tables', () => {
     expect(row).toContain('a \\| b');
   });
 
+  it('lists a degraded analysis in monorepo.md, and has no such section when there is none', () => {
+    const rollup = rollupWith([{ name: 'web', folder: 'apps/web', findings: [] }]);
+    expect(monorepoMarkdown(rollup)).not.toContain('Degraded analysis');
+    rollup.monorepo.degraded = [
+      {
+        project: 'web',
+        kind: 'node-modules-missing',
+        path: 'apps/web/node_modules',
+        message: "'node_modules' does not exist. Run pnpm install first.",
+      },
+      {
+        project: null,
+        kind: 'malformed-tsconfig',
+        path: 'tsconfig.json',
+        message: 'Fix the JSONC.',
+      },
+    ];
+    const md = monorepoMarkdown(rollup);
+    expect(md).toContain(
+      '## Degraded analysis\n\nFallow reports that these passes ran degraded. Each message says what that leaves incomplete:\n\n' +
+        // markdownText writes the message's punctuation as entities, as it does every finding detail.
+        '- project pass for `web`: `node-modules-missing` at `apps/web/node_modules`. ' +
+        '&#39;node&#95;modules&#39; does not exist&#46; Run pnpm install first&#46;\n' +
+        '- root pass: `malformed-tsconfig` at `tsconfig.json`. Fix the JSONC&#46;\n',
+    );
+  });
+
   it('labels a narrowed rollup so partial views are never mistaken for full ones', () => {
     const rollup = rollupWith([{ name: 'util-lib', folder: 'libs/util', findings: [] }]);
     rollup.projectsFilter = ['util-lib'];

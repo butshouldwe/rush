@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Report a degraded analysis. When Fallow says a pass ran degraded (a workspace_diagnostics entry with degrades_analysis, such as a project with no node_modules or a package.json or tsconfig.json it could not parse), the scan now warns on stderr, adds a \"Degraded analysis\" section to monorepo.md, and lists the entries under monorepo.degraded in the rollup, with repo-relative paths. Before, these were ignored, so findings from an uninstalled checkout read as trustworthy. Left out: the Rush root, which never has a node_modules; projects that declare no dependencies, for which pnpm creates none; and a shallow clone, which leaves only churn and hotspots incomplete, neither of which the report carries. The field is absent when nothing is degraded, and the exit code is unchanged.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

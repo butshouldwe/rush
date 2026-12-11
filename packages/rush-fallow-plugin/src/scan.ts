@@ -729,6 +729,39 @@ function selectProjects(
 
 /** Build the rollup from the passes; shared by the serial and pooled scans so
  * they cannot drift apart. */
+const DEPENDENCY_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+] as const;
+
+/** The projects whose package.json declares no dependency in any field. A package.json that
+ * cannot be read or parsed counts as declaring some, so its diagnostics are kept. */
+function projectsWithoutDependencies(repo: RushRepo): Set<string> {
+  const names = new Set<string>();
+  for (const project of repo.projects) {
+    let manifest: unknown;
+    try {
+      manifest = JSON.parse(
+        fs.readFileSync(
+          path.join(repo.rushJsonFolder, project.projectFolder, 'package.json'),
+          'utf8',
+        ),
+      );
+    } catch {
+      continue;
+    }
+    if (typeof manifest !== 'object' || manifest === null) continue;
+    const declared = DEPENDENCY_FIELDS.some((field) => {
+      const value = (manifest as Record<string, unknown>)[field];
+      return typeof value === 'object' && value !== null && Object.keys(value).length > 0;
+    });
+    if (!declared) names.add(project.packageName);
+  }
+  return names;
+}
+
 function finishRollup(
   repo: RushRepo,
   options: ScanOptions,
@@ -751,6 +784,7 @@ function finishRollup(
     rootPass: passes.rootPass,
     projectPasses: passes.projectPasses,
     rootFiles: passes.rootFiles,
+    projectsWithoutDependencies: projectsWithoutDependencies(repo),
   });
 
   if (narrowed) {

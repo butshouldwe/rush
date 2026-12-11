@@ -182,6 +182,18 @@ Semantics worth knowing:
   pinned Fallow's own `issue-registry.json`, so a category a later Fallow adds
   shows up as unsupported. Unused `devDependencies` and `optionalDependencies`
   are mapped (`unused-dev-dependency`, `unused-optional-dependency`).
+- **Degraded analysis**: when Fallow reports that a pass ran degraded (a
+  `workspace_diagnostics` entry with `degrades_analysis: true`, such as a
+  project with no `node_modules`, or a `package.json` or `tsconfig.json` it
+  could not parse), the scan says so on stderr (the first ten, then a count)
+  and lists every one under `monorepo.degraded` and in `monorepo.md`, with
+  Fallow's own message on what it leaves incomplete. Paths are repo-relative.
+  Three cases are left out: the Rush root, which never has a `node_modules`; a
+  project whose `package.json` declares no dependencies, for which pnpm creates
+  none; and a shallow clone, which leaves only churn and hotspots incomplete,
+  and the report has neither (on one commit, a full and a shallow clone give
+  the same findings, duplication and health summary). The field is absent when
+  nothing is degraded, and the exit code is unchanged.
 - **Counting**: `monorepo.totalFindings`/`byType` count *distinct problems* -
   a cross-package cycle appears in every involved project's rollup but counts
   once at the monorepo level.
