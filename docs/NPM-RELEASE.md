@@ -37,7 +37,9 @@ The six packages, in release order: `rush-config-plugin`, `rush-fallow-plugin`,
    - `bump` installs dependencies and runs `scripts/version-bump.mjs` with a
      read-only token. The script runs `rush version --bump` and checks the
      result: every package whose change files ask for a bump has a higher
-     version, no other package moved, and no change file is left. It also drops
+     version, no other package moved, and no change file is left except a
+     `none` file for a package this release does not bump, which Rush keeps
+     until that package's next release. It also drops
      the `.public-export-emails` entries that only the change files used. The
      job hands over the bump as a patch, with the pull request body
      (`scripts/version-pr-body.mjs`: each package's old -> new version and its

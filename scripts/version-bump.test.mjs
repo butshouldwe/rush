@@ -10,6 +10,7 @@ import {
   publishedProjects,
   pruneEmailPolicy,
   renderTable,
+  unexpectedLeftovers,
 } from './version-bump.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,6 +66,29 @@ test('checkBump refuses every unexpected outcome, naming each', () => {
       /b: moved 1\.0\.0 → 1\.0\.1 without a change file/.test(error.message) &&
       /c: change files ask for patch, but it is still 1\.9\.0/.test(error.message) &&
       /ghost: has change files but is not a published project/.test(error.message),
+  );
+});
+
+test('unexpectedLeftovers accepts a "none" file Rush keeps for a package this release does not bump', () => {
+  const kept = { path: 'kept.json', changes: [{ packageName: 'b', type: 'none' }] };
+  assert.deepEqual(unexpectedLeftovers([kept], new Set(['a'])), []);
+});
+
+test('unexpectedLeftovers refuses every other file left behind', () => {
+  const bumped = new Set(['a']);
+  const releasing = { path: 'releasing.json', changes: [{ packageName: 'b', type: 'patch' }] };
+  const noneForBumped = { path: 'none-for-bumped.json', changes: [{ packageName: 'a', type: 'none' }] };
+  const mixed = {
+    path: 'mixed.json',
+    changes: [
+      { packageName: 'b', type: 'none' },
+      { packageName: 'c', type: 'minor' },
+    ],
+  };
+  const kept = { path: 'kept.json', changes: [{ packageName: 'b', type: 'none' }] };
+  assert.deepEqual(
+    unexpectedLeftovers([releasing, noneForBumped, mixed, kept], bumped).map((f) => f.path),
+    ['releasing.json', 'none-for-bumped.json', 'mixed.json'],
   );
 });
 
