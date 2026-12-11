@@ -72,5 +72,15 @@ export {
   type PluginOptions,
   type BaseOptions,
   type ClaudeBootstrapOptions,
+  type InstallOptions,
 } from './pluginOptions.js';
 export { findRepoRoot, type RepoRoot } from './rushRepo.js';
+export { INSTALL_LOG, type InstallReport } from './install.js';
+export {
+  classifyInstallFailure,
+  formatInstallFailure,
+  INSTALL_FAILURE_CLASSES,
+  type InstallFailure,
+  type InstallFailureClass,
+  type InstallHints,
+} from './installFailure.js';

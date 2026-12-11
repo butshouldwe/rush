@@ -91,6 +91,8 @@ Optional. One plain-JSON file (no comments) at
 | `claude.copySettingsLocal` | `true` / `false` | `false` |
 | `hydrate.enabled` | `true` / `false`: copy the template's install state into every new worktree ([Template hydration](#template-hydration)); `--hydrate` and `--no-hydrate` override it for one create | `false` |
 | `hydrate.refresh` | `background`: a create that finds the template missing, built with another Rush, pnpm or Node, or on another lockfile refreshes it after its own install, detached · `manual`: only `rush worktree-template --refresh` does | `background` |
+| `install.timeoutSeconds` | `1`–`86400`: stop `rush install`, with every process it started, after this long ([When the install fails](#when-the-install-fails)) | `1200` |
+| `install.hints` | a sentence per failure class (`timeout`, `store-path`, `lockfile`, `registry-auth`, `release-age`, `network`, `unknown`), at most 500 characters, added to that class's remedy: say how *this* repository renews a token or reaches its registry | `{}`: none |
 
 A missing file means the defaults. A file that exists but doesn't parse, or
 holds an unknown key or value, stops the command with exit 2 before
@@ -228,7 +230,9 @@ timed and reported:
    `node common/scripts/install-run-rush.js` typed inside it still installs
    one. The global `rush` never needs it. An install that fails on a copied
    state deletes the copy and installs once more from nothing, so hydration
-   never turns a create that would succeed into one that fails.
+   never turns a create that would succeed into one that fails. The whole
+   output goes to a log, and a failure is named: see
+   [When the install fails](#when-the-install-fails).
 7. **hydrate-check** — after a hydrated install only: links pnpm's hidden
    hoisting folder from the template when pnpm left it out on the same
    lockfile, then reads every file the install should have rewritten (bin
@@ -331,6 +335,50 @@ went to the recycler, and `removalProof`
 (`ancestry`, `tree-equivalent`, `merge-tree-noop`, `forced`, or
 `not-needed`), `mergeTarget` (ref, commit, fetch outcome and where the target
 came from) and the resolved target OID when applicable.
+
+### When the install fails
+
+Rush ends a failed install with `ERROR: Process exited with code 1`, and the
+cause is a dozen lines higher. So the install's complete output goes to
+`common/temp/rush-worktree-plugin/install.log` in the worktree, as it is
+written, and the stage detail names what went wrong, quotes the one line
+that proves it, says what to do, and gives the log's path:
+
+```text
+✗ rush-install  registry-auth: [ERR_PNPM_FETCH_403] GET https://registry.example.com/picocolors: Forbidden - 403 · the registry refused the credentials pnpm sent (HTTP 401 or 403) … renew the token for that registry, then run the create again, which converges. · log: …/common/temp/rush-worktree-plugin/install.log
+```
+
+| Class | Recognised by | What the detail says to do |
+| --- | --- | --- |
+| `timeout` | the install was still running after `install.timeoutSeconds` | raise the limit if the install is only slow; the log ends where it stalled |
+| `store-path` | Rush's `Current PNPM store path does not match the last one used` | run the create again with `RUSH_PNPM_STORE_PATH` set to the recorded store (Rush prints it as `Old Path:`), or move to the new store with `rush install --purge` |
+| `lockfile` | Rush's `… is out of date. You need to run "rush update"`, or pnpm's `ERR_PNPM_OUTDATED_LOCKFILE` | run `rush update`, or base the worktree on a commit whose lockfile is current |
+| `registry-auth` | pnpm's `ERR_PNPM_FETCH_401` / `ERR_PNPM_FETCH_403`, or npm's `E401` / `E403` | renew the registry token, then run the create again |
+| `release-age` | pnpm's `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION` or `ERR_PNPM_NO_MATURE_MATCHING_VERSION` | wait until the named version is older than the policy's cutoff; an exclusion is the repository's decision |
+| `network` | pnpm's `ERR_PNPM_META_FETCH_FAIL` or `ERR_PNPM_FETCH_TIMEOUT`, or a connection error such as `ECONNREFUSED` or `ENOTFOUND` | check the network, VPN or proxy, then run the create again |
+| `unknown` | none of the above | the last error lines are quoted; the log has the rest |
+
+Codes are matched as pnpm 10 and 11 print them, ` ERR_PNPM_FETCH_403 ` and
+`[ERR_PNPM_FETCH_403]`. pnpm 11 checks the lockfile against the registry
+even when every package is already in the store, so a fresh worktree on a
+warm store can still fail `registry-auth` or `network`.
+
+Each class has one fixed remedy, and `install.hints` adds your repository's
+own sentence to it, for example the command that renews its registry token.
+A stopped install is stopped together with every process it started
+(on Windows, only the process itself), so nothing keeps talking to a
+registry after the create has returned.
+
+The log is created with mode `0600`: after a 401 or 403, pnpm lists the
+auth settings it found, with the first characters of each token. Only the
+matched line is quoted in the detail, never the lines after it. A create
+that installs twice (a hydrated copy dropped and installed again) keeps
+both installs' output; the next create starts it over.
+
+With `--json`, the report carries `install.log`, and after a failure
+`install.failure` with `class`, `evidence` and `remedy`, so a caller can
+branch on the class instead of parsing text. `rush worktree-template
+--refresh` reports its own install the same way.
 
 ### Exit codes and machine consumption
 

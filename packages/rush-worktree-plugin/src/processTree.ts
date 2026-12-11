@@ -19,6 +19,9 @@ export interface TreeRunRequest {
   graceMs: number;
   /** Most bytes kept from stdout, and from stderr, before the run is stopped (ENOBUFS). */
   maxBuffer: number;
+  /** Write stdout and stderr to this open file descriptor instead of capturing them. File
+   * descriptors belong to the process, so the worker's child can use the caller's. */
+  outputFd?: number;
 }
 
 export interface TreeRunResult {
@@ -110,7 +113,10 @@ export function superviseTree(
       child = childProcess.spawn(request.bin, request.args, {
         cwd: request.cwd,
         env: request.env,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio:
+          request.outputFd === undefined
+            ? ['ignore', 'pipe', 'pipe']
+            : ['ignore', request.outputFd, request.outputFd],
       });
     } catch (error) {
       const err = error as NodeJS.ErrnoException;

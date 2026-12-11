@@ -16,6 +16,12 @@ export interface RunOptions {
   timeoutMs?: number;
   /** Variables layered over the current environment for this call only. */
   env?: Record<string, string>;
+  /** Send the process's stdout and stderr, interleaved as written, to this
+   * open file descriptor instead of capturing them. The result's `stdout`
+   * and `stderr` are then empty. A runner that ignores this option and
+   * returns captured output instead stays valid: callers that pass it read
+   * both. */
+  outputFd?: number;
 }
 
 /** Injectable process runner (defaults to spawnSync); unit tests drive the
@@ -75,6 +81,7 @@ export function runProcess(
       timeoutMs: options.timeoutMs,
       graceMs: TERM_GRACE_MS,
       maxBuffer: MAX_BUFFER,
+      ...(options.outputFd === undefined ? {} : { outputFd: options.outputFd }),
     });
     if (bounded !== undefined) return fromTreeRun(bounded);
   }
@@ -91,6 +98,9 @@ export function runProcess(
     maxBuffer: MAX_BUFFER,
     ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
     ...(options.env === undefined ? {} : { env: { ...process.env, ...options.env } }),
+    ...(options.outputFd === undefined
+      ? {}
+      : { stdio: ['ignore', options.outputFd, options.outputFd] as ['ignore', number, number] }),
   };
   const result = useShell
     ? spawnSync(windowsQuote(bin), args.map(windowsQuote), { ...common, shell: true })

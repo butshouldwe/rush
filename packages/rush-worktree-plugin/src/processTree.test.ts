@@ -140,4 +140,53 @@ describe.skipIf(process.platform === 'win32')('runProcess with a deadline', () =
     expect(result?.errorCode).toBe('ENOBUFS');
     expect(result?.stdout.length).toBeLessThanOrEqual(4096);
   });
+
+  it('writes the output of a bounded run to a descriptor, in order, and captures none', () => {
+    const file = path.join(tmp, 'out.log');
+    const fd = fs.openSync(file, 'w');
+    let result;
+    try {
+      result = runProcess('sh', ['-c', 'echo one; echo two >&2; echo three'], tmp, {
+        timeoutMs: 10_000,
+        outputFd: fd,
+      });
+    } finally {
+      fs.closeSync(fd);
+    }
+    expect(result).toEqual({ status: 0, stdout: '', stderr: '' });
+    expect(fs.readFileSync(file, 'utf8')).toBe('one\ntwo\nthree\n');
+  });
+
+  it('a run stopped at its deadline leaves what it wrote before it was stopped', () => {
+    const file = path.join(tmp, 'out.log');
+    const fd = fs.openSync(file, 'w');
+    let result;
+    try {
+      result = runProcess('sh', ['-c', 'echo before the stall; sleep 30'], tmp, {
+        timeoutMs: 500,
+        outputFd: fd,
+      });
+    } finally {
+      fs.closeSync(fd);
+    }
+    expect(result.error).toMatchObject({ code: 'ETIMEDOUT' });
+    expect(fs.readFileSync(file, 'utf8')).toBe('before the stall\n');
+  });
+});
+
+describe('runProcess without a deadline', () => {
+  it('writes the output to a descriptor when given one, on every platform', () => {
+    const file = path.join(tmp, 'out.log');
+    const fd = fs.openSync(file, 'w');
+    let result;
+    try {
+      result = runProcess(process.execPath, ['-e', "console.log('a'); console.error('b')"], tmp, {
+        outputFd: fd,
+      });
+    } finally {
+      fs.closeSync(fd);
+    }
+    expect(result).toMatchObject({ status: 0, stdout: '', stderr: '' });
+    expect(fs.readFileSync(file, 'utf8')).toBe('a\nb\n');
+  });
 });

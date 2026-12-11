@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { SEEDABLE_KEYS, type SeedableKey } from './claudeState.js';
+import { INSTALL_FAILURE_CLASSES, type InstallHints } from './installFailure.js';
 import { UsageError } from './stages.js';
 
 /** Where a repo configures this plugin, by Rush's convention for plugin
@@ -65,11 +66,22 @@ export interface HydrateOptions {
   refresh: RefreshMode;
 }
 
+/** How `rush install` runs in a worktree (and in the template). */
+export interface InstallOptions {
+  /** Stop an install still running after this long, together with every
+   * process it started, and report it as `timeout`. */
+  timeoutSeconds: number;
+  /** Text appended to the remedy of a failure class, for what only this
+   * repository knows: where to renew a registry token, which VPN to use. */
+  hints: InstallHints;
+}
+
 export interface PluginOptions {
   layout: Layout;
   claude: ClaudeBootstrapOptions;
   base: BaseOptions;
   hydrate: HydrateOptions;
+  install: InstallOptions;
   /** The options file that was read, or undefined when none exists. */
   source?: string;
 }
@@ -85,7 +97,44 @@ export function defaultPluginOptions(): PluginOptions {
     claude: { seedKeys: [], copySettingsLocal: false },
     base: { fetch: true, fetchMaxAgeSeconds: 600, fetchTimeoutSeconds: 10 },
     hydrate: { enabled: false, refresh: 'background' },
+    install: { timeoutSeconds: DEFAULT_INSTALL_TIMEOUT_SECONDS, hints: {} },
   };
+}
+
+/** 20 minutes: well past a cold install of a large monorepo, short enough
+ * that a stalled one ends with a reason inside a long agent-hook timeout. */
+export const DEFAULT_INSTALL_TIMEOUT_SECONDS = 1200;
+/** A day: a deadline longer than this is no deadline. */
+const MAX_INSTALL_TIMEOUT_SECONDS = 86_400;
+/** Longest hint accepted: a hint is a sentence or two, not a runbook. */
+const MAX_HINT_LENGTH = 500;
+
+function parseInstallOptions(raw: unknown, where: string): InstallOptions {
+  const install = defaultPluginOptions().install;
+  if (!isRecord(raw)) throw new UsageError(`${where}: expected an object`);
+  rejectUnknownKeys(raw, ['timeoutSeconds', 'hints'], where);
+  if (raw.timeoutSeconds !== undefined) {
+    install.timeoutSeconds = parseWholeSeconds(
+      raw.timeoutSeconds,
+      `${where}.timeoutSeconds`,
+      1,
+      MAX_INSTALL_TIMEOUT_SECONDS,
+    );
+  }
+  if (raw.hints !== undefined) {
+    const hintsWhere = `${where}.hints`;
+    if (!isRecord(raw.hints)) throw new UsageError(`${hintsWhere}: expected an object`);
+    rejectUnknownKeys(raw.hints, INSTALL_FAILURE_CLASSES, hintsWhere);
+    for (const [kind, text] of Object.entries(raw.hints)) {
+      if (typeof text !== 'string' || text.trim().length === 0 || text.length > MAX_HINT_LENGTH) {
+        throw new UsageError(
+          `${hintsWhere}.${kind}: expected a non-empty string of at most ${MAX_HINT_LENGTH} characters`,
+        );
+      }
+      install.hints[kind as keyof InstallHints] = text;
+    }
+  }
+  return install;
 }
 
 function parseHydrateOptions(raw: unknown, where: string): HydrateOptions {
@@ -186,8 +235,11 @@ function rejectUnknownKeys(
 export function parsePluginOptions(raw: unknown, where: string): PluginOptions {
   const options = defaultPluginOptions();
   if (!isRecord(raw)) throw new UsageError(`${where}: expected a JSON object`);
-  rejectUnknownKeys(raw, ['$schema', 'layout', 'claude', 'base', 'hydrate'], where);
+  rejectUnknownKeys(raw, ['$schema', 'layout', 'claude', 'base', 'hydrate', 'install'], where);
   if (raw.base !== undefined) options.base = parseBaseOptions(raw.base, `${where} → base`);
+  if (raw.install !== undefined) {
+    options.install = parseInstallOptions(raw.install, `${where} → install`);
+  }
   if (raw.hydrate !== undefined) {
     options.hydrate = parseHydrateOptions(raw.hydrate, `${where} → hydrate`);
   }
