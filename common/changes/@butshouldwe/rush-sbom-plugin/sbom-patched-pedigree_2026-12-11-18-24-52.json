@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "A package pnpm installs with a patch is described as patched: it keeps its purl, the registry tarball with its hashes moves to `pedigree.ancestors`, `pedigree.patches` records an `unofficial` patch, and `sbom-rush:pnpm-patch-hash` holds the lockfile patch hash. Before, a patched package carried the unpatched tarball hashes as its own. One name@version installed both patched and unpatched is refused.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-sbom-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-sbom-plugin",
+  "email": "chief@butshouldwe.com"
+}

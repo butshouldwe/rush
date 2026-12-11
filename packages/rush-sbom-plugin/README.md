@@ -163,8 +163,18 @@ snapshot records. Each `name@version` becomes one component:
   lockfile's `integrity` (SHA-1, SHA-256, SHA-384 or SHA-512). A `distribution`
   external reference is added only when the lockfile records an http(s)
   tarball URL. An npm alias (`"ms-legacy": "npm:ms@2.1.2"`) is described as the
-  package it resolves to; a patched package keeps its version; peer variants
-  of one `name@version` are one component.
+  package it resolves to, and peer variants of one `name@version` are one
+  component.
+- **Patched packages** (pnpm `patchedDependencies`, which Rush keeps in
+  `common/pnpm-patches/`) are not the registry tarball, so their purl stays
+  and their hashes do not. The tarball, with its hashes and any tarball URL,
+  becomes the component's `pedigree.ancestors` entry, and `pedigree.patches`
+  records an `unofficial` patch, CycloneDX's type for a patch not made by the
+  package's own maintainers. The `sbom-rush:pnpm-patch-hash` property holds the
+  `patch_hash` pnpm records in the lockfile; with pnpm 10.30.3 and 11.29.0 it
+  is the SHA-256 of the patch file, so it names the committed patch. A
+  `name@version` installed both patched and unpatched, or under two patches,
+  is refused.
 - **Workspace projects** that shipped become components marked
   `sbom-rush:workspace-project`, with the version, license and description
   read from their deployed `package.json`. The main project is the root

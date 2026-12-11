@@ -4,6 +4,7 @@ import { npmPurl, packageKey, packageNameOf, splitPackageName } from './identity
 import {
   dependencyPathOf,
   packageKeyOf,
+  patchHashOf,
   splitPackageKey,
   type LockfileImporter,
   type LockfilePackage,
@@ -51,6 +52,7 @@ export interface LockfileBom {
 }
 
 const WORKSPACE_PROPERTY = { name: 'sbom-rush:workspace-project', value: 'true' } as const;
+const PATCH_HASH_PROPERTY = 'sbom-rush:pnpm-patch-hash';
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 const HASH_ALGORITHMS: Record<string, { alg: string; bytes: number }> = {
@@ -152,6 +154,12 @@ const where = (reach: Reach): string =>
  * dependencies. Each `name@version` is one component, its hashes taken from
  * the `packages` entry's integrity; the dependency graph lists every edge a
  * snapshot records. `link:` references connect shipped workspace projects.
+ *
+ * A package pnpm installed with a patch (`patch_hash` in its dependency path)
+ * is not the registry tarball, so the tarball's hashes and URL move to
+ * `pedigree.ancestors`, and `pedigree.patches` records the patch; the
+ * component keeps its purl. One `name@version` installed both patched and
+ * unpatched, or under two patches, is refused.
  *
  * A package reached only through optional edges is left out when the deploy
  * folder does not hold it, since pnpm skips optional packages that do not
@@ -334,18 +342,36 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
       resolution.integrity === undefined ? undefined : integrityHashes(resolution.integrity);
     if (!hashes) return refuse('records no usable integrity hash');
 
+    const patchHashes = new Set(
+      [...node.dependencyPaths].map((dependencyPath) => patchHashOf(dependencyPath)),
+    );
+    if (patchHashes.size > 1) {
+      const variants = [...node.dependencyPaths].toSorted(compareOrdinal).join(', ');
+      return refuse(
+        `is installed under more than one patch state (${variants}); sbom-rush describes ` +
+          `one name@version as one component`,
+      );
+    }
+    const patchHash = [...patchHashes][0];
+
     const { group, name } = splitPackageName(node.name);
-    return {
-      type: 'library',
-      name,
-      version: node.version,
-      purl: node.ref,
-      'bom-ref': node.ref,
+    const identity = { type: 'library', name, version: node.version, purl: node.ref };
+    const published = {
       ...(group ? { group } : {}),
       hashes,
       ...(resolution.tarball
         ? { externalReferences: [{ type: 'distribution', url: resolution.tarball }] }
         : {}),
+    };
+    if (patchHash === undefined) return { ...identity, 'bom-ref': node.ref, ...published };
+    // The deployed copy is the registry tarball with a patch applied: the
+    // tarball is its ancestor, and its hashes describe the tarball only.
+    return {
+      ...identity,
+      'bom-ref': node.ref,
+      ...(group ? { group } : {}),
+      pedigree: { ancestors: [{ ...identity, ...published }], patches: [{ type: 'unofficial' }] },
+      properties: [{ name: PATCH_HASH_PROPERTY, value: patchHash }],
     };
   };
 

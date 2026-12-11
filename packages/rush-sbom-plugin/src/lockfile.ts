@@ -269,6 +269,16 @@ export function packageKeyOf(dependencyPath: string): string {
   return dependencyPath;
 }
 
+/**
+ * The pnpm patch hash of a dependency path, or undefined when the package is
+ * installed unpatched. pnpm writes it as the first parenthesised group after
+ * `name@version`: `mri@1.2.0(patch_hash=…)`, `a@1.0.0(patch_hash=…)(react@18.3.1)`.
+ */
+export function patchHashOf(dependencyPath: string): string | undefined {
+  const suffix = dependencyPath.slice(packageKeyOf(dependencyPath).length);
+  return /^\(patch_hash=([^()]+)\)/.exec(suffix)?.[1];
+}
+
 /** Split a `name@version` package key. */
 export function splitPackageKey(key: string): { name: string; version: string } | undefined {
   const at = key.indexOf('@', 1);
