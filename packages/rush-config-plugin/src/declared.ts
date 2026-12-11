@@ -4,7 +4,7 @@ import { discoverSource, sourceParent } from './sources.js';
 import { Predicate } from 'effect';
 import { declaredLexicalPath, inspectDeclaredPath } from './paths.js';
 import { diagnostic, pointerParts } from './json.js';
-import { envelope, registryFile, type Resource } from './registry.js';
+import { followsRig, readDocument, registryFile, type Resource } from './registry.js';
 import type { Domain, Registry } from './types.js';
 
 /** Observation failures that must never be downgraded to an unrelated classification. */
@@ -40,7 +40,7 @@ export function registerDeclaredScope(
 ): { established: boolean } {
   let start: Resource | undefined;
   try {
-    start = discoverSource(root, folder, domain.projectFile, reads).start;
+    start = discoverSource(root, folder, domain.projectFile, reads, followsRig(domain)).start;
   } catch (error) {
     if (observationFailure(error)) throw error;
     return { established: false };
@@ -54,7 +54,7 @@ export function registerDeclaredScope(
   while (current && !seen.has(current.file) && chain.length < 128) {
     seen.add(current.file);
     try {
-      const data = envelope(current.file, reads);
+      const data = readDocument(domain, current.file, reads);
       contractVersion ??= data.contractVersion;
       chain.push({ resource: current, values: data.values ?? {} });
       current = sourceParent(root, registry, current, data.extends, reads);

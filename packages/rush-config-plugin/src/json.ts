@@ -25,11 +25,12 @@ export function readJson(file: string, reads: ReadContext = liveReads): unknown 
   return parseJson(readResourceText(file, reads), file);
 }
 
-export function parseJson(text: string, file: string): unknown {
+/** Parses JSONC, or with `strict` plain JSON: no comments and no trailing commas, as a strict tool reads it. */
+export function parseJson(text: string, file: string, strict = false): unknown {
   const errors: import('jsonc-parser').ParseError[] = [];
-  const tree = parseTree(text, errors, { allowTrailingComma: true, disallowComments: false });
+  const tree = parseTree(text, errors, { allowTrailingComma: !strict, disallowComments: strict });
   const diagnostics: Diagnostic[] = errors.map((e) => ({
-    code: 'INVALID_JSONC',
+    code: strict ? 'INVALID_JSON' : 'INVALID_JSONC',
     message: printParseErrorCode(e.error),
     file,
     offset: e.offset,
@@ -38,7 +39,13 @@ export function parseJson(text: string, file: string): unknown {
     throw new ConfigurationError(
       diagnostics.length
         ? diagnostics
-        : [{ code: 'INVALID_JSONC', message: 'Expected JSON data', file }],
+        : [
+            {
+              code: strict ? 'INVALID_JSON' : 'INVALID_JSONC',
+              message: 'Expected JSON data',
+              file,
+            },
+          ],
     );
   function visit(node: Node): void {
     if (node.type === 'object') {

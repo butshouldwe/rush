@@ -69,6 +69,27 @@ Schema paths are repository-relative. They are JSON Schema 2020-12 objects/boole
 
 For package resources, explicitly admit the exact installed package version in top-level `packages` and use `package:@team/contracts/path/to/schema.json`. The package must be installed in the same autoinstaller and export `package.json` for version verification. Files must stay inside that package. Schema loading does not fetch URLs, execute JS, expand environment variables or inject defaults. Executable validators use the separate admission mechanism below.
 
+### A tool's own file: native domains
+
+A domain can also govern a file that a tool reads directly, such as a lint or test-runner config, without wrapping it in a config-rush document. Set `format` to `jsonc` (comments and trailing commas allowed) or `json` (strict JSON, for a tool that rejects them):
+
+```json
+{
+  "name": "lint",
+  "projectFile": "config/lint.json",
+  "format": "jsonc",
+  "versions": { "1.0.0": { "schema": "schemas/lint.json" } }
+}
+```
+
+The whole file is the domain's values. The file names no contract version, so a native domain registers exactly one, and the registry holds the contract. `get`, `explain`, `validate` and `previewCandidates` work as for any domain, and a schema failure is reported at the file and the tool's own JSON pointer. Path rules and semantic validators apply unchanged. What a native domain does not have:
+
+- **Inheritance.** No `extends`, suppressions or merge rules, so `fragmentSchema`, `merge` and `projectOwned` are refused (`NATIVE_DOMAIN_INVALID`), as is a second version.
+- **A rig fallback, unless the tool has one.** A project without the file has no document, because most tools never read a rig profile. Set `"resolution": "rig"` for a tool that does: the project then reads its rig profile's copy, as an envelope does. `resolution` on an envelope domain is refused.
+- **Authoring.** `preview`, `set`, `unset` and the other write commands refuse a native domain with `NATIVE_READ_ONLY` until edits that keep a JSONC file's comments land. Edit the file, then validate it, or check proposed contents first with `previewCandidates`.
+
+The schema must meet the same contract admission as any other: JSON Schema 2020-12, closed objects. A tool's published schema that leaves objects open is refused with `SCHEMA_POSTURE` until it is closed or declares an extension map. A file whose top level is not an object is `NATIVE_NOT_OBJECT`. `discover` reports each domain's `format`.
+
 ## Project documents and rigs
 
 ```json

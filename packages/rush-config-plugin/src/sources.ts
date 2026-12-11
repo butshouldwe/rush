@@ -11,13 +11,14 @@ export function discoverSource(
   folder: string,
   projectFile: string,
   reads: ReadContext = liveReads,
+  followRig = true,
 ) {
   const local = path.resolve(folder, projectFile);
   const present = reads.exists(local);
   const localIdentity = present ? reads.realpath(local) : undefined;
   let start: Resource | undefined;
   if (present) start = { file: contained(folder, projectFile, reads), boundary: root };
-  else {
+  else if (followRig) {
     reads.observePath(path.join(folder, 'config/rig.json'));
     const rig = RigConfig.loadForProjectFolder({ projectFolderPath: folder, bypassCache: true });
     if (rig.rigFound) {
