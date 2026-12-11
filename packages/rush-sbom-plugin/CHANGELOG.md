@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-sbom-plugin
 
-This log was last generated on Thu, 10 Dec 2026 20:58:09 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 04:25:30 GMT and should not be manually modified.
+
+## 0.2.1
+Fri, 11 Dec 2026 04:25:30 GMT
+
+### Patches
+
+- `@rushstack/node-core-library` is no longer a runtime dependency. A failing command throws the plugin's own `AlreadyReportedError`, which Rush recognizes by the same type UUID, so exit codes are unchanged.
 
 ## 0.2.0
 Thu, 10 Dec 2026 20:58:09 GMT
