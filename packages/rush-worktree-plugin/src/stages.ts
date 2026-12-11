@@ -34,18 +34,6 @@ export type ProcessRunner = (
   options?: RunOptions,
 ) => { status: number | null; stdout: string; stderr: string; error?: Error };
 
-/** Quote one argument for the Windows shell-mode spawn path. Policy is
- * identical to sbom-rush's windowsQuote (not imported: zero-workspace-imports
- * contract; parity is pinned by sbom-rush tests): wrap in double
- * quotes and double each embedded `"`. Inside a balanced quoted string
- * cmd.exe treats `&`, `|`, `<`, `>`, `^` and spaces as literal. Limits: cmd.exe
- * still expands `%VAR%` (and `!VAR!` under delayed expansion) inside quotes,
- * so this is not a complete defense; untrusted values must be validated
- * upstream (see toSelector.ts). Not exercised on native Windows by our tests. */
-export function windowsQuote(value: string): string {
-  return `"${value.replaceAll('"', '""')}"`;
-}
-
 const MAX_BUFFER = 64 * 1024 * 1024;
 
 function fromTreeRun(result: TreeRunResult): ReturnType<ProcessRunner> {
@@ -85,13 +73,11 @@ export function runProcess(
     });
     if (bounded !== undefined) return fromTreeRun(bounded);
   }
-  // On Windows, `rush` (and other npm bins) are .cmd shims that Node refuses
-  // to spawn without a shell (EINVAL, since the .bat/.cmd hardening). git and
-  // node are real executables and never need this. Args are pre-quoted
-  // because shell-mode join does no escaping of its own.
-  // process.execPath is the running node, so it is exempt too.
-  const useShell =
-    process.platform === 'win32' && bin !== 'git' && bin !== 'node' && bin !== process.execPath;
+  // Every process starts from an argument array, on every platform: each
+  // value reaches the program exactly as given. Node
+  // will not start a Windows .cmd or .bat file that way (EINVAL); the one
+  // this plugin would meet is npm's rush.cmd, which rushOnPath resolves to
+  // the launcher it wraps before anything runs.
   const common = {
     cwd,
     encoding: 'utf8' as const,
@@ -102,9 +88,7 @@ export function runProcess(
       ? {}
       : { stdio: ['ignore', options.outputFd, options.outputFd] as ['ignore', number, number] }),
   };
-  const result = useShell
-    ? spawnSync(windowsQuote(bin), args.map(windowsQuote), { ...common, shell: true })
-    : spawnSync(bin, args, common);
+  const result = spawnSync(bin, args, common);
   return {
     status: result.status,
     stdout: result.stdout ?? '',

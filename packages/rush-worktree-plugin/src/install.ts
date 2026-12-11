@@ -188,6 +188,20 @@ export function runRushInstall(
       report,
     };
   }
+  // A rush.cmd with no node entry point beside it is not started at all (see
+  // rushEngine.ts): the log records why, and nothing is spawned.
+  if (engine.unavailable !== undefined) {
+    try {
+      fs.writeSync(fd, `# not started: ${engine.unavailable}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return {
+      outcome: { detail: `${engine.unavailable} · log: ${log}`, ok: false },
+      engine,
+      report,
+    };
+  }
   let r: ReturnType<ProcessRunner>;
   try {
     r = exec(engine.bin, args, checkout, {

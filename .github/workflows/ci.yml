@@ -145,6 +145,9 @@ jobs:
         run: node --test scripts/cli-smoke.test.mjs
       - name: family conventions
         run: node --test scripts/family-conventions.test.mjs
+      - name: worktree plugin starts processes with an argument array
+        working-directory: packages/rush-worktree-plugin
+        run: node node_modules/vitest/vitest.mjs run src/windowsSpawn.test.ts
   # The ruleset on main requires a check named `verify`. The jobs above report one
   # check each (and one per matrix leg), so this job reports the single required
   # check, and it passes only when every one of them passed.
