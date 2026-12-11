@@ -46,8 +46,9 @@ It prints one line per iteration, for example:
 [operation-priority] Longest first: app-web (test), @scope/ui-kit (test), docs-site (test) and 12 more
 ```
 
-If Rush did not order them (a changed hook order), it prints a warning instead; concurrency
-weights are restored either way. On a Rush version not listed in `supportedRushVersions`, the
+If Rush did not order them, it prints a warning instead: either a listed operation's critical
+path length does not reflect its priority, or an operation it waits for, such as its build, did
+not inherit it, so it would still start late. Concurrency weights are restored either way. On a Rush version not listed in `supportedRushVersions`, the
 plugin is off and says so.
 
 ## Install
@@ -127,9 +128,19 @@ against the rush-lib the repo's checked-in installer runs:
 3. `configureIteration` receives the records before the queue is built;
 4. the queue is built before `beforeExecuteIterationAsync`.
 
-Verified against Rush 5.181.0 and 5.182.1. Rush 5.166.0 fails facts 1 to 3 (its critical path
-did not reach dependencies, and its graph had no `configureIteration` over execution records), so
-this plugin does not support it. To verify a new Rush version, clone this repository, set its
+Verified against Rush 5.181.0, 5.182.0 and 5.182.1. Earlier versions fail the contract tests, so
+this plugin does not support them:
+
+| Rush                         | Fails                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------ |
+| 5.166.0, 5.172.0 to 5.177.2  | facts 1 to 3                                                                         |
+| 5.178.1, 5.179.0             | facts 1 and 3                                                                        |
+| 5.180.0                      | fact 1: a consumer's critical path length does not reach its dependencies            |
+
+If you list such a version anyway, Rush does not start the listed operations early. On 5.178.1 to
+5.180.0 the plugin prints the warning above rather than a `Longest first` line. Rush 5.177.2 and
+older have no operation graph hooks, so there the plugin prints one `Off:` warning naming the
+missing hook and leaves the run as it is. To verify a new Rush version, clone this repository, set its
 `rushVersion` in `rush.json`, run `node common/scripts/install-run-rush.js test --to
 @butshouldwe/rush-operation-priority-plugin`, and add the version to your `supportedRushVersions` once
 the contract tests pass.

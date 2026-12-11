@@ -154,6 +154,38 @@ describe('RushOperationPriorityPlugin', () => {
     expect(atApply).toEqual({ line: [], warning: [] });
   });
 
+  // Failure class: a repo lists a Rush release older than the operation graph. Rush 5.177.2 and
+  // older have no onGraphCreatedAsync, so tapping it threw and the phased command failed.
+  it.each([
+    ['the command has no onGraphCreatedAsync', undefined, 'onGraphCreatedAsync'],
+    [
+      'the graph has no configureIteration',
+      { hooks: { beforeExecuteIterationAsync: hook() } },
+      'configureIteration',
+    ],
+    [
+      'the graph has no beforeExecuteIterationAsync',
+      { hooks: { configureIteration: hook() } },
+      'beforeExecuteIterationAsync',
+    ],
+  ])('is off with one warning, and does not throw, when %s', async (_name, graph, missing) => {
+    const old = '5.177.2';
+    const plugin = new RushOperationPriorityPlugin({ ...OPTIONS, supportedRushVersions: [old] });
+    const { lines, runAnyPhasedCommand, rushSession } = session();
+    plugin.apply(rushSession, { rushConfigurationJson: { rushVersion: old } });
+    expect(lines, 'apply() must print nothing').toEqual({ line: [], warning: [] });
+    const onGraphCreatedAsync = hook();
+    const command = { hooks: graph ? { onGraphCreatedAsync } : {} };
+    await Promise.all(runAnyPhasedCommand.taps.map(({ fn }) => fn(command)));
+    await Promise.all(onGraphCreatedAsync.taps.map(({ fn }) => fn(graph, {})));
+    expect(lines.warning).toEqual([
+      `[operation-priority] Off: Rush ${old} has no ${missing} hook, which this plugin needs. ` +
+        'It supports Rush 5.181.0 and later.',
+    ]);
+    const graphHooks = Object.values(graph?.hooks ?? {}) as Array<{ taps: unknown[] }>;
+    expect(graphHooks.flatMap((h) => h.taps)).toEqual([]);
+  });
+
   it('taps both graph hooks after the built-ins, prioritizes, restores weights, logs the order', async () => {
     const records = ['e', 'a', 'd', 'b', 'c', 'z'].map((name) => record(name));
     let weightsAtSort: unknown[] = [];

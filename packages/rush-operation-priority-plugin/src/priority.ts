@@ -28,6 +28,8 @@ export interface ExecutionRecordLike {
   runner?: { isNoOp?: boolean } | undefined;
   associatedPhase?: { name?: string } | undefined;
   associatedProject?: { packageName?: string } | undefined;
+  /** The records this one waits for in the same iteration. */
+  dependencies?: Iterable<ExecutionRecordLike> | undefined;
 }
 
 /** Expected duration in whole seconds, by phase name, then by package name. */
@@ -80,8 +82,28 @@ export interface RestoreResult {
    * listed by name in code-unit order, so the log does not depend on the order Rush created them.
    */
   readonly ordered: string[];
-  /** Prioritized operations whose critical path length does not reflect their priority. */
+  /**
+   * Prioritized operations whose critical path length does not reflect their priority, or whose
+   * dependencies did not inherit it, so Rush would not start them early.
+   */
   readonly unordered: string[];
+}
+
+/**
+ * True when the queue Rush sorted puts `record` where its priority says: its own critical path
+ * length reflects the priority, and so does that of each dependency Rush computed one for. A
+ * prioritized test waits for its build, so if the build did not inherit the priority (Rush 5.180.0
+ * and older), the test still starts late.
+ */
+function reflectsPriority(record: ExecutionRecordLike, priority: number): boolean {
+  if (typeof record.criticalPathLength !== 'number' || record.criticalPathLength < priority) {
+    return false;
+  }
+  for (const dependency of record.dependencies ?? []) {
+    const length = dependency.criticalPathLength;
+    if (typeof length === 'number' && length < priority) return false;
+  }
+  return true;
 }
 
 /** Restores the weight of every prioritized record, and checks that Rush ordered it. */
@@ -92,8 +114,7 @@ export function restoreWeights<R extends ExecutionRecordLike>(
   const unordered: string[] = [];
   for (const [record, { priority, previousWeight }] of applied) {
     record.weight = previousWeight;
-    const length = record.criticalPathLength;
-    if (typeof length === 'number' && length >= priority) {
+    if (reflectsPriority(record, priority)) {
       ordered.push({ name: displayName(record), priority });
     } else {
       unordered.push(displayName(record));
