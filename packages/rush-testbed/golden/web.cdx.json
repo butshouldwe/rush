@@ -85,10 +85,31 @@
       "version": "4.1.5",
       "purl": "pkg:npm/kleur@4.1.5",
       "bom-ref": "pkg:npm/kleur@4.1.5",
-      "hashes": [
+      "pedigree": {
+        "ancestors": [
+          {
+            "type": "library",
+            "name": "kleur",
+            "version": "4.1.5",
+            "purl": "pkg:npm/kleur@4.1.5",
+            "hashes": [
+              {
+                "alg": "SHA-512",
+                "content": "a3e34efbc5ab462404138ffb9f044984dd475a9566266e75d690475313cbb69d015084b3941a653916129937250a726f42adad2aefec825df156991ced95ae41"
+              }
+            ]
+          }
+        ],
+        "patches": [
+          {
+            "type": "unofficial"
+          }
+        ]
+      },
+      "properties": [
         {
-          "alg": "SHA-512",
-          "content": "a3e34efbc5ab462404138ffb9f044984dd475a9566266e75d690475313cbb69d015084b3941a653916129937250a726f42adad2aefec825df156991ced95ae41"
+          "name": "sbom-rush:pnpm-patch-hash",
+          "value": "e431288f66422d5d4effc6f62678cc1229f52b776b5b5892a6cca651a68164ac"
         }
       ]
     },

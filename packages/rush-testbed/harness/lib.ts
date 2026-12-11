@@ -177,6 +177,30 @@ export function fixturePnpmVersion(): string {
   return requestedPnpmVersion() ?? versionIn(committedFixtureRushJson(), 'pnpmVersion');
 }
 
+/** `version` >= `floor`, both plain `x.y.z`. */
+export function versionAtLeast(version: string, floor: string): boolean {
+  const [a, b] = [version, floor].map((v) => v.split('.').map(Number));
+  for (let i = 0; i < 3; i++) {
+    if (a![i]! !== b![i]!) return a![i]! > b![i]!;
+  }
+  return true;
+}
+
+/**
+ * Whether this run's Rush and pnpm apply the fixture's kleur patch. pnpm 11
+ * no longer reads the `pnpm` field of package.json (pnpm 11.11.0
+ * dist/pnpm.mjs:148975 warns that the keys were ignored). Rush before 5.178.0
+ * writes globalPatchedDependencies only into that field (rush-lib 5.172.0
+ * dist/commons.js:19977, 5.177.2 :20345); 5.178.0 writes it to
+ * pnpm-workspace.yaml for pnpm 11 and later (rush-lib 5.178.1
+ * dist/commons.js:20284-20293, Rush CHANGELOG 5.178.0). So Rush < 5.178.0 with
+ * pnpm 11 or later drops the patch silently.
+ */
+export function fixturePatchApplies(): boolean {
+  const pnpmMajor = Number(fixturePnpmVersion().split('.')[0]);
+  return pnpmMajor <= 10 || versionAtLeast(fixtureRushVersion(), '5.178.0');
+}
+
 function committedFixtureRushJson(): string {
   const result = run('git', ['show', `HEAD:${fixtureRushJsonFromRepo}`], repoRoot);
   expectOk(result, `git show HEAD:${fixtureRushJsonFromRepo}`);

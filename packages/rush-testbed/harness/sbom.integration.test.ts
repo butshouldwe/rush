@@ -3,6 +3,7 @@ import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   expectOk,
+  fixturePatchApplies,
   fixtureRoot,
   gitStatusTestbed,
   normalizeBom,
@@ -15,6 +16,45 @@ import {
 
 const sbomOut = path.join(fixtureRoot, 'common', 'deploy-sbom');
 const goldenDir = path.join(testbedRoot, 'golden');
+
+interface Component {
+  hashes?: unknown;
+  externalReferences?: unknown;
+  pedigree?: {
+    ancestors?: Array<{ hashes?: unknown; externalReferences?: unknown }>;
+    patches?: unknown[];
+  };
+  properties?: Array<{ name: string }>;
+}
+
+/**
+ * The goldens are the patched form: kleur carries a pedigree (its tarball is
+ * the ancestor) and its pnpm patch hash. Where this Rush and pnpm drop the
+ * patch (fixturePatchApplies), sbom reports kleur as the plain tarball: the
+ * ancestor's hashes (and tarball URL, when the lockfile has one) on the
+ * component, no pedigree, no patch-hash property. That is the inverse of how
+ * sbom describes a patched package: the tarball's hashes and URL move to
+ * pedigree.ancestors (rush-sbom-plugin src/lockfileBom.ts, the patch_hash
+ * paragraph of the lockfile reader's doc comment).
+ */
+function withoutPatches(bom: Record<string, unknown>): Record<string, unknown> {
+  const copy = structuredClone(bom) as { components?: Component[] };
+  for (const component of copy.components ?? []) {
+    if (component.pedigree?.patches === undefined) continue;
+    const ancestor = component.pedigree.ancestors?.[0];
+    component.hashes = ancestor?.hashes;
+    if (ancestor?.externalReferences !== undefined) {
+      component.externalReferences = ancestor.externalReferences;
+    }
+    delete component.pedigree;
+    const properties = (component.properties ?? []).filter(
+      (property) => property.name !== 'sbom-rush:pnpm-patch-hash',
+    );
+    if (properties.length > 0) component.properties = properties;
+    else delete component.properties;
+  }
+  return copy;
+}
 
 /**
  * The acceptance flow from RUSH-PLUGINS-PRD §4: pack the plugin → wire the
@@ -140,7 +180,10 @@ describe('rush sbom (the real custom command, via the autoinstaller)', () => {
   }, 240_000);
 
   it('matches the committed golden artifacts (volatile fields normalized)', () => {
+    const patched = fixturePatchApplies();
     if (process.env.UPDATE_GOLDENS) {
+      // The goldens are the patched form, so only a run that applies the patch writes them.
+      expect(patched, 'UPDATE_GOLDENS on a Rush and pnpm that apply the kleur patch').toBe(true);
       fs.mkdirSync(goldenDir, { recursive: true });
       for (const file of ['web.cdx.json', 'docs.cdx.json']) {
         const normalized = normalizeBom(readJson(path.join(sbomOut, file)));
@@ -155,7 +198,7 @@ describe('rush sbom (the real custom command, via the autoinstaller)', () => {
     for (const file of ['web.cdx.json', 'docs.cdx.json']) {
       const actual = normalizeBom(readJson(path.join(sbomOut, file)));
       const golden = readJson(path.join(goldenDir, file));
-      expect(actual, file).toEqual(golden);
+      expect(actual, file).toEqual(patched ? golden : withoutPatches(golden));
     }
     const actualManifest = normalizeManifest(readJson(path.join(sbomOut, 'manifest.json')));
     const goldenManifest = readJson(path.join(goldenDir, 'manifest.json'));

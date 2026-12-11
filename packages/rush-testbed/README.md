@@ -47,10 +47,15 @@ node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
 TESTBED_RUSH_VERSION=5.172.0 node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
 # the same with another pnpm (default: the fixture's pnpmVersion)
 TESTBED_PNPM_VERSION=10.34.10 node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
-# regenerate golden/ (normalized artifacts)
+# regenerate golden/ (normalized artifacts; at a Rush and pnpm that apply the kleur patch)
 UPDATE_GOLDENS=1 node common/scripts/install-run-rush.js test --only @butshouldwe/rush-testbed
 node packages/rush-testbed/harness/benchmark.mjs   # Fallow vs Knip wall-time + parity table
 ```
+
+The sbom goldens are the patched form: kleur carries a pedigree and its pnpm
+patch hash. On a lane whose Rush and pnpm drop the patch (Rush before 5.178.0
+with pnpm 11 or later, see Quirks), the golden test expects kleur as the plain
+tarball instead, and `UPDATE_GOLDENS` refuses to run there.
 
 `TESTBED_RUSH_VERSION` and `TESTBED_PNPM_VERSION` take an exact version. They
 have no `RUSH_` prefix because Rush refuses to start when it sees a `RUSH_`
