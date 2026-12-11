@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -13,6 +12,7 @@ import {
   sweepRecycler,
 } from './recycler.js';
 import { runProcess } from './stages.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], {
@@ -49,7 +49,7 @@ async function eventually(check: () => boolean, ms: number = 15_000): Promise<bo
 let tmp: string;
 let repo: string;
 beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-recycler-')));
+  tmp = realTmpDir('worktree-recycler-');
   repo = path.join(tmp, 'repo');
   fs.mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');

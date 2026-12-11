@@ -172,6 +172,9 @@ Semantics worth knowing:
   `writeReports` applies the same check to a conventional default path unless
   `explicitOut` is true; other API destinations remain caller-selected.
   This protects against checkout content, not concurrent directory swaps.
+- **Ordering**: projects, findings and unsupported categories are sorted by
+  code unit (the default order of `Array.prototype.sort`), never by the
+  process locale, so the same scan writes the same report on every machine.
 - **Machine consumption**: `rush fallow-report --json` is polluted by Rush's own
   stdout banner. Pipe-friendly options: exec the autoinstaller bin directly
   (`common/autoinstallers/rush-plugins/node_modules/.bin/fallow-rush --json`,

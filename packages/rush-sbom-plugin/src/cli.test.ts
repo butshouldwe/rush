@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 // Mocked so the "--json output shape" test below can hand run() a
 // synthetic successful RunResult without a real `rush deploy` or lockfile,
@@ -73,7 +73,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('outside a Rush repo exits 2 with an actionable message', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-cli-'));
+    const tmp = realTmpDir('sbom-cli-');
     try {
       const { status, stderr } = await runCliInProcess([], tmp);
       expect(status).toBe(2);
@@ -99,7 +99,7 @@ describe('cli contract (in-process, no build required)', () => {
     }
 
     it('--target-folder combined with more than one --scenario exits 2 (usage error)', async () => {
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-cli-usage-'));
+      const tmp = realTmpDir('sbom-cli-usage-');
       try {
         writeRushRepo(tmp);
         const { status, stderr } = await runCliInProcess(
@@ -114,7 +114,7 @@ describe('cli contract (in-process, no build required)', () => {
     });
 
     it('a malformed scenario config file (JSONC parse failure) exits 1 (runtime failure, not usage)', async () => {
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-cli-runtime-'));
+      const tmp = realTmpDir('sbom-cli-runtime-');
       try {
         writeRushRepo(tmp);
         fs.writeFileSync(
@@ -130,7 +130,7 @@ describe('cli contract (in-process, no build required)', () => {
     });
 
     it('a --target-folder that is not deploy output exits 1 via run.exitCode (no throw at all)', async () => {
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-cli-not-deploy-'));
+      const tmp = realTmpDir('sbom-cli-not-deploy-');
       try {
         writeRushRepo(tmp);
         const notDeploy = path.join(tmp, 'empty');
@@ -233,7 +233,7 @@ describe('cli contract (in-process, no build required)', () => {
     }
 
     function tmpFile(name: string, content: unknown): { dir: string; file: string } {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-validate-'));
+      const dir = realTmpDir('sbom-validate-');
       const file = path.join(dir, name);
       fs.writeFileSync(
         file,
@@ -442,8 +442,8 @@ describe('cli contract (in-process, no build required)', () => {
     });
 
     it('finds the repository from RUSH_INVOKED_FOLDER when it is set, else from cwd', () => {
-      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-bin-'));
-      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-bin-repo-'));
+      const outside = realTmpDir('sbom-bin-');
+      const repo = realTmpDir('sbom-bin-repo-');
       fs.writeFileSync(path.join(repo, 'rush.json'), '{"projects":[]}');
       try {
         const env: NodeJS.ProcessEnv = { ...process.env };

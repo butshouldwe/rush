@@ -7,6 +7,7 @@ import {
   worktreePathFor,
   worktreesRootFor,
 } from './gitWorktree.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 describe('resolveCommitOid', () => {
   it('peels the requested ref to one full commit OID with options terminated', () => {
@@ -128,14 +129,13 @@ describe('validateBranchName', () => {
 // mainRootOf lives in rushRepo but its failure mode is worktree-path nesting,
 // so the regression test sits with the path derivation tests.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { findRepoRoot, mainRootOf } from './rushRepo.js';
 
 describe('findRepoRoot from inside a linked worktree', () => {
   it('resolves to the MAIN checkout so paths and state derive correctly', () => {
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mainroot-')));
+    const tmp = realTmpDir('mainroot-');
     try {
       const main = path.join(tmp, 'repo');
       fs.mkdirSync(main);

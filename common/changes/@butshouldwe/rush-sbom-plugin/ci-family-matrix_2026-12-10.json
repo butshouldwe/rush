@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "",
+      "type": "none",
+      "packageName": "@butshouldwe/rush-sbom-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-sbom-plugin",
+  "email": "chief@butshouldwe.com"
+}

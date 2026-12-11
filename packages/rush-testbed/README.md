@@ -17,7 +17,7 @@ plugins from packed tarballs in the `rush-plugins` autoinstaller.
 | Dead export `deadHelper` | `lib-b` | `rush fallow-report` (root pass, attributed to lib-b) |
 | Dev-only workspace project `build-tool` (+ its dep `picocolors`) | devDependency of `web-app` | **excluded** from `rush sbom` output — pnpm's filter traverses it, but it never ships (real-world failure mode found on microsoft/rush-example) |
 | Unused dependency `mri` | `web-app` | `rush fallow-report` (per-project pass) |
-| Circular dependency | `lib-c` ⇄ `lib-d` (declared both ways) | `rush fallow-report` (cross-package, attributed to both) |
+| Circular dependency | `lib-c` ⇄ `lib-d`: `lib-c` depends on `lib-d`, and `lib-d` imports `lib-c` by relative path, because Rush 5.179.0 and later refuse to install a package cycle that `decoupledLocalDependencies` does not declare | `rush fallow-report` (cross-package, attributed to both) |
 | devDependency `is-odd` | `web-app` | **excluded** from `rush sbom` output |
 | Two deploy scenarios | `deploy-web.json`, `deploy-docs.json` | different component sets in `rush sbom` output |
 | One configuration domain `tool` and its document | `common/config/rush-plugins/rush-config-plugin.json`, `lib-a/config/tool.json` | `rush config-discover` and `rush config-get` |
@@ -43,8 +43,9 @@ Rush refuses to start when it sees a `RUSH_` variable it does not recognize.
 The global setup writes the version into the fixture's `rush.json` (the
 fixture's rush binary then runs that version) and the global teardown restores
 the file. If a run is interrupted, the next run restores it from
-`tmp/fixture-rush.json.orig`. CI runs the suite at the fixture's version and at
-5.172.0.
+`tmp/fixture-rush.json.orig`. CI runs the suite at the fixture's version, at
+5.172.0 (the support floor) and at the latest Rush release (5.182.1; bump the
+lane in `.github/workflows/ci.yml` when Rush ships).
 
 Every suite ends by asserting `git status` is clean for this package — no
 tool run may mutate the repo (fallow caches, rush install state, and the rush
@@ -71,6 +72,8 @@ straight back, so they never reach a no-mutation check or fallow's rollup.
   without it, which breaks every rush-sdk consumer (`@rushstack/mcp-server`
   loads rush-lib through exactly that path; the MCP integration test guards
   this). Real Rush repos don't need the marker.
-- `rush build` was never wired: the lib-c⇄lib-d cycle exists on purpose and
-  Rush's build graph may refuse it. Install, deploy, and both plugins are
-  unaffected.
+- `rush build` was never wired: the lib-c⇄lib-d import cycle exists on
+  purpose. Only `lib-c` declares the other as a dependency: a cycle declared
+  both ways installs on Rush 5.177.2 but fails `rush install` and `rush update`
+  from 5.179.0 on, and `decoupledLocalDependencies` cannot declare a
+  `workspace:` dependency.

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { FallowRushError } from './errors.js';
+import { compareOrdinal } from './order.js';
 import {
   attributePath,
   buildRollup,
-  compareOrdinal,
   findingsFromCheck,
   RUSH_PLUMBING,
   UNATTRIBUTED,

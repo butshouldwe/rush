@@ -1,10 +1,10 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_BASE_POLICY, parseBaseSpec, resolveBase, type BasePolicy } from './base.js';
 import { runProcess, type ProcessRunner, type RunOptions } from './stages.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -53,7 +53,7 @@ let remote: string;
 let writer: string;
 let repo: string;
 beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-base-')));
+  tmp = realTmpDir('worktree-base-');
   remote = path.join(tmp, 'remote.git');
   git(tmp, 'init', '-q', '--bare', '-b', 'main', remote);
   writer = path.join(tmp, 'writer');

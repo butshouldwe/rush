@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { marked, type Token, type Tokens } from 'marked';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +12,7 @@ import {
 } from './report.js';
 import { findingsFromCheck } from './rollup.js';
 import type { FallowCheckSection, Finding, Rollup } from './types.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 function finding(overrides: Partial<Finding> = {}): Finding {
   return {
@@ -60,7 +60,7 @@ function rollupWith(
 
 const tmpDirs: string[] = [];
 function tmp(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-report-'));
+  const dir = realTmpDir('fallow-report-');
   tmpDirs.push(dir);
   return dir;
 }

@@ -3,10 +3,10 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveOxfmt, type OxfmtInstall } from './oxfmt.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 import type { Io } from './types.js';
 
 const require = createRequire(import.meta.url);
@@ -33,7 +33,7 @@ export class TestRepo {
   readonly root: string;
 
   constructor(root?: string) {
-    this.root = root ?? fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rush-oxfmt-')));
+    this.root = root ?? realTmpDir('rush-oxfmt-');
   }
 
   static init(): TestRepo {

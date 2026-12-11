@@ -1,8 +1,8 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { findRushRepo, parseJsonc } from './rushRepo.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 describe('parseJsonc', () => {
   it('strips // and /* */ comments and trailing commas', () => {
@@ -33,7 +33,7 @@ describe('parseJsonc', () => {
 describe('findRushRepo', () => {
   let tmp: string;
   beforeEach(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-rush-repo-'));
+    tmp = realTmpDir('fallow-rush-repo-');
   });
   afterEach(() => {
     fs.rmSync(tmp, { recursive: true, force: true });

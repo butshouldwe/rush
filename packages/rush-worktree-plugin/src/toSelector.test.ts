@@ -1,9 +1,9 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 vi.mock('./stages.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./stages.js')>();
@@ -37,7 +37,7 @@ let tmp: string;
 let repo: string;
 
 beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wr-to-')));
+  tmp = realTmpDir('wr-to-');
   repo = path.join(tmp, 'repo');
   fs.mkdirSync(repo);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });

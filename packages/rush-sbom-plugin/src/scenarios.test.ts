@@ -1,11 +1,11 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { discoverScenarios, readExtractorMetadata, resolveTargetFolder } from './scenarios.js';
 import { parseJsonc } from './jsonc.js';
 import { packageManagerRefusal } from './rushRepo.js';
 import type { RushRepo } from './types.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 let tmp: string;
 
@@ -39,7 +39,7 @@ function writeDeployOutput(folder: string, mainProjectName: string): void {
 }
 
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-rush-test-'));
+  tmp = realTmpDir('sbom-rush-test-');
 });
 afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });

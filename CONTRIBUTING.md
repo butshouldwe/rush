@@ -32,10 +32,20 @@ Thanks for wanting to improve the Rush plugins. Two hard rules up front:
 4. Open a pull request. Describe what changed, why, and how you verified it
    — command lines with observed output beat prose.
 5. CI gates (both must be green):
-   - `verify` — install, `change --verify`, build, typecheck, lint,
-     `format:check`, unit tests, publish checks (publint + attw).
+   - `verify` — passes when all of these pass:
+     - `checks` (Linux, Node 26): `change --verify`, the public-export check,
+       build, typecheck, lint, `format:check`, publish checks (publint + attw).
+     - `unit`: the unit suites, `scripts/family-conventions.test.mjs` and
+       `scripts/cli-smoke.test.mjs` on Linux and macOS, each on Node 22, 24
+       and 26.
+     - `smoke` (Windows, Node 24): install, build, and `cli-smoke`; every CLI
+       prints its help and every plugin entry point loads.
    - `integration` — the testbed suite plus the no-mutation rule
-     (`git status --porcelain packages/rush-testbed` must stay empty).
+     (`git status --porcelain packages/rush-testbed` must stay empty), at the
+     fixture's Rush, at 5.172.0 (the floor) and at the latest Rush release.
+
+   Run the repository-level tests with `node --test scripts/*.test.mjs` after
+   a build.
 
 Commit messages: conventional prefixes (`feat:`, `fix:`, `docs:`, `ci:`,
 `chore:`, `test:`) with a short imperative subject.

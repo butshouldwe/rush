@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -8,12 +7,13 @@ import {
   resolveRushEngine,
   rushLauncherScript,
 } from './rushEngine.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 let tmp: string;
 let source: string;
 let worktree: string;
 beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rush-engine-')));
+  tmp = realTmpDir('rush-engine-');
   source = path.join(tmp, 'source');
   worktree = path.join(tmp, 'worktree');
   for (const root of [source, worktree]) {

@@ -1,10 +1,10 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { proveContained } from './proof.js';
 import { runProcess, type ProcessRunner } from './stages.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 function git(...args: string[]): string {
   return execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], {
@@ -64,7 +64,7 @@ const broken: ProcessRunner = (bin, args, cwd, options) =>
 let tmp: string;
 let repo: string;
 beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-proof-')));
+  tmp = realTmpDir('worktree-proof-');
   repo = path.join(tmp, 'repo');
   fs.mkdirSync(repo);
   git('init', '-q', '-b', 'main');

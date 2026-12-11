@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { checkCategories, PROJECT_PASS_CATEGORIES } from './categories.js';
 import { FallowRushError } from './errors.js';
+import { compareOrdinal } from './order.js';
 import type {
   BaseComparison,
   FallowCheckSection,
@@ -15,16 +16,6 @@ import type {
 
 export const RUSH_PLUMBING = '(rush)';
 export const UNATTRIBUTED = '(repo)';
-
-/**
- * Ordinal string order: UTF-16 code units, the same on every machine.
- * `localeCompare` consults the process locale, so the same findings could be
- * written in a different order, and a report diff would show changes that
- * are not there. Mirrors @butshouldwe/rush-config-plugin's `compareOrdinal`
- * (src/order.ts) rather than importing it, per the zero-workspace-imports
- * contract.
- */
-export const compareOrdinal = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * Attribute a repo-relative path to a Rush project by folder prefix.

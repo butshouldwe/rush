@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -11,11 +10,12 @@ import {
   type SeedResult,
   SEEDABLE_KEYS,
 } from './claudeState.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 let tmp: string;
 let claudeJson: string;
 beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-claude-')));
+  tmp = realTmpDir('worktree-claude-');
   claudeJson = path.join(tmp, 'claude.json');
 });
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -438,12 +438,8 @@ function makeStaged(dir: string): { staged: string; identity: { dev: number; ino
   return { staged, identity: { dev: st.dev, ino: st.ino } };
 }
 
-async function realTmp(prefix: string): Promise<string> {
-  return fs.realpathSync(await fs.promises.mkdtemp(path.join(os.tmpdir(), prefix)));
-}
-
 async function makeClaudeDir(): Promise<string> {
-  const dir = path.join(await realTmp('settings-cleanup-'), '.claude');
+  const dir = path.join(realTmpDir('settings-cleanup-'), '.claude');
   await fs.promises.mkdir(dir);
   return dir;
 }
@@ -471,8 +467,8 @@ describe('cleanupFailedSettingsCopy (swapped-directory cleanup race)', () => {
   });
 
   it('never removes through a swapped .claude symlink (external file survives)', async () => {
-    const root = await realTmp('settings-cleanup-');
-    const external = await realTmp('settings-external-');
+    const root = realTmpDir('settings-cleanup-');
+    const external = realTmpDir('settings-external-');
     const name = settingsStagingName();
     const externalFile = path.join(external, name);
     await fs.promises.writeFile(externalFile, 'external\n');
@@ -493,7 +489,7 @@ describe('cleanupFailedSettingsCopy (swapped-directory cleanup race)', () => {
   it('a swap after the checks can only redirect removal to the staging name', async () => {
     const dir = await makeClaudeDir();
     const { staged, identity } = makeStaged(dir);
-    const external = await realTmp('settings-external-');
+    const external = realTmpDir('settings-external-');
     const externalFile = path.join(external, 'settings.local.json');
     await fs.promises.writeFile(externalFile, 'external\n');
 
@@ -524,13 +520,13 @@ describe('copySettingsLocal (atomic publish)', () => {
   const SOURCE_SETTINGS = '{"permissions":{"allow":[]}}\n';
 
   async function makeRepoAndWorktree(): Promise<{ sourceRepo: string; worktree: string }> {
-    const sourceRepo = await realTmp('settings-source-');
+    const sourceRepo = realTmpDir('settings-source-');
     await fs.promises.mkdir(path.join(sourceRepo, '.claude'));
     await fs.promises.writeFile(
       path.join(sourceRepo, '.claude', 'settings.local.json'),
       SOURCE_SETTINGS,
     );
-    return { sourceRepo, worktree: await realTmp('settings-wt-') };
+    return { sourceRepo, worktree: realTmpDir('settings-wt-') };
   }
 
   it('a mid-copy failure leaves no settings.local.json, so a converge re-run copies it', async () => {
@@ -576,7 +572,7 @@ describe('copySettingsLocal (atomic publish)', () => {
   it('a mid-copy directory swap never deletes the external target', async () => {
     const { sourceRepo, worktree } = await makeRepoAndWorktree();
     const claudeDir = path.join(worktree, '.claude');
-    const external = await realTmp('settings-external-');
+    const external = realTmpDir('settings-external-');
     const externalFile = path.join(external, 'settings.local.json');
     await fs.promises.writeFile(externalFile, 'external\n');
     const spy = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {

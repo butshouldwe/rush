@@ -1,10 +1,10 @@
 // Shared fixtures for the vitest suites. Not a test file itself: vitest only collects *.test.mjs.
 import { afterEach } from 'vitest';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createClient } from '../dist/index.js';
+import { realTmpDir } from './realTmpDir.ts';
 
 export const cliPath = path.resolve(import.meta.dirname, '../dist/cli.js');
 
@@ -20,7 +20,7 @@ afterEach(() => {
  * correctness.test.mjs cover a repository reached through a link on every platform.
  */
 export function scratch(prefix = 'config-rush-test-') {
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const directory = realTmpDir(prefix);
   roots.push(directory);
   return directory;
 }

@@ -1,11 +1,11 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { dump } from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { generateSbom, selectPackageRoots, shippedProjectInfos } from './generate.js';
-import { compareOrdinal as compareCodePoints } from './identity.js';
+import { compareOrdinal as compareCodePoints } from './order.js';
 import type { DeployScenario, ExtractorMetadata, RushRepo } from './types.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 /**
  * generateSbom end to end on disk: a Rush-shaped repo (manifests, the
@@ -122,7 +122,7 @@ function failureOf(run: () => unknown): string {
 }
 
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-rush-generate-'));
+  tmp = realTmpDir('sbom-rush-generate-');
   targetFolder = path.join(tmp, 'deploy');
   rushProjects = [
     { packageName: 'web-app', projectFolder: 'projects/web-app' },

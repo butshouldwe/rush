@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { cliMain, run } from './cliMain.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliPath = path.join(pkgDir, 'dist', 'cli.mjs');
@@ -191,7 +191,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('an invalid start point exits 2 without creating a branch or directory', () => {
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+    const tmp = realTmpDir('worktree-cli-');
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -223,7 +223,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('creates a worktree end-to-end (positional form, no install, json report)', () => {
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+    const tmp = realTmpDir('worktree-cli-');
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -252,7 +252,7 @@ describe('cli contract (in-process, no build required)', () => {
   // NOT a worktree — which must map to exit 1 (a stage failure), not exit 2
   // (usage).
   it('a stage failure exits 1, not 2', () => {
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+    const tmp = realTmpDir('worktree-cli-');
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -273,7 +273,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('a duplicate create converges and exits 0', () => {
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+    const tmp = realTmpDir('worktree-cli-');
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -294,7 +294,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('remove is the symmetric inverse (worktree gone, branch gone, exit 0; re-run still 0)', () => {
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+    const tmp = realTmpDir('worktree-cli-');
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -325,7 +325,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('invalid removal targets exit 2 without mutating worktree or branch', () => {
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+    const tmp = realTmpDir('worktree-cli-');
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -384,7 +384,7 @@ describe('cli contract (in-process, no build required)', () => {
   });
 
   it('JSON removal reports the proof and resolved target OID', () => {
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+    const tmp = realTmpDir('worktree-cli-');
     try {
       const repo = path.join(tmp, 'demo');
       initRepo(repo);
@@ -440,7 +440,7 @@ describe('cli contract (in-process, no build required)', () => {
     }
 
     it('discovers the repo around invokedFolder, from a subfolder as from the root', async () => {
-      const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+      const tmp = realTmpDir('worktree-cli-');
       try {
         const repo = path.join(tmp, 'demo');
         initRepo(repo);
@@ -458,7 +458,7 @@ describe('cli contract (in-process, no build required)', () => {
     });
 
     it('resolves a relative --from against repoRoot when given, else against cwd', async () => {
-      const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-cli-')));
+      const tmp = realTmpDir('worktree-cli-');
       try {
         const repo = path.join(tmp, 'demo');
         initRepo(repo);

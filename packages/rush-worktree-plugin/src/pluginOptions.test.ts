@@ -1,13 +1,13 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadPluginOptions, parsePluginOptions, PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
 import { UsageError } from './stages.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 let tmp: string;
 beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-options-')));
+  tmp = realTmpDir('worktree-options-');
 });
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 

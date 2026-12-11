@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AlreadyReportedError } from '@rushstack/node-core-library';
 import type { RushConfiguration, RushSession } from '@rushstack/rush-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import RushSbomPlugin, { PARAMETERS, VERB_ARGS, type Implementation } from './plugin.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distPlugin = path.join(pkgDir, 'dist', 'plugin.cjs');
@@ -221,7 +221,7 @@ describe.skipIf(!fs.existsSync(distPlugin))('dist/plugin.cjs', () => {
   });
 
   it('reports a usage failure from the real run as exit 2 through AlreadyReportedError', async () => {
-    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-plugin-'));
+    const repo = realTmpDir('sbom-plugin-');
     fs.writeFileSync(path.join(repo, 'rush.json'), '{"projects":[]}');
     const written: string[] = [];
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {

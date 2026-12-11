@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { writeReports } from './report.js';
 import { findRushRepo } from './rushRepo.js';
 import { scan, scanPooled, type ScanOptions } from './scan.js';
 import type { Rollup, RushRepo } from './types.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 /**
  * Parity: the pooled scan (native binary, bounded pool, one thread and no
@@ -23,7 +23,7 @@ let root: string;
 let repo: RushRepo;
 
 function git(cwd: string, args: string[]): void {
-  const hooks = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-parity-hooks-'));
+  const hooks = realTmpDir('fallow-parity-hooks-');
   const result = spawnSync(
     'git',
     [
@@ -53,7 +53,7 @@ function write(file: string, content: string | Record<string, unknown>): void {
 }
 
 beforeAll(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-parity-repo-'));
+  root = realTmpDir('fallow-parity-repo-');
   const projects = Array.from({ length: PROJECTS }, (_, i) => ({
     packageName: `p${i}`,
     projectFolder: `projects/p${i}`,
@@ -136,7 +136,7 @@ function tree(dir: string): Map<string, Buffer> {
 }
 
 function reportTree(rollup: Rollup): Map<string, Buffer> {
-  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'fallow-parity-out-'));
+  const out = realTmpDir('fallow-parity-out-');
   try {
     writeReports(rollup, out, { explicitOut: true });
     return tree(out);

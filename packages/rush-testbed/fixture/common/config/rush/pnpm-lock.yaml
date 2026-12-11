@@ -36,11 +36,7 @@ importers:
         specifier: workspace:*
         version: link:../lib-d
 
-  ../../projects/lib-d:
-    dependencies:
-      lib-c:
-        specifier: workspace:*
-        version: link:../lib-c
+  ../../projects/lib-d: {}
 
   ../../projects/web-app:
     dependencies:

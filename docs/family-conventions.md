@@ -32,6 +32,15 @@ README.
 | Typed exit codes from a `globalPlugin` command | `src/alreadyReportedError.ts`, copied verbatim into `rush-config-plugin`, `rush-sbom-plugin`, `rush-fallow-plugin`, `rush-worktree-plugin` and `rush-oxfmt-plugin`: an `AlreadyReportedError` that registers the type UUID of the one in `@rushstack/node-core-library` | each package's plugin test throws through a command and checks the error against the real class, imported from `@rushstack/node-core-library` as a devDependency (a reader check, below); the testbed checks the codes through `rush` for `rush-config-plugin`, `rush-fallow-plugin` and `rush-oxfmt-plugin` | none; no plugin depends on `@rushstack/node-core-library` at runtime |
 | Parameters into the command | `rush-config-plugin`, `rush-sbom-plugin`, `rush-fallow-plugin` and `rush-worktree-plugin` rebuild an argument array with `appendToArgList` and pass it, with `repoRoot` and `invokedFolder`, to the same `run` their bin uses | each package's plugin test | `rush-oxfmt-plugin` has no bin to share a parser with and no path parameters, so it reads Rush's parsed values (`--staged`, `--changed`, `--base`) and passes them to `runOxfmt` as typed fields |
 | `rush.json` discovery | `rush-sbom-plugin` and `rush-fallow-plugin` walk up, parse and validate; `rush-config-plugin` walks up and checks existence only; `rush-worktree-plugin` starts from the git toplevel | documented here; no shared pin yet | intended: each plugin needs different facts from the repo. `rush-operation-priority-plugin` reads no `rush.json` at runtime (Rush hands it the parsed configuration); only its contract test reads `rushVersion`, by pattern, to find the installed rush-lib |
+| Ordinal string order | `compareOrdinal` in `src/order.ts` of `rush-config-plugin` (source of truth), `rush-fallow-plugin` and `rush-sbom-plugin` | `scripts/family-conventions.test.mjs`: the copies are byte-identical; no shipped source calls `localeCompare` or `Intl.Collator`; and in a child process under `LC_ALL=cs_CZ.UTF-8` every copy orders a corpus by code unit (the test fails by name if Czech collation did not take effect) | `rush-worktree-plugin` and `rush-oxfmt-plugin` sort no strings into their output, and `rush-operation-priority-plugin` sorts only by number, so they carry no copy; the ban still covers them |
+| Temp directories in tests | `realTmpDir(prefix)` in `rush-config-plugin` `tests/realTmpDir.ts` (source of truth), `src/testing/realTmpDir.ts` in the other plugins, and `rush-testbed` `harness/realTmpDir.ts` | `scripts/family-conventions.test.mjs`: the copies are byte-identical, and no code in any package (tests, setup files, test helpers) calls `mkdtemp` on the OS temp folder directly | exempt by name in the test, each with its reason: `rush-worktree-plugin` `src/proof.ts` (a throwaway git object store whose path is never compared), three standalone scripts (`rush-fallow-plugin` `src/defaultReportDir.property.mjs`, `rush-testbed` `harness/benchmark.mjs` and `harness/worktree-benchmark.mjs`) and every `bench/` script |
+
+Ordering and temp directories have one rule each. Anything that reaches
+output, a plan or a hash is sorted with `compareOrdinal` (UTF-16 code units),
+because `localeCompare` follows the process locale. A test takes its temp
+directories from `realTmpDir()`, which returns the physical path: on macOS the
+temp folder is reached through `/var` -> `/private/var`, and code that resolves
+paths reports the physical spelling.
 
 Discovery notes: `rush-sbom-plugin`, `rush-fallow-plugin` and `rush-config-plugin` return the
 nearest ancestor that contains `rush.json`. `rush-worktree-plugin` asks git for the
@@ -93,21 +102,25 @@ processes. Windows quoting is part of that seam.
    registers; state which and why in the pull request.
 6. If you spawn processes: keep an injectable runner seam, and quote Windows
    arguments by the pinned policy.
-7. CLI contract: `2` is the usage and configuration exit code across the
+7. If you sort strings for output, copy `rush-config-plugin/src/order.ts` to
+   your `src/order.ts`. If your tests need temp directories, copy
+   `rush-config-plugin/tests/realTmpDir.ts` beside them. Copy the files
+   whole; the family test compares bytes.
+8. CLI contract: `2` is the usage and configuration exit code across the
    family, `0` is success. Other codes are per package and belong in the
    README. `-h` and `--help` print a help block and exit `0`.
-8. If you contribute a `globalPlugin` command: Rush resets the exit code to
+9. If you contribute a `globalPlugin` command: Rush resets the exit code to
    `0` when the hook returns, so report a nonzero code by setting
    `process.exitCode` and throwing `AlreadyReportedError` from a verbatim copy
    of `src/alreadyReportedError.ts`. Check it in the plugin test against the
    real class from `@rushstack/node-core-library` as a devDependency, never a
    runtime one.
-9. Declare no `optionsSchema` in the manifest. With one, Rush refuses the
+10. Declare no `optionsSchema` in the manifest. With one, Rush refuses the
    plugin's commands until the options file exists, and a plugin without
    `associatedCommands` breaks every Rush command; Rush also rejects a wrong
    value itself with exit `1`. Make the file optional, check it in the plugin,
    and report problems as a configuration error (`2`).
-10. Add a change file and run the gates listed in `CONTRIBUTING.md`.
+11. Add a change file and run the gates listed in `CONTRIBUTING.md`.
 
 ## How pins work
 
@@ -128,6 +141,11 @@ Three shapes:
   between the local implementation and the frozen copy; a change to the real
   sibling passes silently. The `report.test.ts` sanitizer block uses this
   shape; converting it to source-text evaluation is a follow-up.
+- Byte-identical copy: `scripts/family-conventions.test.mjs`, outside every
+  workspace package, reads each copy of a small helper as text and compares
+  its bytes with the source of truth. It imports nothing. Use it for helpers
+  short enough to copy whole: change the source of truth, then copy it over.
+  CI runs it in every `unit` leg and before every release pack.
 
 Name the failure the pin prevents in the test header (the family test
 doctrine: identify the failure class, avoid duplicate assertions).
