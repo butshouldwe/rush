@@ -1,7 +1,8 @@
+import { DEFAULT_NAMES, optionsFileFor } from './names.js';
 import type { PluginOptions } from './types.js';
 
-/** Where Rush reads this plugin's options, relative to the folder that holds `rush.json`. */
-export const OPTIONS_FILE = 'common/config/rush-plugins/rush-oxfmt-plugin.json';
+/** Where Rush reads the default entry's options, relative to the folder that holds `rush.json`. */
+export const OPTIONS_FILE = optionsFileFor(DEFAULT_NAMES.pluginName);
 
 export type OptionsResult =
   | { readonly ok: true; readonly options: PluginOptions }

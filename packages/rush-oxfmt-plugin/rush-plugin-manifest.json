@@ -7,6 +7,13 @@
       "entryPoint": "./dist/plugin.cjs",
       "associatedCommands": ["oxfmt", "oxfmt-check"],
       "commandLineJsonFilePath": "./command-line.json"
+    },
+    {
+      "pluginName": "rush-oxfmt-plugin-alternate-names",
+      "description": "The same plugin as `rush oxfmt-plugin` and `rush oxfmt-plugin-check`, for a repo whose own command-line.json already defines `oxfmt` or `oxfmt-check`.",
+      "entryPoint": "./dist/plugin-alternate-names.cjs",
+      "associatedCommands": ["oxfmt-plugin", "oxfmt-plugin-check"],
+      "commandLineJsonFilePath": "./command-line.alternate-names.json"
     }
   ]
 }

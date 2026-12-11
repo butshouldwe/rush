@@ -4,8 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { AlreadyReportedError as RushAlreadyReportedError } from '@rushstack/node-core-library';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ALREADY_REPORTED_ERROR_UUID, AlreadyReportedError } from './alreadyReportedError.js';
+import { ALTERNATE_NAMES, DEFAULT_NAMES, optionsFileFor, type CommandNames } from './names.js';
 import { OPTIONS_FILE } from './options.js';
-import { COMMANDS, RushOxfmtPlugin, runCommand } from './plugin.js';
+import { COMMANDS, RushOxfmtPlugin, commandsFor, runCommand } from './plugin.js';
+import RushOxfmtPluginAlternateNames from './pluginAlternateNames.js';
 import { MESSY_TS, TestRepo, captureIo } from './testRepo.js';
 import { ExitCode } from './types.js';
 
@@ -26,56 +28,117 @@ describe('AlreadyReportedError interop (parity pin with @rushstack/node-core-lib
   });
 });
 
-// Failure class: command-line.json, the manifest and the code disagree about
+interface CommandLineJson {
+  commands: Array<Record<string, unknown> & { name: string; description: string }>;
+  parameters: Array<{ longName: string; description: string; associatedCommands: string[] }>;
+}
+
+/** One manifest entry per set of names. Rush registers a plugin by `pluginName`. */
+const ENTRIES: ReadonlyArray<{ names: CommandNames; entryPoint: string; commandLine: string }> = [
+  { names: DEFAULT_NAMES, entryPoint: './dist/plugin.cjs', commandLine: 'command-line.json' },
+  {
+    names: ALTERNATE_NAMES,
+    entryPoint: './dist/plugin-alternate-names.cjs',
+    commandLine: 'command-line.alternate-names.json',
+  },
+];
+
+// Failure class: a command-line file, the manifest and the code disagree about
 // which commands exist, so Rush either never loads the plugin for a command or
 // fails with "no plugin called setHandled()".
 describe('published contract', () => {
   const manifest = readJson('rush-plugin-manifest.json') as {
     plugins: Array<Record<string, unknown>>;
   };
-  const commandLine = readJson('command-line.json') as {
-    commands: Array<Record<string, unknown>>;
-    parameters: Array<{ longName: string; associatedCommands: string[] }>;
+  const pkg = readJson('package.json') as {
+    files: string[];
+    dependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
   };
-  const plugin = manifest.plugins[0]!;
 
-  it('declares exactly the commands the code handles, all as globalPlugin commands', () => {
-    const names = commandLine.commands.map((command) => command.name);
-    expect(names.toSorted()).toEqual(Object.keys(COMMANDS).toSorted());
-    expect((plugin.associatedCommands as string[]).toSorted()).toEqual(names.toSorted());
-    for (const command of commandLine.commands) {
-      expect(command.commandKind).toBe('globalPlugin');
-      expect(command).not.toHaveProperty('shellCommand');
-    }
+  it('has one manifest entry per set of names, and no other', () => {
+    expect(manifest.plugins.map((plugin) => plugin.pluginName)).toEqual(
+      ENTRIES.map((entry) => entry.names.pluginName),
+    );
   });
 
-  it('offers every parameter to every command', () => {
-    for (const parameter of commandLine.parameters) {
-      expect(parameter.associatedCommands.toSorted(), parameter.longName).toEqual(
-        Object.keys(COMMANDS).toSorted(),
-      );
-    }
+  it('gives the two entries no command name in common', () => {
+    const [first, second] = ENTRIES.map((entry) => Object.keys(commandsFor(entry.names)));
+    expect(first!.filter((name) => second!.includes(name))).toEqual([]);
   });
 
-  it('points at files the package publishes', () => {
-    const pkg = readJson('package.json') as { files: string[] };
-    expect(plugin.pluginName).toBe('rush-oxfmt-plugin');
-    expect(plugin.entryPoint).toBe('./dist/plugin.cjs');
-    expect(pkg.files).toEqual(expect.arrayContaining(['dist', 'command-line.json']));
+  describe.each(ENTRIES)('$names.pluginName', ({ names, entryPoint, commandLine: file }) => {
+    const plugin = manifest.plugins.find((entry) => entry.pluginName === names.pluginName)!;
+    const commandLine = readJson(file) as unknown as CommandLineJson;
+    const handled = Object.keys(commandsFor(names)).toSorted();
+
+    it('declares exactly the commands the code handles, all as globalPlugin commands', () => {
+      const declared = commandLine.commands.map((command) => command.name);
+      expect(declared.toSorted()).toEqual(handled);
+      expect((plugin.associatedCommands as string[]).toSorted()).toEqual(handled);
+      for (const command of commandLine.commands) {
+        expect(command.commandKind).toBe('globalPlugin');
+        expect(command).not.toHaveProperty('shellCommand');
+      }
+    });
+
+    it('offers every parameter to every command', () => {
+      for (const parameter of commandLine.parameters) {
+        expect(parameter.associatedCommands.toSorted(), parameter.longName).toEqual(handled);
+      }
+    });
+
+    it('points at files the package publishes', () => {
+      expect(plugin.entryPoint).toBe(entryPoint);
+      expect(plugin.commandLineJsonFilePath).toBe(`./${file}`);
+      expect(pkg.files).toEqual(expect.arrayContaining(['dist', file]));
+    });
+
+    it('names its own options file in the --base description', () => {
+      const base = commandLine.parameters.find((parameter) => parameter.longName === '--base')!;
+      expect(base.description).toContain(optionsFileFor(names.pluginName));
+    });
+
+    // Failure class: with an optionsSchema, Rush refuses both commands until the
+    // options file exists, and rejects a wrong value itself with exit 1 instead
+    // of the family's configuration exit code 2.
+    it('declares no optionsSchema, so the plugin checks its own options', () => {
+      expect(plugin).not.toHaveProperty('optionsSchema');
+    });
   });
 
-  // Failure class: with an optionsSchema, Rush refuses both commands until the
-  // options file exists, and rejects a wrong value itself with exit 1 instead
-  // of the family's configuration exit code 2.
-  it('declares no optionsSchema, so the plugin checks its own options', () => {
-    expect(plugin).not.toHaveProperty('optionsSchema');
+  // Failure class: a fix lands in one command-line file and not the other, so
+  // the two entries describe or scope the same commands differently.
+  it('keeps the alternate command-line file in step with the default one', () => {
+    const rename: Record<string, string> = {
+      [DEFAULT_NAMES.format]: ALTERNATE_NAMES.format,
+      [DEFAULT_NAMES.check]: ALTERNATE_NAMES.check,
+    };
+    const text = (value: string) =>
+      value
+        .replaceAll(`\`rush ${DEFAULT_NAMES.format}\``, `\`rush ${ALTERNATE_NAMES.format}\``)
+        .replaceAll(
+          optionsFileFor(DEFAULT_NAMES.pluginName),
+          optionsFileFor(ALTERNATE_NAMES.pluginName),
+        );
+    const fromDefault = readJson('command-line.json') as unknown as CommandLineJson;
+    const expected = {
+      ...fromDefault,
+      commands: fromDefault.commands.map((command) => ({
+        ...command,
+        name: rename[command.name] ?? command.name,
+        description: text(command.description),
+      })),
+      parameters: fromDefault.parameters.map((parameter) => ({
+        ...parameter,
+        description: text(parameter.description),
+        associatedCommands: parameter.associatedCommands.map((name) => rename[name] ?? name),
+      })),
+    };
+    expect(readJson('command-line.alternate-names.json')).toEqual(expected);
   });
 
   it('keeps oxfmt a peer, never a pinned dependency', () => {
-    const pkg = readJson('package.json') as {
-      dependencies?: Record<string, string>;
-      peerDependencies?: Record<string, string>;
-    };
     expect(pkg.dependencies?.oxfmt).toBeUndefined();
     expect(pkg.peerDependencies?.oxfmt).toMatch(/^>=0\.67\.0/);
   });
@@ -84,25 +147,31 @@ describe('published contract', () => {
 /** A stand-in for the slice of RushSession and IGlobalCommand the plugin touches. */
 function fakeSession() {
   const taps = new Map<string, (command: unknown) => Promise<void>>();
+  const tappedAs = new Set<string>();
+  const loggers = new Set<string>();
   const lines: string[] = [];
   const session = {
     hooks: {
       runGlobalCustomCommand: {
         for: (name: string) => ({
-          tapPromise: (_plugin: string, fn: (command: unknown) => Promise<void>) => {
+          tapPromise: (plugin: string, fn: (command: unknown) => Promise<void>) => {
+            tappedAs.add(plugin);
             taps.set(name, fn);
           },
         }),
       },
     },
-    getLogger: () => ({
-      terminal: {
-        writeLine: (line: string) => lines.push(line),
-        writeErrorLine: (line: string) => lines.push(line),
-      },
-    }),
+    getLogger: (name: string) => (
+      loggers.add(name),
+      {
+        terminal: {
+          writeLine: (line: string) => lines.push(line),
+          writeErrorLine: (line: string) => lines.push(line),
+        },
+      }
+    ),
   };
-  return { session, taps, lines };
+  return { session, taps, tappedAs, loggers, lines };
 }
 
 function fakeCommand(values: Record<string, unknown>) {
@@ -196,6 +265,84 @@ describe('RushOxfmtPlugin', () => {
       fakeCommand({ '--staged': false, '--changed': false, '--base': 'HEAD' }),
     );
     expect(lines.join('\n')).toContain('since HEAD');
+  });
+});
+
+describe('RushOxfmtPluginAlternateNames', () => {
+  const repos: TestRepo[] = [];
+  const savedExitCode = process.exitCode;
+  afterEach(() => {
+    for (const repo of repos.splice(0)) repo.dispose();
+    process.exitCode = savedExitCode;
+  });
+
+  function apply(repoRoot: string, options: unknown = {}) {
+    const fake = fakeSession();
+    const rushConfiguration = { rushJsonFolder: repoRoot } as never;
+    new RushOxfmtPluginAlternateNames(options).apply(fake.session as never, rushConfiguration);
+    return fake;
+  }
+
+  it('is the manifest entry Rush registers by its own pluginName', () => {
+    expect(new RushOxfmtPluginAlternateNames().pluginName).toBe(ALTERNATE_NAMES.pluginName);
+    expect(new RushOxfmtPlugin().pluginName).toBe(DEFAULT_NAMES.pluginName);
+  });
+
+  it('taps only its own command names, so it can sit beside a repo-defined oxfmt', () => {
+    const { taps, tappedAs } = apply('/nowhere');
+    expect([...taps.keys()].toSorted()).toEqual(['oxfmt-plugin', 'oxfmt-plugin-check']);
+    expect(tappedAs).toEqual(new Set([ALTERNATE_NAMES.pluginName]));
+  });
+
+  it('points an unformatted check at its own format command', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.write('a.ts', MESSY_TS);
+    for (const [Plugin, check, hint] of [
+      [
+        RushOxfmtPluginAlternateNames,
+        'oxfmt-plugin-check',
+        'Run `rush oxfmt-plugin` to format them.',
+      ],
+      [RushOxfmtPlugin, 'oxfmt-check', 'Run `rush oxfmt` to format them.'],
+    ] as const) {
+      const fake = fakeSession();
+      new Plugin({}).apply(fake.session as never, { rushJsonFolder: repo.root } as never);
+      const failure = fake.taps.get(check)!(fakeCommand({ '--staged': false, '--changed': false }));
+      await expect(failure).rejects.toBeInstanceOf(RushAlreadyReportedError);
+      expect(process.exitCode).toBe(ExitCode.Unformatted);
+      expect(fake.lines).toContain(hint);
+      expect(fake.loggers).toEqual(new Set([new Plugin().pluginName]));
+    }
+  });
+
+  it('names its own options file when the options are not valid', async () => {
+    const { taps, lines } = apply('/nowhere', { excludes: ['dist/**'] });
+    const failure = taps.get('oxfmt-plugin-check')!(
+      fakeCommand({ '--staged': false, '--changed': false }),
+    );
+    await expect(failure).rejects.toBeInstanceOf(RushAlreadyReportedError);
+    expect(process.exitCode).toBe(ExitCode.Usage);
+    const output = lines.join('\n');
+    expect(output).toContain(
+      'rush-oxfmt-plugin: common/config/rush-plugins/rush-oxfmt-plugin-alternate-names.json is not valid',
+    );
+    expect(output).not.toContain(`${OPTIONS_FILE} `);
+  });
+
+  it('names its own options file when --changed has no base ref', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.commitAll();
+    const { taps, lines } = apply(repo.root);
+    const failure = taps.get('oxfmt-plugin')!(
+      fakeCommand({ '--staged': false, '--changed': true }),
+    );
+    await expect(failure).rejects.toBeInstanceOf(RushAlreadyReportedError);
+    expect(process.exitCode).toBe(ExitCode.Usage);
+    expect(lines.join('\n')).toContain(
+      'set "baseRef" in common/config/rush-plugins/rush-oxfmt-plugin-alternate-names.json',
+    );
   });
 });
 

@@ -20,4 +20,14 @@ export default defineConfig([
     clean: false,
     logLevel: 'error',
   },
+  {
+    // The manifest's second entry, with other command names. Its own block, so
+    // it is one self-contained file too rather than a chunk shared with the first.
+    entry: { 'plugin-alternate-names': 'src/pluginAlternateNames.ts' },
+    format: 'cjs',
+    platform: 'node',
+    dts: false,
+    clean: false,
+    logLevel: 'error',
+  },
 ]);

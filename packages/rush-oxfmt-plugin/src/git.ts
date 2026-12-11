@@ -1,4 +1,5 @@
 import { chunkArgs } from './chunk.js';
+import { DEFAULT_NAMES, optionsFileFor } from './names.js';
 import { ExitCode, OxfmtPluginError, type ProcessRunner } from './types.js';
 
 /** Regular files only: symlinks (120000) and submodules (160000) are never formatted. */
@@ -109,12 +110,14 @@ export class Git {
    * configured `baseRef`, else the remote default branch that `origin/HEAD`
    * points at. Never fetches: a run must not touch the network.
    */
-  mergeBase(explicit: string | undefined): { base: string; mergeBase: string } {
+  mergeBase(
+    explicit: string | undefined,
+    optionsFile: string = optionsFileFor(DEFAULT_NAMES.pluginName),
+  ): { base: string; mergeBase: string } {
     const base = explicit ?? this.tryRun(['rev-parse', '--abbrev-ref', 'origin/HEAD']);
     if (!base || base === 'origin/HEAD') {
       throw new OxfmtPluginError(
-        'No base ref for --changed. Pass --base <ref>, set "baseRef" in ' +
-          'common/config/rush-plugins/rush-oxfmt-plugin.json, or run ' +
+        `No base ref for --changed. Pass --base <ref>, set "baseRef" in ${optionsFile}, or run ` +
           '`git remote set-head origin --auto`.',
       );
     }

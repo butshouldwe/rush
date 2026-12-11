@@ -108,6 +108,61 @@ Then run `rush update-autoinstaller --name rush-plugins` and `rush update`. Rush
 plugin manifests on update. Configure oxfmt itself as usual, with `.oxfmtrc.json`,
 `.prettierignore` and `ignorePatterns`; the plugin passes no formatting options of its own.
 
+### When the repo already has an `oxfmt` command
+
+Many repos already have a command named `oxfmt` in `common/config/rush/command-line.json`,
+often one that a pre-commit hook calls. Rush registers the repo's own commands first and
+refuses a plugin command whose name is taken. The first `rush update` after the install
+still succeeds, because it is the one that copies the plugin's manifest. From then on every
+Rush command fails, `rush update` and `rush install` included:
+
+```text
+ERROR: Error from plugin rush-oxfmt-plugin by @butshouldwe/rush-oxfmt-plugin:
+Error: command-line.json defines a command "oxfmt" using a name that already exists
+```
+
+A command named `oxfmt-check` collides the same way; `oxfmt:check` does not. Rush takes a
+plugin's command names from the package, never from the repo, so the package ships a second
+entry for this case. Pick one of two paths.
+
+**Run beside the old command.** Register the entry `rush-oxfmt-plugin-alternate-names`
+instead of `rush-oxfmt-plugin`. It is the same plugin, under the names `rush oxfmt-plugin`
+and `rush oxfmt-plugin-check`, so nothing collides and callers can move one at a time:
+
+```jsonc
+// common/config/rush/rush-plugins.json
+{
+  "plugins": [
+    {
+      "packageName": "@butshouldwe/rush-oxfmt-plugin",
+      "pluginName": "rush-oxfmt-plugin-alternate-names",
+      "autoinstallerName": "rush-plugins"
+    }
+  ]
+}
+```
+
+Rush names the options file after the entry, so this one reads
+`common/config/rush-plugins/rush-oxfmt-plugin-alternate-names.json`. A repository that is
+already failing recovers the same way: change `pluginName` and run `rush update`.
+
+**Swap in one change.** To take the names `rush oxfmt` and `rush oxfmt-check`:
+
+1. Install and register `rush-oxfmt-plugin` as above.
+2. Delete the old `oxfmt` command from `command-line.json`. Remove `oxfmt` from the
+   `associatedCommands` of each parameter that lists it, and delete the parameters that no
+   other command uses. A parameter still associated with the deleted command fails every
+   Rush command too: `defines a parameter "…" that is associated with a command "oxfmt"
+   that is not defined in this file`.
+3. Change each caller of the old command (the pre-commit hook, setup scripts, docs) from
+   `rush oxfmt` to `rush oxfmt --staged`, if the old command formatted staged files. A bare
+   `rush oxfmt` formats the whole repository, untracked files included, so a caller you
+   miss does not fail. It rewrites files that were never staged.
+
+To finish a move that started beside the old command, do steps 2 and 3, change `pluginName`
+back to `rush-oxfmt-plugin`, rename the options file to match, and move callers from
+`rush oxfmt-plugin` to `rush oxfmt`.
+
 ## Use
 
 | Command | Scope | What it does |
@@ -162,8 +217,9 @@ repository stays formatted.
 
 ## Configure
 
-`common/config/rush-plugins/rush-oxfmt-plugin.json`, optional. Every option is optional
-too:
+`common/config/rush-plugins/rush-oxfmt-plugin.json`, optional, or
+`rush-oxfmt-plugin-alternate-names.json` beside it for the
+[alternate entry](#when-the-repo-already-has-an-oxfmt-command). Every option is optional too:
 
 | Option | Default | Meaning |
 |---|---|---|
