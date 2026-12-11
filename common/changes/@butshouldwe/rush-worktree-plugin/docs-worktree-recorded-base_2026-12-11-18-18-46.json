@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Document the recorded base (branch.<name>.worktreeBase and branch.<name>.worktreeBaseOid) as a stable interface: what each key holds, when create writes it and worktree-remove unsets it, and how to read it from a rebase or preflight script. `rush worktree-remove --help` no longer says it runs `git worktree prune`, which it has not done since 0.5.0.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}
