@@ -1,16 +1,24 @@
 name: Version
 
-# Turn the pending change files into one version bump on a new branch. A
-# maintainer opens the pull request from the link in the run summary: a push
-# made with GITHUB_TOKEN starts no workflow, and pull requests opened by a
-# person run CI as usual. Publishing stays a separate dispatch of Publish once
-# the bump is on main. See docs/NPM-RELEASE.md.
+# Keeps one pull request, "Version packages", in step with the change files
+# pending on main. Merging it bumps the versions and changelogs; the Publish
+# workflow then stages them on npm, and a maintainer approves them there. See
+# docs/NPM-RELEASE.md.
 #
-# Two jobs, so the token that can push never meets project code: `bump`
+# Two jobs, so a token that can write never meets project code: `bump`
 # installs dependencies and runs Rush with a read-only token and no stored
-# credentials, and hands over a patch; `push` runs no project code, applies the
-# patch only if it touches version files, and pushes the branch.
+# credentials, and hands over a patch and the pull request body; `push` runs
+# no project code, applies the patch only if it touches version files, and
+# only then mints the butshouldwe-release App token to push release/next and
+# open or update the pull request. A push made with the workflow's own token
+# would start no CI on that pull request; the App's push does.
+#
+# No bump loop: the bump consumes the change files, so the push that merging
+# the version pull request makes finds nothing to bump. release/next is never
+# a trigger.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -43,23 +51,25 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - name: Bump versions from the change files
         run: node scripts/version-bump.mjs --summary "$GITHUB_STEP_SUMMARY"
-      - name: Record the bump as a patch
+      - name: Record the bump as a patch, with the pull request body
         id: patch
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/version-bump"
+          node scripts/version-pr-body.mjs > "$RUNNER_TEMP/version-bump/pr-body.md"
           git add -A
           if git diff --cached --quiet; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
             echo 'Nothing to release: no change file asks for a bump.' >> "$GITHUB_STEP_SUMMARY"
           else
-            git diff --cached --binary > "$RUNNER_TEMP/version-bump.patch"
+            git diff --cached --binary > "$RUNNER_TEMP/version-bump/version-bump.patch"
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
       - if: ${{ steps.patch.outputs.changed == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: version-bump
-          path: ${{ runner.temp }}/version-bump.patch
+          path: ${{ runner.temp }}/version-bump/
           retention-days: 1
           if-no-files-found: error
 
@@ -68,15 +78,12 @@ jobs:
     if: ${{ needs.bump.outputs.changed == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      # Push the release/version-* branch. main stays behind its ruleset.
-      contents: write
+    # The workflow's own token gets nothing here; the App token below writes.
+    permissions: {}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The push below uses these credentials. This job installs nothing
-          # and runs no project code: only git, on the patch from `bump`.
-          persist-credentials: true
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: version-bump
@@ -98,18 +105,63 @@ jobs:
             echo "the bump changed a file a version bump never changes: $status $file" >&2
             exit 1
           done < "$RUNNER_TEMP/version-bump-paths"
-      - name: Push the version branch
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Push release/next and open or update the pull request
         env:
-          BRANCH: release/version-${{ github.run_number }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
         run: |
           set -euo pipefail
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git switch -c "$BRANCH"
-          git commit -m "Version the packages from their change files"
-          git push origin "HEAD:refs/heads/$BRANCH"
-          {
-            echo
-            echo "Pushed \`$BRANCH\`. Open the pull request against \`main\`:"
-            echo "https://github.com/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
-          } >> "$GITHUB_STEP_SUMMARY"
+          bot_id=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          git switch -C release/next
+          git -c user.name="${APP_SLUG}[bot]" \
+              -c user.email="${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com" \
+              commit -q -m "Version the packages from their change files"
+          # The checkout holds no credential; hand this one push the App token.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push --force origin HEAD:refs/heads/release/next
+          body="$RUNNER_TEMP/version-bump/pr-body.md"
+          number=$(gh pr list --head release/next --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "Version packages" --body-file "$body"
+          else
+            gh pr create --head release/next --base main --title "Version packages" --body-file "$body"
+          fi
+          echo "Version packages pull request: $(gh pr view release/next --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
+
+  close:
+    needs: bump
+    if: ${{ needs.bump.outputs.changed == 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Close the version pull request when nothing is pending
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          number=$(gh pr list --head release/next --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr close "$number" --delete-branch \
+              --comment "No change file on main asks for a version bump, so there is nothing to version."
+          else
+            echo "no open version pull request"
+          fi
