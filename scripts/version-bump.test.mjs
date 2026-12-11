@@ -126,29 +126,43 @@ test('the SBOM goldens record the tool version as a placeholder', () => {
   }
 });
 
-test('the Version workflow is dispatch-only, main-only, and can push a branch and nothing more', () => {
+test('the Version workflow runs on main, and only a job that runs no project code can write', () => {
   const text = readFileSync(join(root, '.github/workflows/version.yml'), 'utf8');
   const on = /^on:\n((?: {2}.*\n)+)/m.exec(text);
   assert.ok(on, 'on: block');
-  assert.equal(on[1].trim(), 'workflow_dispatch:');
+  assert.equal(on[1], '  push:\n    branches: [main]\n  workflow_dispatch:\n');
   assert.match(text, /^permissions: \{\}$/m);
   assert.match(text, /if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/);
-  assert.doesNotMatch(text, /secrets\.|id-token|pull_request|--force/);
+  assert.doesNotMatch(text, /id-token|pull_request_target|GITHUB_TOKEN|github\.token|persist-credentials: true/);
   for (const m of text.matchAll(/uses: ([^\s]+)/g)) assert.match(m[1], /@[0-9a-f]{40}$/, m[1]);
+  assert.deepEqual([...new Set(text.match(/secrets\.[A-Z_]+/g))].sort(), [
+    'secrets.RELEASE_APP_ID',
+    'secrets.RELEASE_APP_PRIVATE_KEY',
+  ]);
 
-  // The job that runs project code cannot push; the job that pushes runs none.
-  const [, bump, push] = /\n {2}bump:\n([\s\S]*?)\n {2}push:\n([\s\S]*)$/.exec(text) ?? [];
-  assert.ok(bump && push, 'two jobs, bump then push');
+  // The job that runs project code holds no write token; the jobs that hold
+  // the App token run none.
+  const [, bump, push, close] = /\n {2}bump:\n([\s\S]*?)\n {2}push:\n([\s\S]*?)\n {2}close:\n([\s\S]*)$/.exec(text) ?? [];
+  assert.ok(bump && push && close, 'three jobs: bump, push, close');
   const grants = (job) => [...job.matchAll(/^ {6}([a-z-]+): (read|write)$/gm)].map((m) => `${m[1]}: ${m[2]}`);
   assert.deepEqual(grants(bump), ['contents: read']);
-  assert.deepEqual(grants(push), ['contents: write']);
+  assert.match(push, /^ {4}permissions: \{\}$/m);
+  assert.match(close, /^ {4}permissions: \{\}$/m);
+  assert.doesNotMatch(bump, /secrets\.|create-github-app-token/);
   assert.match(bump, /persist-credentials: false/);
   assert.match(bump, /install-run-rush\.js install/);
   assert.match(bump, /node scripts\/version-bump\.mjs/);
-  assert.doesNotMatch(push, /install-run-rush|\bnode\b|\bnpm\b|\bpnpm\b|setup-node/);
+  assert.match(bump, /node scripts\/version-pr-body\.mjs/);
+  for (const job of [push, close]) {
+    assert.doesNotMatch(job, /install-run-rush|\bnode\b|\bnpm\b|\bpnpm\b|setup-node/);
+  }
   assert.match(push, /needs: bump/);
-  const pushes = [...push.matchAll(/git push .*$/gm)].map((m) => m[0].trim());
-  assert.deepEqual(pushes, ['git push origin "HEAD:refs/heads/$BRANCH"']);
-  assert.match(push, /BRANCH: release\/version-\$\{\{ github\.run_number \}\}/);
-  assert.match(push, /a version bump never changes/);
+  assert.match(close, /needs: bump/);
+  // The App token is minted only after the patch passed the version-file check.
+  assert.ok(push.indexOf('a version bump never changes') < push.indexOf('create-github-app-token'));
+  const pushes = [...push.matchAll(/\bpush --force .*$/gm)].map((m) => m[0].trim());
+  assert.deepEqual(pushes, ['push --force origin HEAD:refs/heads/release/next']);
+  assert.match(push, /::add-mask::\$auth/);
+  assert.match(push, /--title "Version packages"/);
+  assert.match(close, /gh pr close "\$number" --delete-branch/);
 });

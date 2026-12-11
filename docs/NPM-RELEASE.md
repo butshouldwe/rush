@@ -1,212 +1,237 @@
 # Public npm release
 
-The npm registry is the record of what is published. The Publish workflow
-processes this repository's packages in this order:
+The npm registry is the record of what is published. A release is two human
+steps and no dispatching:
 
-1. `@butshouldwe/rush-config-plugin`
-2. `@butshouldwe/rush-fallow-plugin`
-3. `@butshouldwe/rush-sbom-plugin`
-4. `@butshouldwe/rush-worktree-plugin`
-5. `@butshouldwe/rush-oxfmt-plugin`
-6. `@butshouldwe/rush-operation-priority-plugin`
+1. Merge the **Version packages** pull request.
+2. Approve the staged versions on npm with 2FA.
 
-The first four names replace `@butshouldwe/config-rush`, `@butshouldwe/fallow-rush`,
-`@butshouldwe/sbom-rush` and `@butshouldwe/worktree-rush`. Until a package
-exists on npm under its current name, do not dispatch a live (`dry_run: false`)
-release that includes it. The job publishes the packages in order; a package
-without a published version and trusted publisher can fail after the earlier
-packages are already public. Complete the first-publish steps below first.
+Everything between those is automatic:
 
-## Protect the release environment
+```text
+change files on main
+  -> Version workflow keeps one "Version packages" PR (branch release/next)
+       bump:  scripts/version-bump.mjs, read-only token, no stored credential
+       push:  no project code; version files only; then the App pushes and opens the PR
+  -> you merge it (bumps package.json, CHANGELOG.json, CHANGELOG.md)
+  -> Publish workflow runs on the merged CHANGELOG.json
+       plan:    release-npm.mjs pending lists package.json versions npm lacks
+       build:   test, pack, record exact bytes, inspect
+       publish: npm stage publish with OIDC and provenance (environment npm-release)
+  -> you approve each staged version on npm with 2FA   <- the release gate
+  -> Verify staged release (daily) checks the approved versions are public
+     with the inspected bytes, and goes red if one waits more than 48 hours
+```
 
-1. Verify that this GitHub repository is public. GitHub Actions cannot generate
-   npm provenance from a private repository.
-2. In Settings > Environments, create `npm-release`. Verify the release
-   approver's GitHub account and add it as a required reviewer.
-3. Stop if the repository plan cannot enforce a required reviewer. Naming an
-   environment in the workflow does not enforce reviewer approval.
-4. Set deployment branches to selected branches and allow only `main`. Disable
-   administrator bypass. Enable prevent self-review when a separate maintainer
-   dispatches releases. Leave it off only if the same maintainer must dispatch
-   and approve.
-5. Check repository, organization, and environment secrets. Do not store or
-   pass `NPM_TOKEN`, `NODE_AUTH_TOKEN`, or any other npm write token.
+The six packages, in release order: `rush-config-plugin`, `rush-fallow-plugin`,
+`rush-sbom-plugin`, `rush-worktree-plugin`, `rush-oxfmt-plugin`,
+`rush-operation-priority-plugin` (all under `@butshouldwe/`, directories under
+`packages/`).
 
-## Inspect a dry run
+## Each release
 
-1. Dispatch **Publish** from `main` with `dry_run: true` and `packages`
-   naming only the approved package directories. The input is a
-   space-separated list; the default is all six. For a package's first
-   release under its current name, name only that package's directory, for
-   example `packages/rush-worktree-plugin`. The build job has no
-   OIDC permission. A dry run does not publish to npm or prove publish
-   authorization or reviewer enforcement. It verifies an existing version's
-   bytes and skips it, so an already-published package does not fail the run.
-2. Download the `npm-release` artifact from that run. Extract it into an empty
-   directory. Read `manifest.json` and `SHA256SUMS`. Compare the package names
-   and versions with the approved release.
-3. Run `sha256sum -c SHA256SUMS` from the extracted directory. List each
-   tarball's contents with `tar -tzf`. Stop on a failed checksum, unexpected
-   file, or host path. Use the exact checked tarballs. Do not repack them.
+1. Land changes with change files (`rush change`). A change file of type
+   `none` releases nothing.
+2. The **Version** workflow runs on every push to `main`, in two jobs, so a
+   token that can write never meets project code:
+   - `bump` installs dependencies and runs `scripts/version-bump.mjs` with a
+     read-only token. The script runs `rush version --bump` and checks the
+     result: every package whose change files ask for a bump has a higher
+     version, no other package moved, and no change file is left. It also drops
+     the `.public-export-emails` entries that only the change files used. The
+     job hands over the bump as a patch, with the pull request body
+     (`scripts/version-pr-body.mjs`: each package's old -> new version and its
+     changelog lines).
+   - `push` runs no project code. It applies the patch only if every path is a
+     version file (a plugin's `package.json` and `CHANGELOG.*`, deleted change
+     files, `.public-export-emails`). Only then does it mint the
+     `butshouldwe-release` App token, force-push `release/next` and open or
+     update one pull request titled **Version packages**.
 
-## Publish a package for the first time
-
-A package must exist on npm before you can configure its trusted publisher.
-Publish only packages the release approver has approved. Follow the package
-order above.
-
-1. Use a maintainer's npm account with publish access to the package scope.
-   Enable account 2FA and store recovery codes offline. Do not create an
-   automation token.
-2. In a dedicated shell, use Node 22.14.0 or later and npm 11.5.1 or later.
-   Work in the extracted artifact directory without a project `.npmrc`.
-   Use an empty user config so scoped registry settings cannot override the
-   public registry:
-
-   ```sh
-   export NPM_CONFIG_USERCONFIG="$(mktemp)"
-   export NPM_CONFIG_BROWSER=false
-   npm --version
-   npm login --registry=https://registry.npmjs.org/ --auth-type=web
-   npm whoami --registry=https://registry.npmjs.org/
-   ```
-
-   Open the login URL in a graphical browser. Do not copy the temporary
-   config into a repository or workflow.
-3. Confirm the approved name and version are absent from npm. Stop if that
-   cannot be verified. Set `tarball` to the exact checked file and run:
-
-   ```sh
-   npm publish "$tarball" --ignore-scripts --access=public --registry=https://registry.npmjs.org/
-   ```
-
-   Complete interactive 2FA. Keep one-time codes out of scripts and logs.
-   Do not use `--provenance` for an interactive publish outside GitHub Actions.
-4. Read the released version anonymously from public npm. Verify
-   `dist.integrity` and compare the downloaded tarball's SHA-512 with the
-   checked file. Verify that `latest` points to the intended version, not a
-   staging placeholder. If npm reports that the publish is still processing,
-   retry the anonymous read for at least ten minutes before reporting failure.
-   Do not republish while the outcome is unknown.
-5. Log out and remove the temporary config. If logout fails, resolve it before
-   deleting the config. Close the dedicated shell after cleanup:
-
-   ```sh
-   npm logout --registry=https://registry.npmjs.org/ &&
-     rm -- "$NPM_CONFIG_USERCONFIG" &&
-     unset NPM_CONFIG_USERCONFIG NPM_CONFIG_BROWSER
-   ```
-
-## Configure Trusted Publishing
-
-1. In each package's npm settings, add a GitHub Actions publisher under
-   **Trusted publishing**. Use these values:
-
-   | Field                | Value             |
-   | -------------------- | ----------------- |
-   | Organization or user | `butshouldwe`     |
-   | Repository           | `rush`          |
-   | Workflow filename    | `publish.yml`     |
-   | Environment name     | `npm-release`     |
-   | Allowed actions      | Stage only        |
-
-   Enter the workflow filename, not its path. `npm stage publish` is always
-   allowed; leave direct `npm publish` off. Every release then needs two
-   approvals: the `npm-release` environment in GitHub, and a maintainer's 2FA
-   approval of the staged version on npm. Allow direct publish only while you
-   must use `action: publish`, and turn it off again afterwards.
-2. Under **Publishing access**, select **Require two-factor authentication and
-   disallow tokens**. This blocks traditional publishing tokens but allows
-   Trusted Publishing with OIDC.
-3. Create the publisher when an approved, unpublished version is ready. It
-   expires if its first successful publish does not occur within two days.
-   Recreate an expired publisher before the next approved release. Do not bump
-   a version to test authentication. Verify the binding if the repository
-   changes identity.
-
-## Version the packages
-
-Every pull request that changes a published package adds a change file
-(`rush change`). A release turns all pending change files into new versions
-in one pull request, before anything is published:
-
-1. Dispatch **Version** from `main`. It runs `scripts/version-bump.mjs`,
-   which runs `rush version --bump` and then checks the result: every package
-   whose change files ask for a bump has a higher version, no other package
-   moved, and no change file is left. It also drops the
-   `.public-export-emails` entries that only the change files used. The run
-   summary lists each package's old and new version.
-2. The job pushes the bump to a `release/version-<run number>` branch and
-   links its compare page in the run summary. Open the pull request from that
-   link. A push made with `GITHUB_TOKEN` starts no workflow, so CI runs when
-   you open the pull request.
-3. Review the versions and CHANGELOG entries, and merge it like any other
-   pull request.
-
-From a clean checkout, `node scripts/version-bump.mjs` does the same locally
-and commits nothing.
+   When nothing is pending, a third job closes that pull request. Never edit
+   `release/next` by hand; the next run replaces it. From a clean checkout,
+   `node scripts/version-bump.mjs` does the same bump locally and commits
+   nothing.
+3. Review the pull request (CI runs on it, because the App pushed it) and
+   merge it.
+4. The merge changes `CHANGELOG.json`, which starts **Publish**. Its `plan` job
+   runs `node scripts/release-npm.mjs pending`: every publishable package
+   (`shouldPublish` in `rush.json`) whose current version is not in the
+   registry's list of versions. Dist-tags do not decide: reserved names carry a
+   deprecated `0.0.0-reserved` stub tagged `latest`. Nothing pending finishes
+   green with no build or publish job. A push always stages and never dry-runs.
+5. The `publish` job runs in environment `npm-release` with `id-token: write`
+   and runs `npm stage publish` on the checksummed tarballs from the build job.
+   It prints each stage id. It skips a version already public with the same
+   bytes.
+6. Approve each staged version with 2FA: `npm stage list`,
+   `npm stage view <stage-id>` (or `npm stage download <stage-id>` and compare
+   its sha256 with `SHA256SUMS` in the run's `npm-release` artifact), then
+   `npm stage approve <stage-id>`, or use **Staged Packages** on npmjs.com.
+   Reject anything unexpected with `npm stage reject <stage-id>`.
+7. **Verify staged release** runs daily, read-only, with no OIDC. It takes the
+   newest Publish run that staged versions, downloads the artifact it
+   inspected, and checks each version is public, matches those bytes and has
+   provenance. A version still unapproved is fine for 48 hours after staging,
+   then the run goes red. Nothing staged, or everything approved: green. Run it
+   from the Actions tab right after approving to confirm at once. It can only
+   see a staged release while that run's artifact exists (7 days).
 
 A bump needs no other edit. The testbed fixture references the plugin
 tarballs by unversioned names, and the SBOM goldens record the tool's own
 version as a placeholder. `scripts/version-bump.test.mjs` fails if either
 changes back.
 
-## Release through the workflow
+## One-time setup: the release App (Steve)
 
-`action` chooses what the publish job does. The default, `stage`, runs
-`npm stage publish` (npm 11.15.0 or later; Node 26 ships a newer npm): each
-version is uploaded with provenance but stays private until a maintainer
-approves it with 2FA. `publish` runs a direct `npm publish` and needs a trusted
-publisher that allows it. `verify` runs no publish job and needs no OIDC.
+The Version workflow needs a GitHub App token, because a push made with the
+workflow's own `GITHUB_TOKEN` starts no CI on the pull request, and this
+repository does not let Actions create pull requests.
 
-1. Merge the Version pull request first, so `main` carries the versions you
-   mean to release. Get approval for the version changes and every package in
-   the workflow. Dispatch **Publish** from `main` with `dry_run: false`, `action: stage` and
-   `packages` naming only the approved package directories.
-2. Have the release approver verify the source commit, checks, and artifact
-   from that run before approving the waiting `npm-release` job.
-3. Check the job output. The job installs no project dependencies and runs
-   no package lifecycle scripts. It stages the same checksummed tarballs with
-   OIDC and `--provenance`, and prints each stage id. It skips an existing
-   version only when registry integrity and downloaded bytes match. A skip
-   does not prove OIDC authorization. Unknown registry errors stop the job.
-4. Review and approve each staged version with 2FA: `npm stage list`,
-   `npm stage view <stage-id>` (or `npm stage download <stage-id>` and compare
-   its sha256 with `SHA256SUMS`), then `npm stage approve <stage-id>`, or use
-   **Staged Packages** on npmjs.com. Reject anything you did not expect with
-   `npm stage reject <stage-id>`.
-5. Dispatch **Publish** from `main` with `action: verify` and the same
-   `packages`. The build job repacks, then checks anonymously that each
-   version is public, matches the repacked bytes, and has provenance. A version
-   still waiting for approval fails with "not public yet".
+1. Create a GitHub App named `butshouldwe-release` (organization settings >
+   Developer settings > GitHub Apps > New). Webhook off. Repository
+   permissions: **Contents: Read and write**, **Pull requests: Read and
+   write**, nothing else. Make it installable only on this account.
+2. Generate a private key (a `.pem` file). Note the App ID shown on the App's
+   page.
+3. Install the App on the organization with **Only select repositories**:
+   `rush` and nothing else.
+4. In the `rush` repository, Settings > Secrets and variables > Actions, add
+   repository secrets:
+   - `RELEASE_APP_ID`: the App ID.
+   - `RELEASE_APP_PRIVATE_KEY`: the full text of the `.pem` file.
 
-With `action: publish`, step 3 publishes directly, then waits for each version
-to appear and checks its provenance and downloaded bytes in the same job, and
-steps 4 and 5 do not apply.
+   Delete the local `.pem` afterwards.
+5. If Settings > Actions > General limits allowed actions, allow
+   `actions/create-github-app-token@*` (this repository pins it by commit
+   SHA). The "Allow GitHub Actions to create and approve pull requests" setting
+   is not needed: the App opens the pull request, not `GITHUB_TOKEN`.
+6. Do not add the App as a ruleset or branch-protection bypass actor. It
+   pushes only `release/next`, which must stay unprotected. `main` stays
+   protected: the pull request needs your merge and the usual checks.
+7. Run **Version** once from the Actions tab (Run workflow, branch `main`) and
+   confirm it opens the pull request.
+
+The workflow reads `RELEASE_APP_ID` through the action's `app-id` input, which
+the action marks deprecated in favor of `client-id`. If a later action version
+removes it, store the App's Client ID in the secret instead and switch the
+input to `client-id`.
+
+## Protect the release environment
+
+1. Verify that this GitHub repository is public. GitHub Actions cannot generate
+   npm provenance from a private repository.
+2. In Settings > Environments, create `npm-release`. Set deployment branches
+   to selected branches and allow only `main`. Disable administrator bypass.
+3. Add no required reviewers. The human gate is the npm 2FA approval of each
+   staged version: the trusted publisher allows staging only, so nothing this
+   workflow does is public until a package owner approves it on npm. A GitHub
+   reviewer would be a second approval by the same GitHub account, which adds
+   no independent factor. What keeps the publish job safe is the deployment
+   branch rule (only `main`, which needs a pull request), and approving only
+   the versions listed in the Version packages pull request you merged.
+4. Check repository, organization, and environment secrets. Do not store or
+   pass `NPM_TOKEN`, `NODE_AUTH_TOKEN`, or any other npm write token. The only
+   secrets this repository's workflows read are `RELEASE_APP_ID` and
+   `RELEASE_APP_PRIVATE_KEY`, and only the Version workflow reads them.
+
+## Configure Trusted Publishing
+
+Per package, in its npm settings under **Trusted publishing**, add a GitHub
+Actions publisher:
+
+| Field                | Value         |
+| -------------------- | ------------- |
+| Organization or user | `butshouldwe` |
+| Repository           | `rush`        |
+| Workflow filename    | `publish.yml` |
+| Environment name     | `npm-release` |
+| Allowed actions      | Stage only    |
+
+Enter the workflow filename, not its path. The job that calls npm must stay in
+`publish.yml` and in environment `npm-release`, or npm refuses it.
+`npm stage publish` is always allowed; leave direct `npm publish` off. Under
+**Publishing access**, select **Require two-factor authentication and disallow
+tokens**. A new publisher expires if its first successful publish does not
+happen within two days: configure it just before the package's first release.
+
+## Add a new package
+
+A package must exist on npm before it can be bound to trusted publishing, so
+the first release of a new name needs two one-time commands from a package
+owner, run on their own machine with their own npm login:
+
+1. Add the package (`"shouldPublish": true` in `rush.json`, the `plugins`
+   version policy, a change file).
+2. Claim the name with a code-free, deprecated stub. This is safe at any time:
+
+   ```sh
+   scripts/npm-new-package.sh reserve <pkg>
+   ```
+
+3. Shortly before its first release, bind trusted publishing (stage only) and
+   require 2FA:
+
+   ```sh
+   scripts/npm-new-package.sh trust <pkg>
+   ```
+
+   `<pkg>` is the directory name, for example `rush-oxfmt-plugin`. Run
+   `scripts/npm-new-package.sh check <pkg>` first to see the stub without
+   logging in.
+4. Merge the Version packages pull request as usual.
+
+If a never-published name (one the registry answers 404 for) is pending when
+Publish runs, the other packages are staged and the run then fails with a
+message naming the package and both commands. Approve the staged versions on
+npm first, run the commands, and re-run that Publish run: it then lists only
+what is still missing. Re-running before approving would stage versions that
+are already staged, which npm refuses.
+
+## Dispatch Publish by hand
+
+**Publish** still has a manual trigger, for a dry run, a verify, or a direct
+publish. Dispatch it from `main` with:
+
+- `dry_run: true` (the default): packs and inspects; publishes nothing and
+  proves no OIDC authorization. It verifies and skips an already public
+  version.
+- `action`: `stage` (the default), `publish` (direct `npm publish`; needs a
+  trusted publisher that allows it, turn it off again afterwards) or `verify`
+  (repacks the listed packages, then checks anonymously that each version is
+  public with the same bytes and provenance; no OIDC).
+- `packages`: space-separated package directories. The default is all six.
+
+A dispatch takes `packages` as given; only a push consults `pending`. To
+inspect a dry run, download the `npm-release` artifact, extract it into an empty
+directory, run `sha256sum -c SHA256SUMS`, list each tarball with `tar -tzf`, and
+stop on a failed checksum, unexpected file or host path. Do not repack.
 
 A failed npm command prints only npm's error code, for example
 `npm/tar command failed (npm error code E403)`, never npm's other output,
 which can carry authorization headers. E403 or E404 while publishing usually
-means the trusted publisher does not allow that action for the package, or does
-not match `butshouldwe` / `rush` / `publish.yml` / `npm-release`.
+means the trusted publisher does not allow that action for the package, or
+does not match `butshouldwe` / `rush` / `publish.yml` / `npm-release`.
 
 ## Handle a failed or bad release
 
 1. For a partial failure, check each intended version in npm before rerunning.
    Do not treat an unreadable registry response as proof of absence. A staged
-   version is not public until approved, so the script may read it as absent
-   (npm does not document what `npm view` returns for it). Staged and published
-   versions share one version index, so staging the same version again should
-   fail: run `npm stage list` and approve or reject the pending version before
-   you rerun a stage.
-2. If a bad version is public, have the release approver decide whether to
-   deprecate it and approve a new version. npm versions are immutable. Do not
-   overwrite or attempt to republish a version.
-3. To stop future releases, get approval before disabling the workflow and
-   removing its trusted publisher.
+   version is not public until approved, so `pending` and the script read it as
+   absent. Staged and published versions share one version index, so staging
+   the same version again fails: run `npm stage list` and approve or reject the
+   pending version before you rerun a stage.
+2. If a bad version is public, decide whether to deprecate it and release a
+   new version. npm versions are immutable. Do not overwrite or republish one.
+3. To stop future releases, disable the Version and Publish workflows and
+   remove the packages' trusted publishers.
+4. If **Verify staged release** is red, a staged version has waited more than
+   48 hours: approve or reject it on npm, then run the workflow again. A
+   rejected version needs a new version bump to be staged again.
 
 ## References
 
 - [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers)
 - [npm provenance](https://docs.npmjs.com/generating-provenance-statements)
+- [actions/create-github-app-token](https://github.com/actions/create-github-app-token)
 - https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-deployments/managing-environments-for-deployment

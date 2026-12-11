@@ -1,7 +1,16 @@
 name: Publish
 
 # Configure npm-release before enabling real publishes. See docs/NPM-RELEASE.md.
+#
+# Two ways in:
+#   push to main touching a CHANGELOG.json (the merged "Version packages" PR):
+#     the packages come from `release-npm.mjs pending`, are always staged and
+#     never dry-run. Nothing pending finishes green with no build or publish job.
+#   workflow_dispatch: as before, with the inputs below.
 on:
+  push:
+    branches: [main]
+    paths: ['**/CHANGELOG.json']
   workflow_dispatch:
     inputs:
       dry_run:
@@ -34,7 +43,49 @@ concurrency:
 permissions: {}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      packages: ${{ steps.select.outputs.packages }}
+      unpublished: ${{ steps.select.outputs.unpublished }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Select packages
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_PACKAGES: ${{ inputs.packages }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # Word-split without globbing so the output is one clean line.
+            set -f
+            # shellcheck disable=SC2086
+            set -- $INPUT_PACKAGES
+            [ $# -gt 0 ] || { echo "no packages selected" >&2; exit 2; }
+            echo "packages=$*" >> "$GITHUB_OUTPUT"
+            echo "unpublished=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A push: whatever package.json versions the registry does not hold.
+          node scripts/release-npm.mjs pending > "$RUNNER_TEMP/pending.json"
+          cat "$RUNNER_TEMP/pending.json"
+          echo "packages=$(jq -r '.pending | map(.dir) | join(" ")' "$RUNNER_TEMP/pending.json")" >> "$GITHUB_OUTPUT"
+          # Short directory names, the form the reserve script takes.
+          echo "unpublished=$(jq -r '.neverPublished | map(.dir | split("/") | last) | join(" ")' "$RUNNER_TEMP/pending.json")" >> "$GITHUB_OUTPUT"
+          echo "pending: $(jq -r '.pending | map(.name + "@" + .version) | join(", ") | if . == "" then "none" else . end' "$RUNNER_TEMP/pending.json")" >> "$GITHUB_STEP_SUMMARY"
+
   build:
+    needs: plan
+    if: ${{ needs.plan.outputs.packages != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -70,7 +121,7 @@ jobs:
       - name: Pack and record exact release bytes
         id: pack
         env:
-          RELEASE_PACKAGES: ${{ inputs.packages }}
+          RELEASE_PACKAGES: ${{ needs.plan.outputs.packages }}
         run: |
           set -euo pipefail
           for p in $RELEASE_PACKAGES; do
@@ -83,6 +134,8 @@ jobs:
               exit 2
             fi
           done
+          # The list is validated above: package paths only, split on purpose.
+          # shellcheck disable=SC2086
           node scripts/release-npm.mjs pack "$RUNNER_TEMP/release" --repository "$GITHUB_REPOSITORY" \
             $RELEASE_PACKAGES
           echo "manifest=$(cat "$RUNNER_TEMP/release/manifest.json")" >> "$GITHUB_OUTPUT"
@@ -125,7 +178,8 @@ jobs:
       - name: Stage or publish inspected tarballs with OIDC
         env:
           RELEASE_MANIFEST: ${{ needs.build.outputs.manifest }}
-          RELEASE_ACTION: ${{ inputs.action }}
+          # A push has no inputs: it always stages.
+          RELEASE_ACTION: ${{ inputs.action || 'stage' }}
         run: |
           set -euo pipefail
           case "$RELEASE_ACTION" in
@@ -133,3 +187,32 @@ jobs:
             publish) node scripts/release-npm.mjs publish "$RUNNER_TEMP/release" ;;
             *) echo "invalid action: $RELEASE_ACTION" >&2; exit 2 ;;
           esac
+
+  # A name npm has never seen cannot be bound to trusted publishing, so its
+  # stage would fail. The others were staged above; this makes the run red and
+  # says what to do. It never runs on a dispatch (the plan leaves it empty).
+  unpublished:
+    needs: [plan, build, publish]
+    if: ${{ always() && needs.plan.outputs.unpublished != '' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Name the packages npm has never seen
+        env:
+          UNPUBLISHED: ${{ needs.plan.outputs.unpublished }}
+        run: |
+          set -euo pipefail
+          # Short package directory names: no spaces or globs.
+          # shellcheck disable=SC2086
+          for d in $UNPUBLISHED; do
+            echo "::error title=Never published on npm::@butshouldwe/$d has a new version but no name on npm. Trusted publishing needs the package to exist first."
+          done
+          {
+            echo "Not published: $UNPUBLISHED"
+            echo "Any other pending packages were staged above: approve them on npm first."
+            echo "One-time, run by a package owner with their own npm login:"
+            echo "  scripts/npm-new-package.sh reserve $UNPUBLISHED"
+            echo "  scripts/npm-new-package.sh trust $UNPUBLISHED"
+            echo "Then re-run this workflow run."
+          } >&2
+          exit 1

@@ -984,6 +984,259 @@ test('verify fails when an approved version has no provenance', async () => {
   }
 });
 
+// ------------------------------------------------------ pending / staged-at
+
+// A loopback registry that answers packuments the way registry.npmjs.org
+// does: 200 with versions and dist-tags, 404 for an unknown name. `names`
+// maps a package name to its versions, or to a bare status number.
+async function packumentServer(names) {
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push({ url: req.url, accept: req.headers.accept, auth: req.headers.authorization });
+    const name = decodeURIComponent(req.url.slice(1));
+    const answer = names[name];
+    if (answer === undefined) {
+      res.writeHead(404);
+      res.end('{"error":"Not found"}');
+    } else if (typeof answer === 'number') {
+      res.writeHead(answer);
+      res.end('{}');
+    } else if (answer === 'garbage') {
+      res.writeHead(200);
+      res.end('<html>');
+    } else {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          name,
+          'dist-tags': { latest: answer.latest ?? answer.versions.at(-1) },
+          versions: Object.fromEntries(answer.versions.map((v) => [v, { name, version: v }])),
+        }),
+      );
+    }
+  });
+  await new Promise((r) => server.listen(0, [127, 0, 0, 1].join('.'), r));
+  const registry = `http://${[127, 0, 0, 1].join('.')}:${server.address().port}/`;
+  return { registry, seen, close: () => new Promise((r) => server.close(r)) };
+}
+
+// A repo root with rush.json (comments and all) and one package.json each.
+function pendingRoot(projects) {
+  const base = scratch();
+  const lines = projects.map(
+    ({ name, version, shouldPublish }) =>
+      `    // ${name} /* not a comment end */\n    { "packageName": "${name}", "projectFolder": "packages/${basename(name)}", "shouldPublish": ${shouldPublish} }`,
+  );
+  writeFileSync(
+    join(base, 'rush.json'),
+    `/* header */\n{\n  "projects": [\n${lines.join(',\n')}\n  ] // trailing\n}\n`,
+  );
+  for (const { name, version } of projects) {
+    mkdirSync(join(base, 'packages', basename(name)), { recursive: true });
+    writeFileSync(
+      join(base, 'packages', basename(name), 'package.json'),
+      JSON.stringify({ name, version }),
+    );
+  }
+  return base;
+}
+
+test('pending lists a publishable version the registry lacks, by versions and not dist-tags', async () => {
+  const root = pendingRoot([
+    { name: '@butshouldwe/alpha', version: '0.1.0', shouldPublish: true },
+    { name: '@butshouldwe/beta', version: '0.2.0', shouldPublish: true },
+    { name: '@butshouldwe/gamma', version: '1.0.0', shouldPublish: true },
+    { name: '@butshouldwe/testbed', version: '0.0.0', shouldPublish: false },
+  ]);
+  const srv = await packumentServer({
+    // Only the reserved stub, tagged latest: 0.1.0 is not published.
+    '@butshouldwe/alpha': { versions: ['0.0.0-reserved'], latest: '0.0.0-reserved' },
+    // Already public, even though latest points elsewhere.
+    '@butshouldwe/beta': { versions: ['0.0.0-reserved', '0.2.0'], latest: '0.0.0-reserved' },
+    '@butshouldwe/gamma': { versions: ['0.0.0-reserved', '0.9.0'] },
+  });
+  try {
+    const r = await run(['pending', '--root', root, '--registry', srv.registry]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), {
+      pending: [
+        { dir: 'packages/alpha', name: '@butshouldwe/alpha', version: '0.1.0' },
+        { dir: 'packages/gamma', name: '@butshouldwe/gamma', version: '1.0.0' },
+      ],
+      neverPublished: [],
+    });
+    // Private packages are never looked up. Reads are anonymous.
+    assert.equal(srv.seen.length, 3);
+    assert.ok(srv.seen.every((q) => q.auth === undefined));
+    assert.ok(srv.seen.every((q) => /^\/@butshouldwe%2f[a-z]+$/.test(q.url)), srv.seen[0].url);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('pending reports a 404 name as never published, apart from pending', async () => {
+  const root = pendingRoot([
+    { name: '@butshouldwe/alpha', version: '0.1.0', shouldPublish: true },
+    { name: '@butshouldwe/fresh', version: '0.0.1', shouldPublish: true },
+  ]);
+  const srv = await packumentServer({
+    '@butshouldwe/alpha': { versions: ['0.0.0-reserved'] },
+  });
+  try {
+    const r = await run(['pending', '--root', root, '--registry', srv.registry]);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual(
+      out.pending.map((e) => e.name),
+      ['@butshouldwe/alpha'],
+    );
+    assert.deepEqual(out.neverPublished, [
+      { dir: 'packages/fresh', name: '@butshouldwe/fresh', version: '0.0.1' },
+    ]);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('pending prints empty lists when everything is public', async () => {
+  const root = pendingRoot([{ name: '@butshouldwe/alpha', version: '0.1.0', shouldPublish: true }]);
+  const srv = await packumentServer({ '@butshouldwe/alpha': { versions: ['0.1.0'] } });
+  try {
+    const r = await run(['pending', '--root', root, '--registry', srv.registry]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { pending: [], neverPublished: [] });
+  } finally {
+    await srv.close();
+  }
+});
+
+for (const [label, answer] of [
+  ['an HTTP 503', 503],
+  ['an HTTP 403', 403],
+  ['a body that is not JSON', 'garbage'],
+]) {
+  test(`pending fails closed on ${label}, never reading it as absent`, async () => {
+    const root = pendingRoot([{ name: '@butshouldwe/alpha', version: '0.1.0', shouldPublish: true }]);
+    const srv = await packumentServer({ '@butshouldwe/alpha': answer });
+    try {
+      const r = await run(['pending', '--root', root, '--registry', srv.registry]);
+      assert.notEqual(r.code, 0);
+      assert.equal(r.stdout, '');
+      assert.match(r.stderr, /@butshouldwe\/alpha/);
+    } finally {
+      await srv.close();
+    }
+  });
+}
+
+test('pending fails closed when the registry is unreachable', async () => {
+  const root = pendingRoot([{ name: '@butshouldwe/alpha', version: '0.1.0', shouldPublish: true }]);
+  const srv = await packumentServer({});
+  const registry = srv.registry;
+  await srv.close();
+  const r = await run(['pending', '--root', root, '--registry', registry]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /registry unreachable while reading @butshouldwe\/alpha/);
+});
+
+test('pending reads this repo: the six release packages, in release order', async () => {
+  const srv = await packumentServer(
+    Object.fromEntries(
+      RELEASE_PACKAGES.map((dir) => [
+        JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')).name,
+        { versions: ['0.0.0-reserved'] },
+      ]),
+    ),
+  );
+  try {
+    const r = await run(['pending', '--registry', srv.registry]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(
+      new Set(JSON.parse(r.stdout).pending.map((e) => e.dir)),
+      new Set(RELEASE_PACKAGES),
+    );
+  } finally {
+    await srv.close();
+  }
+});
+
+const HOUR = 3600000;
+async function stagedVerify(stagedHoursAgo, state, extra = []) {
+  const { base, out, manifest } = await packTwo();
+  const npm = stubNpm(base, { state: state(manifest) });
+  const at = new Date(Date.now() - stagedHoursAgo * HOUR).toISOString();
+  const r = await run(['verify', out, '--staged-at', at, ...extra], {
+    env: { ...npm.env, RELEASE_MANIFEST: JSON.stringify(manifest) },
+  });
+  return r;
+}
+const allAbsent = () => ({ '@butshouldwe/alpha@1.2.3': 'E404', '@butshouldwe/beta@1.2.3': 'E404' });
+
+test('verify --staged-at stays green while a staged version awaits approval inside 48 hours', async () => {
+  const r = await stagedVerify(47, allAbsent);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /alpha@1\.2\.3 awaiting approval, staged 47h ago/);
+  assert.match(r.stdout, /verified=0 awaiting_approval=2/);
+});
+
+test('verify --staged-at goes red, naming the version, when still unapproved after 48 hours', async () => {
+  const r = await stagedVerify(49, allAbsent);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /alpha@1\.2\.3 is still unapproved 49h after staging \(limit 48h\)/);
+});
+
+test('verify --staged-at honours --max-unapproved-hours', async () => {
+  const r = await stagedVerify(5, allAbsent, ['--max-unapproved-hours', '4']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /still unapproved 5h after staging \(limit 4h\)/);
+});
+
+test('verify --staged-at still verifies approved versions, even long after staging', async () => {
+  const { base, out, manifest } = await packTwo();
+  const srv = await tarballServer(out);
+  const provenance = { url: 'x', provenance: { predicateType: 'https://slsa.dev/provenance/v1' } };
+  try {
+    const state = Object.fromEntries(
+      manifest.map((e) => [
+        `${e.name}@${e.version}`,
+        { present: { integrity: e.integrity, tarball: srv.registry + e.file, attestations: provenance } },
+      ]),
+    );
+    const npm = stubNpm(base, { state });
+    const at = new Date(Date.now() - 200 * HOUR).toISOString();
+    const r = await run(['verify', out, '--staged-at', at, '--registry', srv.registry], {
+      env: { ...npm.env, RELEASE_MANIFEST: JSON.stringify(manifest) },
+    });
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /verified=2 awaiting_approval=0/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('verify --staged-at fails on a public version with other bytes, whatever its age', async () => {
+  const r = await stagedVerify(1, (manifest) =>
+    Object.fromEntries(
+      manifest.map((e) => [
+        `${e.name}@${e.version}`,
+        { present: { integrity: 'sha512-other', tarball: 'https://registry.npmjs.org/x.tgz' } },
+      ]),
+    ),
+  );
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /registry integrity mismatch/);
+});
+
+test('--staged-at is refused outside verify and without a time', async () => {
+  const { out } = await packTwo();
+  const a = await run(['publish', out, '--staged-at', new Date().toISOString()]);
+  assert.notEqual(a.code, 0);
+  assert.match(a.stderr, /--staged-at applies to verify only/);
+  const b = await run(['verify', out, '--staged-at', 'yesterday-ish']);
+  assert.notEqual(b.code, 0);
+  assert.match(b.stderr, /--staged-at needs an ISO time/);
+});
+
 // ------------------------------------------------------ workflow policy
 //
 // The workflow is plain YAML that this repo owns. These checks read it as
@@ -1041,7 +1294,8 @@ test('workflow: the token-holding job installs and builds nothing', () => {
   );
   assert.match(publish, /RELEASE_MANIFEST: \$\{\{ needs\.build\.outputs\.manifest \}\}/);
   // The dispatch input reaches the shell through env, never interpolated.
-  assert.match(publish, /^ {10}RELEASE_ACTION: \$\{\{ inputs\.action \}\}$/m);
+  // A push has no inputs and always stages.
+  assert.match(publish, /^ {10}RELEASE_ACTION: \$\{\{ inputs\.action \|\| 'stage' \}\}$/m);
   assert.doesNotMatch(code, /run:.*\$\{\{\s*inputs\./);
 });
 
@@ -1054,13 +1308,41 @@ test('workflow: stages by default, and verify runs without OIDC', () => {
   assert.doesNotMatch(build, /id-token|environment:/);
 });
 
-test('workflow: manual trigger only, dry run by default', () => {
-  assert.match(code, /^on:\n {2}workflow_dispatch:\n/m);
-  assert.doesNotMatch(
+test('workflow: triggers are dispatch and a push to main that touches a changelog; dry run by default', () => {
+  assert.match(
     code,
-    /^\s+(push|pull_request|pull_request_target|release|schedule|workflow_run):/m,
+    /^on:\n {2}push:\n {4}branches: \[main\]\n {4}paths: \['\*\*\/CHANGELOG\.json'\]\n {2}workflow_dispatch:\n/m,
   );
+  assert.doesNotMatch(code, /^\s+(pull_request|pull_request_target|release|schedule|workflow_run):/m);
   assert.match(code, /dry_run:\n(?: {8}.*\n)*? {8}default: true\n/);
+});
+
+test('workflow: a push takes its packages from `pending`, stages, and never dry-runs', () => {
+  const plan = jobBlock('plan');
+  assert.match(plan, /^ {4}permissions:\n {6}contents: read$/m);
+  assert.doesNotMatch(plan, /id-token|environment:/);
+  assert.match(plan, /node scripts\/release-npm\.mjs pending > /);
+  assert.match(plan, /^ {10}INPUT_PACKAGES: \$\{\{ inputs\.packages \}\}$/m);
+  // Nothing pending: build (and so publish) is skipped and the run is green.
+  const build = jobBlock('build');
+  assert.match(build, /^ {4}needs: plan$/m);
+  assert.match(build, /^ {4}if: \$\{\{ needs\.plan\.outputs\.packages != '' \}\}$/m);
+  assert.match(build, /^ {10}RELEASE_PACKAGES: \$\{\{ needs\.plan\.outputs\.packages \}\}$/m);
+  // inputs.dry_run is empty on a push, so the publish job's condition holds.
+  assert.match(jobBlock('publish'), /!inputs\.dry_run/);
+  assert.doesNotMatch(code, /--dry-run.*github\.event_name|github\.event_name.*--dry-run/);
+});
+
+test('workflow: a never-published name is named after the others are staged, and fails the run', () => {
+  const block = jobBlock('unpublished');
+  assert.match(block, /^ {4}needs: \[plan, build, publish\]$/m);
+  assert.match(block, /^ {4}if: \$\{\{ always\(\) && needs\.plan\.outputs\.unpublished != '' \}\}$/m);
+  assert.match(block, /^ {4}permissions: \{\}$/m);
+  assert.match(block, /scripts\/npm-new-package\.sh reserve \$UNPUBLISHED/);
+  assert.match(block, /scripts\/npm-new-package\.sh trust \$UNPUBLISHED/);
+  assert.doesNotMatch(block, /~\//);
+  assert.match(block, /^ {10}exit 1$/m);
+  assert.doesNotMatch(block, /id-token|environment:/);
 });
 
 test('workflow: no caches and every action pinned to a commit', () => {
@@ -1082,7 +1364,7 @@ test('workflow: packs the selected release packages, defaulting to order', () =>
   assert.ok(m, 'packages input not found');
   assert.deepEqual(m[1].trim().split(/\s+/), RELEASE_PACKAGES);
   const build = jobBlock('build');
-  assert.match(build, /^ {10}RELEASE_PACKAGES: \$\{\{ inputs\.packages \}\}$/m);
+  assert.match(build, /^ {10}RELEASE_PACKAGES: \$\{\{ needs\.plan\.outputs\.packages \}\}$/m);
   assert.match(build, /for p in \$RELEASE_PACKAGES/);
   assert.match(build, /invalid package path/);
   assert.match(
@@ -1111,4 +1393,68 @@ test('workflow: every release package passes its unit suite before anything is p
 
 test('workflow: the publish step leaves post-publish wait timing at its defaults', () => {
   assert.doesNotMatch(code, /RELEASE_VERIFY_(TIMEOUT|INTERVAL)_MS/);
+});
+
+// ------------------------------------------- version and verify workflows
+
+function readWorkflow(file) {
+  const text = readFileSync(join(root, '.github/workflows', file), 'utf8');
+  const stripped = text
+    .split('\n')
+    .map((l) => l.replace(/(^|\s)#.*$/, ''))
+    .join('\n');
+  return { text, code: stripped };
+}
+const versionWorkflow = readWorkflow('version.yml');
+const verifyWorkflow = readWorkflow('verify-release.yml');
+
+for (const [name, { code: wf }] of [
+  ['version.yml', versionWorkflow],
+  ['verify-release.yml', verifyWorkflow],
+  ['publish.yml', { code }],
+]) {
+  test(`${name}: top-level permissions are empty, every action is pinned, checkout keeps no credential`, () => {
+    assert.match(wf, /^permissions: \{\}$/m);
+    const uses = [...wf.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
+    assert.ok(uses.length > 0);
+    for (const u of uses) assert.match(u, /@[0-9a-f]{40}$/, `${u} is not pinned to a commit`);
+    for (const m of wf.matchAll(/uses: actions\/checkout@[0-9a-f]{40}\n((?: {8}.*\n)*)/g)) {
+      assert.match(m[1], /persist-credentials: false/);
+    }
+    assert.doesNotMatch(wf, /actions\/cache|^\s+cache:|pull_request_target/m);
+  });
+}
+
+test('verify-release.yml: daily, read-only, no OIDC, no environment, no npm credential', () => {
+  const wf = verifyWorkflow.code;
+  assert.match(wf, /^on:\n {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \*'\n {2}workflow_dispatch:\n/m);
+  assert.match(wf, /^ {4}permissions:\n {6}actions: read\n {6}contents: read\n/m);
+  assert.doesNotMatch(wf, /id-token|environment:|write|secrets\.|NPM_TOKEN|NODE_AUTH_TOKEN|registry-url:/);
+  assert.match(wf, /release-npm\.mjs verify "\$RUNNER_TEMP\/release" --staged-at "\$STAGED_AT"/);
+  assert.doesNotMatch(wf, /release-npm\.mjs (publish|pack)/);
+  assert.doesNotMatch(wf, /run:.*\$\{\{/);
+});
+
+// ------------------------------------------------- version-pr-body.mjs
+
+test('the version pull request body lists old -> new versions with their changelog lines', async () => {
+  const { renderBody } = await import('./version-pr-body.mjs');
+  assert.equal(renderBody([]), '');
+  const body = renderBody([
+    {
+      name: '@butshouldwe/alpha',
+      from: '0.1.0',
+      to: '0.2.0',
+      comments: {
+        minor: [{ comment: 'Adds a flag.' }, { comment: 'Second\nline.' }],
+        patch: [{ comment: 'Fixes a bug.' }, { comment: '' }],
+      },
+    },
+    { name: '@butshouldwe/beta', from: '0.0.0', to: '0.1.0', comments: {} },
+  ]);
+  assert.match(body, /^## @butshouldwe\/alpha: 0\.1\.0 -> 0\.2\.0$/m);
+  assert.match(body, /\*\*Minor changes\*\*\n\n- Adds a flag\.\n- Second\n {2}line\./);
+  assert.match(body, /\*\*Patches\*\*\n\n- Fixes a bug\.\n/);
+  assert.match(body, /^## @butshouldwe\/beta: 0\.0\.0 -> 0\.1\.0\n\n_No changelog lines\._$/m);
+  assert.ok(body.indexOf('Minor changes') < body.indexOf('Patches'));
 });
