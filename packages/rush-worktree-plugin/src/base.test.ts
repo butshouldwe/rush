@@ -200,6 +200,34 @@ describe('resolveBase (real git, bare remote)', () => {
     expect(byRemote.ok && byRemote.base).toMatchObject({ ref: 'origin/main', oid: ahead });
   });
 
+  it.each([
+    'origin/main:refs/heads/victim',
+    'origin/main:refs/remotes/origin/other',
+    'origin/ma in',
+    'origin/ma*',
+    'origin/ma..in',
+    'origin/main^',
+  ])('rejects the base %j as a ref name before any fetch', (ref) => {
+    const calls: Call[] = [];
+    const resolved = resolveBase(repo, { kind: 'ref', ref }, ALWAYS_FETCH, recordingRunner(calls));
+    expect(resolved).toMatchObject({ ok: false, usage: true });
+    expect(!resolved.ok && resolved.detail).toMatch(/not a ref name/);
+    expect(fetches(calls)).toHaveLength(0);
+  });
+
+  it('fetches into an explicit remote-tracking destination', () => {
+    git(writer, 'push', '-q', 'origin', 'main:release');
+    const calls: Call[] = [];
+    const resolved = resolveBase(
+      repo,
+      { kind: 'ref', ref: 'origin/release' },
+      ALWAYS_FETCH,
+      recordingRunner(calls),
+    );
+    expect(resolved.ok).toBe(true);
+    expect(fetches(calls)[0]?.args).toContain('refs/heads/release:refs/remotes/origin/release');
+  });
+
   it('resolves a local ref without fetching', () => {
     const local = commit(repo, 'local.txt', 'local');
     const calls: Call[] = [];
