@@ -123,7 +123,13 @@ processes. Windows quoting is part of that seam.
    `associatedCommands` breaks every Rush command; Rush also rejects a wrong
    value itself with exit `1`. Make the file optional, check it in the plugin,
    and report problems as a configuration error (`2`).
-11. Add a change file and run the gates listed in `CONTRIBUTING.md`.
+11. Add no manifest or `command-line.json` field that the floor Rush does not
+   know. Rush validates both files on every command, so one unknown field
+   breaks every `rush` command in a consumer repository (`rushVersionRange`
+   does this on 5.172.0). `scripts/rush-host-manifests.test.mjs` loads every
+   published plugin's files with the floor's and the latest Rush's own code,
+   in the `checks` job; a new plugin is covered without registering it.
+12. Add a change file and run the gates listed in `CONTRIBUTING.md`.
 
 ## How pins work
 

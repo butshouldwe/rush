@@ -40,6 +40,11 @@ jobs:
         run: node --test scripts/release-npm.test.mjs
       - name: Version bump script and workflow policy
         run: node --test scripts/version-bump.test.mjs
+      # Rush validates every plugin's manifest and command-line.json on each command, so these
+      # must load in the lowest and highest Rush the integration matrix pins (and Rush 5.171.0
+      # must refuse them, the control). Installs each Rush through the version selector.
+      - name: Plugin manifests load in every supported Rush
+        run: node --test scripts/rush-host-manifests.test.mjs
       - name: Verify public exporter copies
         run: sha256sum --strict -c .public-export-source
       - name: Install gitleaks (pinned, checksum-verified)

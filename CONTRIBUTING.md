@@ -34,7 +34,11 @@ Thanks for wanting to improve the Rush plugins. Two hard rules up front:
 5. CI gates (both must be green):
    - `verify` — passes when all of these pass:
      - `checks` (Linux, Node 26): `change --verify`, the public-export check,
-       build, typecheck, lint, `format:check`, publish checks (publint + attw).
+       build, typecheck, lint, `format:check`, publish checks (publint + attw),
+       and `scripts/rush-host-manifests.test.mjs`: every plugin's
+       `rush-plugin-manifest.json` and `command-line.json` load in the lowest
+       and the highest Rush the `integration` matrix pins, checked by that
+       Rush's own loaders and by real `rush` commands.
      - `unit`: the unit suites, `scripts/family-conventions.test.mjs` and
        `scripts/cli-smoke.test.mjs` on Linux and macOS, each on Node 22, 24
        and 26.
