@@ -32,6 +32,36 @@ runs, and the command runs inside the Rush process rather than in a shell
 that Rush starts: Rush hands the parameter values to the plugin as an argument
 array. Every other `rush` command leaves the plugin unloaded.
 
+### Old glibc
+
+On Linux, pnpm installs the one Fallow build that matches the host's C
+library: `@fallow-cli/linux-<arch>-gnu` on a glibc host. A host whose glibc is
+older than that build needs cannot load it. The
+musl build is statically linked and runs on any glibc, so install it beside
+the gnu build: in the autoinstaller's folder
+(`common/autoinstallers/rush-plugins/`), add a `pnpm-workspace.yaml` with
+
+```yaml
+supportedArchitectures:
+  libc:
+    - current
+    - musl
+```
+
+then run `rush update-autoinstaller --name rush-plugins`. Rush runs the
+autoinstaller's `pnpm install` in that folder, so pnpm reads the setting
+there ([pnpm: supportedArchitectures](https://pnpm.io/settings/dependency-resolution)).
+
+Before every scan the plugin asks each installed build for `fallow --version`,
+in the order Fallow's own launcher uses (gnu, then musl), and runs the first
+that verifies and answers with the pinned version. When it passes one over it
+says so on stderr (`fallow-rush: using @fallow-cli/linux-x64-musl: …`).
+Fallow's launcher takes the first build installed, so what goes through it
+still picks the gnu build: the `fallow` bin, `rush fallow-mcp` (Fallow's
+`fallow-mcp` shim runs the same launcher) and the library's serial `scan()`. If
+no installed build can run, the scan fails with `FALLOW_RUSH_ENGINE_ERROR`,
+naming each build, the glibc version the loader asked for and the host's own.
+
 ## Use
 
 ```bash
@@ -192,7 +222,10 @@ Semantics worth knowing:
 - **Scale**: Fallow's native binary is verified once per scan, with Fallow's
   own verifier (Ed25519, ML-DSA-65 and SHA-256, or a SHA-256 against its
   cached verdict), before any pass runs; a
-  binary that fails is never run (`FALLOW_RUSH_ENGINE_ERROR`). The root pass
+  binary that fails is never run (`FALLOW_RUSH_ENGINE_ERROR`). It must then
+  answer `fallow --version` with the pinned version; on Linux, a build that
+  cannot load is passed over for the next installed one (see "Old glibc").
+  The root pass
   then runs alone, and the per-project passes run in a bounded pool
   (`--concurrency`, parsed like Rush's `--parallelism`: an integer, `50%`, or
   `max`; default `RUSH_PARALLELISM`, else the core count, less one on
