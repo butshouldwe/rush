@@ -1,0 +1,59 @@
+{
+  "name": "@butshouldwe/rush-operation-priority-plugin",
+  "version": "0.0.0",
+  "description": "Rush plugin that starts the longest operations first, from a table of expected durations, without changing how many run at once.",
+  "keywords": [
+    "monorepo",
+    "rush",
+    "rush-plugin",
+    "scheduling"
+  ],
+  "homepage": "https://github.com/butshouldwe/rush/tree/main/packages/rush-operation-priority-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/butshouldwe/rush/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/butshouldwe/rush.git",
+    "directory": "packages/rush-operation-priority-plugin"
+  },
+  "files": [
+    "dist",
+    "rush-plugin-manifest.json",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "types": "./dist/index.d.cts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.cts",
+      "default": "./dist/index.cjs"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "_phase:build": "tsdown",
+    "_phase:typecheck": "tsc --noEmit",
+    "_phase:lint": "oxlint .",
+    "_phase:test": "vitest run",
+    "_phase:publish-check": "publint --pack npm --strict && attw --pack . --profile node16"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.5",
+    "@types/node": "22.20.1",
+    "oxlint": "1.74.0",
+    "publint": "0.3.22",
+    "tsdown": "0.22.9",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

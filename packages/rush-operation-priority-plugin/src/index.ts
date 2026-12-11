@@ -1,0 +1,137 @@
+import { readOptions, type OperationPriorityOptions } from './options.js';
+import {
+  applyPriorities,
+  restoreWeights,
+  type AppliedPriority,
+  type ExecutionRecordLike,
+} from './priority.js';
+
+export { readOptions } from './options.js';
+export type { OperationPriorityOptions, OptionsResult } from './options.js';
+export { applyPriorities, restoreWeights } from './priority.js';
+export type { AppliedPriority, ExecutionRecordLike, PrioritiesByPhase } from './priority.js';
+
+const HOOK_NAME = 'RushOperationPriorityPlugin';
+const LOG_PREFIX = '[operation-priority]';
+const OPTIONS_FILE = 'common/config/rush-plugins/rush-operation-priority-plugin.json';
+// After Rush's built-in taps on the graph hooks, which register at the default stage (0).
+const STAGE = 1000;
+
+// Structural views of the rush-sdk types this plugin touches. The package keeps zero runtime
+// dependencies, so it does not import @rushstack/rush-sdk; the contract test pins the shapes.
+interface Terminal {
+  writeLine(line: string): void;
+  writeWarningLine(line: string): void;
+}
+interface SyncHook<A extends unknown[]> {
+  tap(options: { name: string; stage?: number } | string, fn: (...args: A) => void): void;
+}
+interface AsyncHook<A extends unknown[]> {
+  tapPromise(
+    options: { name: string; stage?: number } | string,
+    fn: (...args: A) => Promise<unknown>,
+  ): void;
+}
+interface ConfigureIterationOptions {
+  readonly startedOperations?: unknown;
+}
+interface OperationGraph {
+  readonly hooks: {
+    readonly configureIteration: SyncHook<
+      [ReadonlyMap<unknown, ExecutionRecordLike>, unknown, ConfigureIterationOptions | undefined]
+    >;
+    readonly beforeExecuteIterationAsync: AsyncHook<unknown[]>;
+  };
+}
+interface PhasedCommand {
+  readonly hooks: { readonly onGraphCreatedAsync: AsyncHook<[OperationGraph, ...unknown[]]> };
+}
+export interface RushSessionLike {
+  getLogger(name: string): { terminal: Terminal };
+  readonly hooks: { readonly runAnyPhasedCommand: AsyncHook<[PhasedCommand]> };
+}
+export interface RushConfigurationLike {
+  readonly rushConfigurationJson?: { readonly rushVersion?: string } | undefined;
+}
+
+/**
+ * Rush plugin: starts the longest operations first, by expected duration, without changing how
+ * many operations run at once.
+ */
+export default class RushOperationPriorityPlugin {
+  readonly pluginName = 'rush-operation-priority-plugin';
+  /** What Rush passed: the options file's parsed content, unchecked, or `{}` when it is missing. */
+  readonly #rawOptions: unknown;
+
+  constructor(options?: OperationPriorityOptions) {
+    this.#rawOptions = options;
+  }
+
+  apply(rushSession: RushSessionLike, rushConfiguration: RushConfigurationLike): void {
+    const { terminal } = rushSession.getLogger(this.pluginName);
+    const read = readOptions(this.#rawOptions);
+    if (!read.ok) {
+      terminal.writeWarningLine(
+        `${LOG_PREFIX} Off: ${OPTIONS_FILE} is not valid: ${read.problems.join('; ')}.`,
+      );
+      return;
+    }
+    if (Object.keys(read.options).length === 0) {
+      terminal.writeWarningLine(
+        `${LOG_PREFIX} Off: no options. Add supportedRushVersions and priorities to ${OPTIONS_FILE}.`,
+      );
+      return;
+    }
+    const { priorities = {}, supportedRushVersions = [] } = read.options;
+    // rushVersion in rush.json is the version the checked-in installer runs.
+    const rushVersion = rushConfiguration.rushConfigurationJson?.rushVersion ?? '(unknown)';
+
+    if (!supportedRushVersions.includes(rushVersion)) {
+      terminal.writeWarningLine(
+        `${LOG_PREFIX} Off: verified for Rush ${supportedRushVersions.join(', ') || '(none)'}, ` +
+          `this repo runs ${rushVersion}. Run this plugin's contract tests against the new version, ` +
+          `then add it to supportedRushVersions in ${OPTIONS_FILE}.`,
+      );
+      return;
+    }
+
+    rushSession.hooks.runAnyPhasedCommand.tapPromise(HOOK_NAME, async (command) => {
+      command.hooks.onGraphCreatedAsync.tapPromise(HOOK_NAME, async (graph) => {
+        // One iteration's prioritized records. Rush builds new records for every iteration.
+        let applied = new Map<ExecutionRecordLike, AppliedPriority>();
+
+        // Rush passes the iteration's execution records here, before it builds the queue.
+        graph.hooks.configureIteration.tap(
+          { name: HOOK_NAME, stage: STAGE },
+          (records, _lastStates, options) => {
+            // Extending an iteration that is already dispatching: its queue is sorted already.
+            if (options?.startedOperations) return;
+            applied = applyPriorities(records.values(), priorities);
+          },
+        );
+
+        // The queue is sorted by now and nothing has been dispatched yet.
+        graph.hooks.beforeExecuteIterationAsync.tapPromise(
+          { name: HOOK_NAME, stage: STAGE },
+          async () => {
+            const { ordered, unordered } = restoreWeights(applied);
+            applied = new Map();
+            if (ordered.length > 0) {
+              const shown = ordered.slice(0, 3).join(', ');
+              const more = ordered.length > 3 ? ` and ${ordered.length - 3} more` : '';
+              terminal.writeLine(`${LOG_PREFIX} Longest first: ${shown}${more}`);
+            }
+            if (unordered.length > 0) {
+              terminal.writeWarningLine(
+                `${LOG_PREFIX} Rush ${rushVersion} did not order ${unordered.length} prioritized ` +
+                  `operation(s) (${unordered.slice(0, 3).join(', ')}): the hook order this plugin ` +
+                  'relies on may have changed. Concurrency weights are restored either way.',
+              );
+            }
+            return undefined;
+          },
+        );
+      });
+    });
+  }
+}
