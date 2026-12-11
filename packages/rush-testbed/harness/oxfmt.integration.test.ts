@@ -3,6 +3,7 @@ import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   expectOk,
+  fixturePnpmVersion,
   fixtureRushVersion,
   gitStatusTestbed,
   packPlugin,
@@ -58,7 +59,7 @@ function createRepo(rushVersion: string): string {
     JSON.stringify({
       $schema: 'https://developer.microsoft.com/json-schemas/rush/v5/rush.schema.json',
       rushVersion,
-      pnpmVersion: '11.11.0',
+      pnpmVersion: fixturePnpmVersion(),
       nodeSupportedVersionRange: '>=22.0.0 <27.0.0',
       projects: [{ packageName: 'app', projectFolder: 'projects/app' }],
     }),

@@ -1,0 +1,9 @@
+{
+  "name": "@fixture/lib-s",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": { "build": "true" },
+  "dependencies": { "@nodelib/fs.stat": "2.0.5" }
+}
