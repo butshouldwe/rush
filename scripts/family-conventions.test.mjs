@@ -33,6 +33,10 @@ const TMP_EXEMPT = new Map([
     'a standalone property script, run with node outside vitest',
   ],
   ['packages/rush-testbed/harness/benchmark.mjs', 'a standalone benchmark script, run with node'],
+  [
+    'packages/rush-testbed/harness/worktree-benchmark.mjs',
+    'a standalone benchmark script, run with node',
+  ],
 ]);
 /** Benchmarks (`bench/`) are standalone node scripts that report timings, not paths. */
 const isBenchmark = (file) => /^packages\/[^/]+\/bench\//.test(file);

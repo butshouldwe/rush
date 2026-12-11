@@ -209,6 +209,8 @@ describe('RushWorktreePlugin', () => {
       repoRoot: '/repo/root',
       invokedFolder: process.cwd(),
       cwd: process.cwd(),
+      // the launcher Node started, so a create can reuse that Rush engine
+      invokingRush: { entry: process.argv[1], repoRoot: '/repo/root' },
     });
   });
 

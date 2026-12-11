@@ -19,6 +19,13 @@ import {
 } from './gitWorktree.js';
 import { loadPluginOptions, type Layout, type PluginOptions } from './pluginOptions.js';
 import { proveContained, type ProofTier } from './proof.js';
+import {
+  deregisterBlocking,
+  recycleWorktree,
+  spawnBackgroundDelete,
+  sweepRecycler,
+  type BackgroundDelete,
+} from './recycler.js';
 import { mainRootOf } from './rushRepo.js';
 import {
   formatStageReport,
@@ -187,6 +194,9 @@ export interface RemoveOptions {
   /** Worktree layout. Default: the repo's plugin options file, else
    * `sibling`. Must match the layout the worktree was created with. */
   layout?: Layout;
+  /** Deletes recycled trees without blocking (tests). Default: a detached
+   * Node process. */
+  backgroundDelete?: BackgroundDelete;
 }
 
 export interface RemoveResult {
@@ -200,6 +210,10 @@ export interface RemoveResult {
   /** The resolved proof target. Absent when no proof needed one. */
   mergeTarget?: MergeTarget;
   claudePrune?: PruneResult;
+  /** Where the worktree's files went to be deleted in the background
+   * (`<source>/.git/rush-worktree-recycler/<entry>`). The command returns
+   * before that delete finishes. Absent when they were deleted in place. */
+  recycled?: string;
 }
 
 /**
@@ -211,11 +225,16 @@ export interface RemoveResult {
  *  1. read-only removal preflight: dirty check, branch resolution, then the
  *     merge target (fetched when remote-tracking) and the proof ladder:
  *     ancestry, tree equality, or a no-op merge (see proof.ts)
- *  2. git worktree remove
+ *  2. worktree removal: `git worktree move` into the recycler under .git,
+ *     then the registration is deleted through its authenticated gitdir
+ *     backlink and a detached process deletes the files. A worktree git will
+ *     not move (locked, submodules, another volume) or a registration that
+ *     does not authenticate falls back to `git worktree remove`
  *  3. branch delete (authorized by the proof token; already-gone is ok)
- *  4. state prune: ~/.claude.json entry for the path + `git worktree prune`
- *     + the recorded base in git config + empty parent dirs under
- *     .worktrees/<repo>/ for nested branch names
+ *  4. state prune: ~/.claude.json entry for the path + the recorded base in
+ *     git config + empty parent dirs under .worktrees/<repo>/ for nested
+ *     branch names. No repo-wide `git worktree prune`: only this worktree's
+ *     registration is ever deleted
  */
 export function removeWorktree(
   sourceRoot: string,
@@ -458,10 +477,18 @@ export function removeWorktree(
   if (!preflight || authorization === undefined) return result;
   const authorized = authorization;
   result.removalProof = authorized.proof;
+  let recycledName: string | undefined;
 
   const removed = stage('git-worktree-remove', () => {
     if (!fs.existsSync(worktreePath)) {
-      return { detail: 'already absent', ok: true };
+      // A tree deleted by hand leaves its registration, which keeps the
+      // branch checked out in git's eyes. Deregister this path's, and only
+      // if it is stale by git's own rule, so the branch delete can converge.
+      const blocking = deregisterBlocking(from, worktreePath, `refs/heads/${options.branch}`, exec);
+      return {
+        detail: `already absent${blocking.removed.map((root) => ` · deregistered ${root}`).join('')}`,
+        ok: true,
+      };
     }
     if (!authorized.worktreePresent) {
       return { detail: 'worktree appeared after preflight; refusing to remove it', ok: false };
@@ -474,9 +501,35 @@ export function removeWorktree(
     if (head.oid !== authorized.worktreeHeadOid) {
       return { detail: 'worktree HEAD moved after preflight; refusing to remove it', ok: false };
     }
+
+    // Clean again, now: `git worktree remove` checks at removal time, and
+    // the proof may have taken a fetch. A dirty tree goes to that path, so
+    // git refuses it with its own words.
+    let fallbackReason = 'the worktree has changes';
+    let removeAt = worktreePath;
+    const clean =
+      authorized.proof === 'forced' ||
+      (() => {
+        const status = exec('git', ['status', '--porcelain'], worktreePath);
+        return !status.error && status.status === 0 && status.stdout.length === 0;
+      })();
+    if (clean) {
+      const recycled = recycleWorktree(from, worktreePath, exec);
+      if (recycled.ok) {
+        result.recycled = recycled.entry;
+        recycledName = recycled.name;
+        return {
+          detail: `moved ${worktreePath} to ${recycled.entry} and deregistered it; its files are deleted in the background`,
+          ok: true,
+        };
+      }
+      fallbackReason = recycled.detail;
+      if (recycled.movedTo !== undefined) removeAt = recycled.movedTo;
+    }
+
     const args = ['worktree', 'remove'];
     if (authorized.proof === 'forced') args.push('--force');
-    args.push(worktreePath);
+    args.push(removeAt);
     const r = exec('git', args, from);
     if (r.error) return { detail: String(r.error.message), ok: false };
     if (r.status !== 0) {
@@ -486,8 +539,20 @@ export function removeWorktree(
         ok: false,
       };
     }
-    return { detail: `removed ${worktreePath}`, ok: true };
+    return { detail: `removed ${worktreePath} in place (${fallbackReason})`, ok: true };
   });
+  // The recycled tree, and any an earlier run left behind, are deleted
+  // without blocking the command.
+  if (removed) {
+    const sweep = sweepRecycler(from);
+    const recyclerRoot =
+      sweep?.recyclerRoot ??
+      (result.recycled === undefined ? undefined : path.dirname(result.recycled));
+    const names = [...(recycledName === undefined ? [] : [recycledName]), ...(sweep?.names ?? [])];
+    if (recyclerRoot !== undefined && names.length > 0) {
+      (options.backgroundDelete ?? spawnBackgroundDelete)(recyclerRoot, names);
+    }
+  }
   if (!removed) return result;
 
   const branchDeleted = stage('branch-delete', () => {
@@ -520,7 +585,6 @@ export function removeWorktree(
 
   stage('state-prune', () => {
     result.claudePrune = pruneClaudeProjectEntry(worktreePath, options.claudeJsonPath);
-    exec('git', ['worktree', 'prune'], from);
     // The branch is gone, so the base this plugin recorded for it goes too.
     const forgotten = forgetBase(from, options.branch, exec);
     // Nested branch names (feat/x) leave empty parent dirs behind — sweep
@@ -537,7 +601,7 @@ export function removeWorktree(
       dir = path.dirname(dir);
     }
     return {
-      detail: `~/.claude.json: ${result.claudePrune.action} (${result.claudePrune.detail}) · git worktree prune ok${
+      detail: `~/.claude.json: ${result.claudePrune.action} (${result.claudePrune.detail})${
         forgotten.ok
           ? ''
           : ` · warning: recorded base not removed from git config (${forgotten.detail})`

@@ -30,7 +30,14 @@ import {
   type ClaudeBootstrapOptions,
   type Layout,
 } from './pluginOptions.js';
+import {
+  deregisterBlocking,
+  spawnBackgroundDelete,
+  sweepRecycler,
+  type BackgroundDelete,
+} from './recycler.js';
 import { mainRootOf } from './rushRepo.js';
+import { resolveRushEngine, type InvokingRush, type RushEngineKind } from './rushEngine.js';
 import { isAuthenticatedLinkedWorktree } from './worktreeRegistration.js';
 import {
   formatStageReport,
@@ -77,6 +84,13 @@ export interface CreateOptions {
   /** What the claude-bootstrap stage may copy. Default: the repo's plugin
    * options file, else nothing. */
   claude?: ClaudeBootstrapOptions;
+  /** The Rush launcher running this command, when Rush runs it. The install
+   * reuses it when the worktree asks for the same Rush version, instead of
+   * installing an engine into the worktree with npm (see rushEngine.ts). */
+  invokingRush?: InvokingRush;
+  /** Deletes leftover recycler entries without blocking (tests). Default: a
+   * detached Node process. */
+  backgroundDelete?: BackgroundDelete;
 }
 
 export interface CreateResult {
@@ -93,6 +107,8 @@ export interface CreateResult {
   /** What a newly created branch was based on, and which input chose it.
    * Absent when no branch was created (converge, or an existing branch). */
   base?: CreatedBase;
+  /** Which Rush ran `rush install`. Absent when no install ran. */
+  engine?: { kind: RushEngineKind; detail: string };
 }
 
 export interface CreatedBase extends ResolvedBase {
@@ -373,6 +389,7 @@ export function createWorktree(
     (flag) => ` · ${flag} is creation-only and was not reapplied`,
   );
 
+  let sweep: ReturnType<typeof sweepRecycler>;
   const created = stage('git-worktree-add', () => {
     if (pathExists) {
       const outcome = classifyExisting(from, worktreePath, options.branch, exec);
@@ -381,8 +398,21 @@ export function createWorktree(
       return outcome;
     }
     // A worktree dir deleted by hand (rm -rf, no `git worktree remove`)
-    // stays registered and blocks re-adding — prune is cheap and always safe.
-    exec('git', ['worktree', 'prune'], from);
+    // stays registered and blocks re-adding. Only the registrations that
+    // block THIS add are deleted, by git's own prune rule (the tree's .git
+    // is gone, and it is not locked); a repo-wide `git worktree prune` would
+    // also drop every other worktree that is only unreachable for now.
+    sweep = sweepRecycler(from);
+    const blocking = deregisterBlocking(
+      from,
+      worktreePath,
+      branchExists ? `refs/heads/${options.branch}` : undefined,
+      exec,
+    );
+    const cleared = [
+      ...blocking.removed.map((root) => ` · deregistered the stale worktree at ${root}`),
+      ...blocking.kept.map((root) => ` · kept the registration of ${root}`),
+    ].join('');
     fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
     // If the branch already exists (e.g. a previous worktree of it was
     // removed), check it out instead of -b creating it — converge semantics
@@ -397,19 +427,29 @@ export function createWorktree(
       r = exec('git', addArgs, from);
     }
     if (r.error) return { detail: String(r.error.message), ok: false };
-    if (r.status !== 0) return { detail: (r.stderr || r.stdout).trim().slice(0, 400), ok: false };
-    if (branchExists) return { detail: `${worktreePath}${notReapplied.join('')}`, ok: true };
+    if (r.status !== 0) {
+      return { detail: `${(r.stderr || r.stdout).trim().slice(0, 400)}${cleared}`, ok: false };
+    }
+    if (branchExists)
+      return { detail: `${worktreePath}${notReapplied.join('')}${cleared}`, ok: true };
     // The new branch is NOT set to track its base (the OID, not the ref, was
     // passed), so `git push` never targets the default branch. The base goes
     // in git config instead, where remove and other tools can read it.
     const recorded = recordBase(from, options.branch, result.base!, exec);
     return {
-      detail: recorded.ok
-        ? `${worktreePath} · based on ${result.base!.ref} @ ${creationOid}`
-        : `${worktreePath} · warning: base not recorded in git config (${recorded.detail})`,
+      detail: `${
+        recorded.ok
+          ? `${worktreePath} · based on ${result.base!.ref} @ ${creationOid}`
+          : `${worktreePath} · warning: base not recorded in git config (${recorded.detail})`
+      }${cleared}`,
       ok: true,
     };
   });
+  // Trees an earlier remove left in the recycler (its background delete was
+  // stopped) are deleted now, in the background too.
+  if (sweep !== undefined && sweep.names.length > 0) {
+    (options.backgroundDelete ?? spawnBackgroundDelete)(sweep.recyclerRoot, sweep.names);
+  }
   if (!created) return result;
 
   // Agent-state bootstrap runs BEFORE dependency materialization: it takes
@@ -458,25 +498,36 @@ export function createWorktree(
       stage('share-store-and-cache', () => linkSharedState(from, worktreePath));
     }
     stage('rush-install', () => {
-      const installRunRush = path.join(worktreePath, 'common', 'scripts', 'install-run-rush.js');
       const filters = (options.to ?? []).flatMap((project) => ['--to', project]);
       const args = ['install', '--bypass-policy', ...filters];
-      // process.execPath, not `node`: the running binary is the one Node the
-      // caller chose, while a PATH lookup can hit a version-manager shim
-      // that has vanished or points elsewhere mid-session.
-      const r = fs.existsSync(installRunRush)
-        ? exec(process.execPath, [installRunRush, ...args], worktreePath)
-        : exec('rush', args, worktreePath);
+      // An engine already installed for this Rush version and this Node is
+      // reused in place; only without one does install-run-rush.js install
+      // it into the worktree with npm. process.execPath, not `node`: the
+      // running binary is the one Node the caller chose, while a PATH lookup
+      // can hit a version-manager shim that has vanished mid-session.
+      const engine = resolveRushEngine({
+        worktreePath,
+        sourceRoot: from,
+        ...(options.invokingRush === undefined ? {} : { invokingRush: options.invokingRush }),
+      });
+      result.engine = { kind: engine.kind, detail: engine.detail };
+      const r = exec(
+        engine.bin,
+        [...engine.prefixArgs, ...args],
+        worktreePath,
+        engine.env === undefined ? undefined : { env: engine.env },
+      );
       if (r.error) return { detail: String(r.error.message), ok: false };
       if (r.status !== 0) {
         const tail = (r.stderr || r.stdout).trim().split('\n').slice(-3).join(' | ').slice(0, 400);
-        return { detail: tail, ok: false };
+        return { detail: `${tail} · engine: ${engine.detail}`, ok: false };
       }
       return {
-        detail:
+        detail: `${
           filters.length > 0
             ? `rush install ok (filtered: ${(options.to ?? []).join(', ')})`
-            : 'rush install ok',
+            : 'rush install ok'
+        } · engine: ${engine.detail}`,
         ok: true,
       };
     });

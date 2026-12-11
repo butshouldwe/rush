@@ -753,3 +753,164 @@ describe('removeWorktree (in-repo layout)', () => {
     expect(branchExists('feat/deep/x')).toBe(false);
   });
 });
+
+/** Working trees git lists, by path. */
+function listedWorktrees(): string[] {
+  return gitIn(repo, 'worktree', 'list', '--porcelain')
+    .split('\n')
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length));
+}
+
+async function eventually(check: () => boolean, ms: number = 15_000): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (check()) return true;
+    // eslint-disable-next-line no-await-in-loop -- polling: each check follows the last wait.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return check();
+}
+
+// Failure class: remove blocks on deleting the tree, or deletes anything but
+// the one worktree it proved.
+/** A background delete that only records what it was handed. */
+function recorder(): {
+  calls: Array<{ root: string; names: string[] }>;
+  backgroundDelete: (root: string, names: string[]) => void;
+} {
+  const calls: Array<{ root: string; names: string[] }> = [];
+  return { calls, backgroundDelete: (root, names) => calls.push({ root, names }) };
+}
+
+describe('removeWorktree (rename, then delete in the background)', () => {
+  it('returns once the tree is moved into .git and deregistered, before it is deleted', () => {
+    const branch = 'feat/fast';
+    const created = createWorktree(repo, { branch, install: false, warmClaude: false });
+    const { calls, backgroundDelete } = recorder();
+
+    const removed = removeWorktree(repo, { branch, backgroundDelete });
+
+    expect(removed.ok).toBe(true);
+    expect(removed.removalProof).toBe('ancestry');
+    const recyclerRoot = path.join(repo, '.git', 'rush-worktree-recycler');
+    expect(path.dirname(removed.recycled!)).toBe(recyclerRoot);
+    expect(fs.existsSync(created.worktreePath)).toBe(false);
+    // the files wait for the background delete; git no longer knows the tree
+    expect(fs.existsSync(path.join(removed.recycled!, 'README.md'))).toBe(true);
+    expect(listedWorktrees()).toEqual([repo]);
+    expect(branchExists(branch)).toBe(false);
+    expect(calls).toEqual([{ root: recyclerRoot, names: [path.basename(removed.recycled!)] }]);
+    const stage = removed.stages.find((s) => s.name === 'git-worktree-remove');
+    expect(stage?.detail).toContain('deleted in the background');
+    expect(gitIn(repo, 'status', '--porcelain')).toBe('');
+  });
+
+  it('the default background delete removes the recycled tree', async () => {
+    const branch = 'feat/real-delete';
+    createWorktree(repo, { branch, install: false, warmClaude: false });
+
+    const removed = removeWorktree(repo, { branch });
+
+    expect(removed.ok).toBe(true);
+    expect(await eventually(() => !fs.existsSync(removed.recycled!))).toBe(true);
+  });
+
+  it('a tree that turns dirty after the preflight is removed in place, so git refuses it', () => {
+    const branch = 'feat/late-edit';
+    const created = createWorktree(repo, { branch, install: false, warmClaude: false });
+    let statusCalls = 0;
+    const exec: ProcessRunner = (bin, args, cwd, options) => {
+      if (args[0] === 'status' && cwd === created.worktreePath && ++statusCalls === 2) {
+        fs.writeFileSync(path.join(created.worktreePath, 'late.txt'), 'written mid-remove');
+      }
+      return runProcess(bin, args, cwd, options);
+    };
+    const { calls, backgroundDelete } = recorder();
+
+    const refused = removeWorktree(repo, { branch, backgroundDelete }, exec);
+
+    expect(statusCalls).toBe(2);
+    expect(refused.ok).toBe(false);
+    const stage = refused.stages.at(-1)!;
+    expect(stage.name).toBe('git-worktree-remove');
+    expect(stage.detail).toContain('untracked');
+    expect(refused.recycled).toBeUndefined();
+    expect(fs.readFileSync(path.join(created.worktreePath, 'late.txt'), 'utf8')).toBe(
+      'written mid-remove',
+    );
+    expect(branchExists(branch)).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('--force recycles a dirty tree as well', () => {
+    const branch = 'feat/forced-recycle';
+    const created = createWorktree(repo, { branch, install: false, warmClaude: false });
+    fs.writeFileSync(path.join(created.worktreePath, 'wip.txt'), 'wip');
+    const { backgroundDelete } = recorder();
+
+    const removed = removeWorktree(repo, { branch, force: true, backgroundDelete });
+
+    expect(removed.ok).toBe(true);
+    expect(fs.readFileSync(path.join(removed.recycled!, 'wip.txt'), 'utf8')).toBe('wip');
+    expect(listedWorktrees()).toEqual([repo]);
+  });
+
+  it('a locked worktree falls back to git worktree remove, which refuses it', () => {
+    const branch = 'feat/locked-remove';
+    const created = createWorktree(repo, { branch, install: false, warmClaude: false });
+    gitIn(repo, 'worktree', 'lock', created.worktreePath);
+    const { calls, backgroundDelete } = recorder();
+
+    const refused = removeWorktree(repo, { branch, backgroundDelete });
+
+    expect(refused.ok).toBe(false);
+    expect(refused.stages.at(-1)?.detail).toContain('locked');
+    expect(fs.existsSync(path.join(created.worktreePath, 'README.md'))).toBe(true);
+    expect(listedWorktrees()).toContain(created.worktreePath);
+    expect(calls).toEqual([]);
+  });
+
+  it('a tree deleted by hand: its stale registration goes, so the branch delete converges', () => {
+    const branch = 'feat/rm-rf';
+    const created = createWorktree(repo, { branch, install: false, warmClaude: false });
+    fs.rmSync(created.worktreePath, { recursive: true, force: true });
+
+    const removed = removeWorktree(repo, { branch });
+
+    expect(removed.ok).toBe(true);
+    expect(removed.stages.find((s) => s.name === 'git-worktree-remove')?.detail).toBe(
+      `already absent · deregistered ${created.worktreePath}`,
+    );
+    expect(branchExists(branch)).toBe(false);
+    expect(listedWorktrees()).toEqual([repo]);
+  });
+
+  it('leaves every other registration alone, stale or not (no repo-wide prune)', () => {
+    const unreachable = path.join(tmp, 'on-an-unmounted-volume');
+    gitIn(repo, 'worktree', 'add', '-q', '-b', 'feat/elsewhere', unreachable);
+    fs.rmSync(unreachable, { recursive: true, force: true });
+    const branch = 'feat/only-me';
+    createWorktree(repo, { branch, install: false, warmClaude: false });
+
+    const removed = removeWorktree(repo, { branch, backgroundDelete: () => {} });
+
+    expect(removed.ok).toBe(true);
+    expect(listedWorktrees()).toEqual([repo, unreachable]);
+  });
+
+  it('hands trees an interrupted delete left behind to the same background delete', () => {
+    const branch = 'feat/sweeps';
+    createWorktree(repo, { branch, install: false, warmClaude: false });
+    const recyclerRoot = path.join(repo, '.git', 'rush-worktree-recycler');
+    const leftover = `old-${Date.now() - 60 * 60 * 1000}-1-0123abcd`;
+    fs.mkdirSync(path.join(recyclerRoot, leftover), { recursive: true });
+    const { calls, backgroundDelete } = recorder();
+
+    const removed = removeWorktree(repo, { branch, backgroundDelete });
+
+    expect(calls).toEqual([
+      { root: recyclerRoot, names: [path.basename(removed.recycled!), leftover] },
+    ]);
+  });
+});

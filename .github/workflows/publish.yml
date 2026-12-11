@@ -24,7 +24,7 @@ on:
         type: string
         default: >-
           packages/rush-config-plugin packages/rush-fallow-plugin packages/rush-sbom-plugin
-          packages/rush-worktree-plugin
+          packages/rush-worktree-plugin packages/rush-oxfmt-plugin
 
 concurrency:
   group: npm-release
@@ -49,7 +49,7 @@ jobs:
           package-manager-cache: false
       - run: node common/scripts/install-run-rush.js install
       - run: node --test scripts/release-npm.test.mjs
-      - run: node common/scripts/install-run-rush.js build --only @butshouldwe/rush-config-plugin --only @butshouldwe/rush-fallow-plugin --only @butshouldwe/rush-sbom-plugin --only @butshouldwe/rush-worktree-plugin
+      - run: node common/scripts/install-run-rush.js build --only @butshouldwe/rush-config-plugin --only @butshouldwe/rush-fallow-plugin --only @butshouldwe/rush-sbom-plugin --only @butshouldwe/rush-worktree-plugin --only @butshouldwe/rush-oxfmt-plugin
       # Nothing is packed until the bytes about to be packed pass their unit suites.
       # Every plugin's suite runs, whichever packages this release selects.
       - name: Unit tests
@@ -58,12 +58,13 @@ jobs:
           --only @butshouldwe/rush-fallow-plugin
           --only @butshouldwe/rush-sbom-plugin
           --only @butshouldwe/rush-worktree-plugin
+          --only @butshouldwe/rush-oxfmt-plugin
       # rush-config-plugin proves permission refusals; root ignores file modes, so it runs unprivileged.
       - name: Unit tests (rush-config-plugin, unprivileged)
         run: bash common/scripts/test-unprivileged.sh packages/rush-config-plugin
       - name: Family conventions and CLI smoke
         run: node --test scripts/family-conventions.test.mjs scripts/cli-smoke.test.mjs
-      - run: node common/scripts/install-run-rush.js publish-check --only @butshouldwe/rush-config-plugin --only @butshouldwe/rush-fallow-plugin --only @butshouldwe/rush-sbom-plugin --only @butshouldwe/rush-worktree-plugin
+      - run: node common/scripts/install-run-rush.js publish-check --only @butshouldwe/rush-config-plugin --only @butshouldwe/rush-fallow-plugin --only @butshouldwe/rush-sbom-plugin --only @butshouldwe/rush-worktree-plugin --only @butshouldwe/rush-oxfmt-plugin
       - name: Pack and record exact release bytes
         id: pack
         env:

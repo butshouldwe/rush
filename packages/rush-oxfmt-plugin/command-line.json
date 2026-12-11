@@ -1,0 +1,40 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/command-line.schema.json",
+  "commands": [
+    {
+      "commandKind": "globalPlugin",
+      "name": "oxfmt",
+      "summary": "Format files with oxfmt: the whole repo, --staged files, or --changed files",
+      "description": "Formats files in place with oxfmt. With --staged, formats the staged content and re-stages it (a partially staged file is formatted in the index only, so its unstaged edits are never staged). With --changed, formats files that differ from the merge base with --base (or the configured baseRef, or origin/HEAD). Exit codes: 0 success, 2 usage or configuration error, 3 oxfmt could not process a file.",
+      "safeForSimultaneousRushProcesses": true
+    },
+    {
+      "commandKind": "globalPlugin",
+      "name": "oxfmt-check",
+      "summary": "Verify formatting with oxfmt without changing anything (CI and pre-commit gate)",
+      "description": "Reports files oxfmt would change and touches nothing. Takes the same --staged, --changed and --base scopes as `rush oxfmt`. Exit codes: 0 formatted, 1 unformatted files found, 2 usage or configuration error, 3 oxfmt could not process a file.",
+      "safeForSimultaneousRushProcesses": true
+    }
+  ],
+  "parameters": [
+    {
+      "parameterKind": "flag",
+      "longName": "--staged",
+      "description": "Only staged files (the index content). Cannot be combined with --changed or --base.",
+      "associatedCommands": ["oxfmt", "oxfmt-check"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--changed",
+      "description": "Only files that differ between the working tree and the merge base of HEAD and the base ref.",
+      "associatedCommands": ["oxfmt", "oxfmt-check"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--base",
+      "argumentName": "REF",
+      "description": "Base ref for --changed (implies --changed). Defaults to baseRef in common/config/rush-plugins/rush-oxfmt-plugin.json, then origin/HEAD. The plugin never fetches.",
+      "associatedCommands": ["oxfmt", "oxfmt-check"]
+    }
+  ]
+}
