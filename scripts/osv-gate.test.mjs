@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -106,4 +106,17 @@ test('osv-gate: the CLI runs when its path has a space or goes through a symlink
   const result = run(join(linked, 'osv-gate.mjs'));
   assert.equal(result.status, 1);
   assert.match(result.stdout, /BLOCK MAL-2026-0001/);
+});
+
+test('osv workflow: every committed lockfile that an install reads is scanned', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const workflow = readFileSync(join(root, '.github/workflows/osv.yml'), 'utf8');
+  const scanned = new Set([...workflow.matchAll(/^\s+-L (\S+)/gm)].map((m) => m[1]));
+  const tracked = spawnSync('git', ['ls-files', '*pnpm-lock.yaml'], { cwd: root, encoding: 'utf8' });
+  assert.equal(tracked.status, 0);
+  const installed = tracked.stdout
+    .split('\n')
+    .filter((file) => file && !file.includes('__fixtures__'));
+  assert.ok(installed.length >= 4);
+  assert.deepEqual(installed.filter((file) => !scanned.has(file)), []);
 });
