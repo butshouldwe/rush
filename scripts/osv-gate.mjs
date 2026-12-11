@@ -7,7 +7,8 @@
 //
 // Usage: node scripts/osv-gate.mjs <osv-scanner-json> [--now <ISO date>]
 // Exit: 0 pass, 1 blocking findings, 2 unreadable or malformed report.
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 export const GRACE_DAYS = 60;
 const DAY = 24 * 60 * 60 * 1000;
@@ -83,4 +84,9 @@ function main(argv) {
   return result.blocked.length ? 1 : 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) process.exitCode = main(process.argv.slice(2));
+// import.meta.url is URL-encoded and symlink-resolved, so compare it with the
+// real path of the script as a file URL, not with the raw argv string.
+const entry = process.argv[1];
+if (entry && import.meta.url === pathToFileURL(realpathSync(entry)).href) {
+  process.exitCode = main(process.argv.slice(2));
+}
