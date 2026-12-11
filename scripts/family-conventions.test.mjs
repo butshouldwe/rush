@@ -92,9 +92,14 @@ function rawTmpSites(text) {
   return sites;
 }
 
-/** Each `testTimeout:` in `text` with the comment lines directly above it, unindented. */
+/**
+ * Each `testTimeout:` in `text` with the comment lines directly above it, unindented, with LF line
+ * endings. A Windows checkout can end lines in CRLF, and `.` does not match the `\r`, so the text is
+ * normalized first or the comment lines would drop out of the block.
+ */
 function budgetBlocks(text) {
-  return [...text.matchAll(/(?:^[ \t]*\/\/.*\n)*^[ \t]*testTimeout:.*$/gm)].map((match) =>
+  const lf = text.split('\r\n').join('\n');
+  return [...lf.matchAll(/(?:^[ \t]*\/\/.*\n)*^[ \t]*testTimeout:.*$/gm)].map((match) =>
     match[0].replace(/^[ \t]+/gm, ''),
   );
 }
@@ -126,6 +131,9 @@ test('the scanners detect what they ban', () => {
     ),
     ['// why\n// more\ntestTimeout: 30_000,', 'testTimeout: 5000,'],
   );
+  assert.deepEqual(budgetBlocks('  // why\r\n  testTimeout: 30_000,\r\n'), [
+    '// why\ntestTimeout: 30_000,',
+  ]);
   assert.ok(published.length >= 4, `expected the published plugins, found ${published.join(', ')}`);
 });
 
