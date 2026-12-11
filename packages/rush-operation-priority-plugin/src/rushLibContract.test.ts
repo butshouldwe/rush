@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { compareOrdinal } from './order.js';
 import { applyPriorities, restoreWeights, type ExecutionRecordLike } from './priority.js';
 
 const require = createRequire(import.meta.url);
@@ -136,7 +137,7 @@ describe(`rush-lib ${rushVersion} scheduling contract`, () => {
       records.push(build, test);
     }
     // The graph creates records in name order.
-    records.sort((a, b) => (a.name < b.name ? -1 : 1));
+    records.sort((a, b) => compareOrdinal(a.name, b.name));
     const applied = beforeQueue(records);
     // OperationGraph's prioritySort, asserted to be unchanged in a later test.
     const queue: Queue = new AsyncOperationQueue(

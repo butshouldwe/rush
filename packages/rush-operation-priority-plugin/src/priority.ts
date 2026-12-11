@@ -17,6 +17,8 @@
  * critical path. `src/rushLibContract.test.ts` checks that against the repo's rush-lib.
  */
 
+import { compareOrdinal } from './order.js';
+
 /** The fields of a Rush `OperationExecutionRecord` this plugin reads or writes. */
 export interface ExecutionRecordLike {
   weight?: unknown;
@@ -73,7 +75,10 @@ export function displayName(record: ExecutionRecordLike): string {
 }
 
 export interface RestoreResult {
-  /** Prioritized operations Rush ordered by their priority, longest first. */
+  /**
+   * Prioritized operations Rush ordered by their priority, longest first. Operations that tie are
+   * listed by name in code-unit order, so the log does not depend on the order Rush created them.
+   */
   readonly ordered: string[];
   /** Prioritized operations whose critical path length does not reflect their priority. */
   readonly unordered: string[];
@@ -94,6 +99,6 @@ export function restoreWeights<R extends ExecutionRecordLike>(
       unordered.push(displayName(record));
     }
   }
-  ordered.sort((a, b) => b.priority - a.priority);
+  ordered.sort((a, b) => b.priority - a.priority || compareOrdinal(a.name, b.name));
   return { ordered: ordered.map((entry) => entry.name), unordered };
 }

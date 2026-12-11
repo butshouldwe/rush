@@ -1,5 +1,6 @@
-// Family pins for two helpers every package keeps its own copy of (docs/family-conventions.md):
-// the ordinal comparator `compareOrdinal` and the test helper `realTmpDir()`.
+// Family pins for two helpers every package keeps its own copy of (docs/family-conventions.md),
+// the ordinal comparator `compareOrdinal` and the test helper `realTmpDir()`, and for the test
+// budget every plugin's vitest config declares.
 //
 // Failures prevented:
 // 1. A plugin orders output by the process locale, so the same input gives different output on
@@ -7,6 +8,8 @@
 // 2. A copy of either helper drifts from its siblings.
 // 3. Code builds a temp directory from os.tmpdir() without resolving it, so a test passes where
 //    the temp folder is a real directory and fails where it is reached through a link (macOS).
+// 4. One plugin's spawn-heavy tests run under a shorter timeout than its siblings', or a reason
+//    for the budget drifts, so a suite flakes on a loaded runner that the others ride out.
 //
 // The copies are read as source text, never imported, so the zero-workspace-imports contract
 // holds. Every scanner below is first driven into its failing state, so a pattern that stops
@@ -21,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const COMPARATOR = 'packages/rush-config-plugin/src/order.ts';
 const TMP_HELPER = 'packages/rush-config-plugin/tests/realTmpDir.ts';
+const BUDGET_CONFIG = 'packages/rush-config-plugin/vitest.config.mjs';
 // Code that may create a temp directory without realTmpDir(), each with the reason. Everything
 // else in the family, tests and their support modules wherever they live, uses the helper.
 const TMP_EXEMPT = new Map([
@@ -88,6 +92,18 @@ function rawTmpSites(text) {
   return sites;
 }
 
+/**
+ * Each `testTimeout:` in `text` with the comment lines directly above it, unindented, with LF line
+ * endings. A Windows checkout can end lines in CRLF, and `.` does not match the `\r`, so the text is
+ * normalized first or the comment lines would drop out of the block.
+ */
+function budgetBlocks(text) {
+  const lf = text.split('\r\n').join('\n');
+  return [...lf.matchAll(/(?:^[ \t]*\/\/.*\n)*^[ \t]*testTimeout:.*$/gm)].map((match) =>
+    match[0].replace(/^[ \t]+/gm, ''),
+  );
+}
+
 /** Files that declare `name` as a function or a const. */
 function declarationsOf(name) {
   const declaration = new RegExp(`\\b(?:function|const|let|var)\\s+${name}\\b`);
@@ -108,6 +124,16 @@ test('the scanners detect what they ban', () => {
     ),
     [1, 2],
   );
+  assert.deepEqual(
+    budgetBlocks(
+      '  test: {\n    // why\n    // more\n    testTimeout: 30_000,\n  },\n' +
+        'const testTimeout = 1;\n  testTimeout: 5000,',
+    ),
+    ['// why\n// more\ntestTimeout: 30_000,', 'testTimeout: 5000,'],
+  );
+  assert.deepEqual(budgetBlocks('  // why\r\n  testTimeout: 30_000,\r\n'), [
+    '// why\ntestTimeout: 30_000,',
+  ]);
   assert.ok(published.length >= 4, `expected the published plugins, found ${published.join(', ')}`);
 });
 
@@ -153,6 +179,24 @@ test('temp directories come from realTmpDir()', () => {
     )
     .flatMap((file) => rawTmpSites(read(file)).map((line) => `${file}:${line}`));
   assert.deepEqual(sites, [], 'use realTmpDir(prefix) from the package copy of realTmpDir.ts');
+});
+
+test('every plugin runs its tests under the family test budget', () => {
+  const [budget, ...extra] = budgetBlocks(read(BUDGET_CONFIG));
+  assert.ok(budget && extra.length === 0, `${BUDGET_CONFIG} must declare one testTimeout`);
+  assert.match(budget, /^\/\/ /, `${BUDGET_CONFIG} gives no reason for its testTimeout`);
+  for (const pkg of published) {
+    const configs = files.filter(
+      (file) =>
+        path.dirname(file) === pkg && /^vitest\.config\.[cm]?[jt]s$/.test(path.basename(file)),
+    );
+    assert.equal(configs.length, 1, `${pkg} has ${configs.length} vitest configs`);
+    assert.deepEqual(
+      budgetBlocks(read(configs[0])),
+      [budget],
+      `${configs[0]} differs from the test budget in ${BUDGET_CONFIG}`,
+    );
+  }
 });
 
 // ICU on Windows takes its default locale from the OS settings, not from LC_ALL.

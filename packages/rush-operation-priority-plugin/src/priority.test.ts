@@ -109,6 +109,17 @@ describe('restoreWeights', () => {
     expect(app.weight).toBe(1);
   });
 
+  it('lists operations that tie on priority by name, in code-unit order', () => {
+    // Created in the order a locale sort gives, so neither creation order nor a localeCompare
+    // tiebreak passes: by code unit "Z" (0x5A) sorts before "a" (0x61).
+    const alpha = record('alpha', '_phase:test');
+    const zeta = record('Zeta', '_phase:test');
+    const applied = applyPriorities([alpha, zeta], { '_phase:test': { alpha: 60, Zeta: 60 } });
+    alpha.criticalPathLength = 60;
+    zeta.criticalPathLength = 60;
+    expect(restoreWeights(applied).ordered).toEqual(['Zeta (test)', 'alpha (test)']);
+  });
+
   it('names a record from its project and phase when it has no name', () => {
     const unnamed = record('app-web', '_phase:test', { name: undefined });
     const applied = applyPriorities([unnamed], PRIORITIES);
