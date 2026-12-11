@@ -374,9 +374,10 @@ class RepoPolicy:
         for record in self.emails:
             if not valid_domain(record.get("domain")):
                 raise PolicyError("invalid policy email domain")
+            scoped = {"local", "domain", "prefix", "suffix", "exclude"}
             if set(record) == {"domain"}:
                 identity = (record["domain"].lower(),)
-            elif set(record) == {"local", "domain", "prefix", "suffix", "exclude"}:
+            elif set(record) == scoped or set(record) == scoped | {"may_be_unused"}:
                 local = record["local"]
                 prefix, suffix = record["prefix"], record["suffix"]
                 if (not isinstance(local, str) or not re.fullmatch(r"[A-Za-z0-9._%+-]+", local)
@@ -384,7 +385,8 @@ class RepoPolicy:
                         or not valid_path(prefix[:-1])
                         or not isinstance(suffix, str) or not suffix.startswith(".")
                         or not re.fullmatch(r"[.][A-Za-z0-9]+", suffix)
-                        or record["exclude"] != "!"):
+                        or record["exclude"] != "!"
+                        or record.get("may_be_unused", True) is not True):
                     raise PolicyError("invalid policy email scope")
                 identity = (local, record["domain"], prefix, suffix, "!")
             else:
@@ -420,7 +422,11 @@ class RepoPolicy:
     def finish(self):
         if len(self.used_text) != len(self.reviewed):
             raise PolicyError("unused reviewed-text policy entry (path, bytes or rule did not match)")
-        if len(self.used_email) != len(self.emails):
+        # A scoped entry marked may_be_unused covers files that come and go,
+        # such as change files a release consumes; every other entry must match.
+        required = {index for index, record in enumerate(self.emails)
+                    if record.get("may_be_unused") is not True}
+        if not required <= self.used_email:
             raise PolicyError("unused email policy entry")
 
 
@@ -579,13 +585,21 @@ def parse_excludes(text):
     return result
 
 
+class SubprocessEnv(dict):
+    """Environment mapping whose repr/str reveal only the entry count."""
+    def __repr__(self):
+        return f"<SubprocessEnv: {len(self)} entries>"
+
+    __str__ = __repr__
+
+
 def run_git(args, cwd=None, isolated=False):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     if isolated:
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_ATTR_NOSYSTEM="1", GIT_CONFIG_COUNT="1",
                    GIT_CONFIG_KEY_0="core.attributesFile", GIT_CONFIG_VALUE_0=os.devnull)
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False, env=env)
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False, env=SubprocessEnv(env))
     if result.stderr:
         if show_paths():
             sys.stderr.write(os.fsdecode(result.stderr))
@@ -677,7 +691,7 @@ def gitleaks_scan(target):
             [binary, "dir", str(root), "--config", str(config), "--gitleaks-ignore-path", str(ignore),
              "--ignore-gitleaks-allow", "--redact", "--no-banner", "--exit-code", "3",
              "--report-format", "json", "--report-path", str(report)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, env=env)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, env=SubprocessEnv(env))
         if result.returncode not in (0, 3):
             raise PolicyError(f"gitleaks failed to run (exit {result.returncode})")
         try:

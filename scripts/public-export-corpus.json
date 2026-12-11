@@ -1,0 +1,182 @@
+[
+  {
+    "id": "cypher#22->cypher#23",
+    "family": "address",
+    "reject": true,
+    "reviewed_head": "68ec4ee4c8f9a4d63e24c128ba6391380704f112",
+    "historical_path": "scripts/public-export.py",
+    "repo": "cypher",
+    "input_parts": [
+      [
+        "pee",
+        "r::",
+        ":ff",
+        "ff:",
+        "192",
+        ".16",
+        "8.1",
+        ".1"
+      ],
+      [
+        "pee",
+        "r::",
+        ":ff",
+        "ff:",
+        "c0a",
+        "8:1",
+        "01"
+      ],
+      [
+        "hos",
+        "t:f",
+        "d00",
+        "::1"
+      ],
+      [
+        "a::",
+        "b::",
+        "192",
+        ".16",
+        "8.1",
+        ".1"
+      ]
+    ]
+  },
+  {
+    "id": "cypher#22->cypher#26",
+    "family": "git-diagnostics",
+    "reviewed_head": "68ec4ee4c8f9a4d63e24c128ba6391380704f112",
+    "historical_path": "scripts/public-export.py",
+    "repo": "cypher"
+  },
+  {
+    "id": "cypher#24->cypher#26",
+    "family": "mapping",
+    "exception": "RuntimeError",
+    "message": "operation failed",
+    "reviewed_head": "fa68b08be11e045590d81ee202b77a6f8df8f8a6",
+    "historical_path": "scripts/public-export.py",
+    "repo": "cypher"
+  },
+  {
+    "id": "rush#28->rush#29",
+    "family": "mapping",
+    "exception": "ValueError",
+    "message": "operation failed",
+    "reviewed_head": "a61ca1c4dff8b653bf8ce7cba1876dd276d92c6b",
+    "historical_path": "scripts/public_export.py",
+    "repo": "rush"
+  },
+  {
+    "id": "private-v4",
+    "family": "address",
+    "reject": true,
+    "input_parts": [
+      [
+        "10.",
+        "0.0",
+        ".1"
+      ],
+      [
+        "172",
+        ".16",
+        ".1.",
+        "1"
+      ],
+      [
+        "192",
+        ".16",
+        "8.1",
+        ".1"
+      ],
+      [
+        "100",
+        ".64",
+        ".1.",
+        "1"
+      ],
+      [
+        "010",
+        ".00",
+        "0.0",
+        "00.",
+        "001"
+      ],
+      [
+        "012",
+        ".00",
+        "0.0",
+        "00.",
+        "001"
+      ]
+    ]
+  },
+  {
+    "id": "private-v6",
+    "family": "address",
+    "reject": true,
+    "input_parts": [
+      [
+        "fd0",
+        "0::",
+        "1"
+      ],
+      [
+        "fe8",
+        "0::",
+        "1%e",
+        "th0"
+      ],
+      [
+        "::f",
+        "fff",
+        ":10",
+        ".0.",
+        "0.1"
+      ],
+      [
+        "::f",
+        "fff",
+        ":a0",
+        "0:1"
+      ]
+    ]
+  },
+  {
+    "id": "public-addresses",
+    "family": "address",
+    "reject": false,
+    "input_parts": [
+      [
+        "8.8",
+        ".8.",
+        "8"
+      ],
+      [
+        "200",
+        "1:4",
+        "860",
+        ":48",
+        "60:",
+        ":88",
+        "88"
+      ]
+    ]
+  },
+  {
+    "id": "os-error-mapping",
+    "family": "mapping",
+    "exception": "OSError",
+    "message": "errno 13"
+  },
+  {
+    "id": "tar-error-mapping",
+    "family": "mapping",
+    "exception": "TarError",
+    "message": "operation failed"
+  },
+  {
+    "id": "subprocess-environment-redaction",
+    "family": "environment"
+  }
+]
