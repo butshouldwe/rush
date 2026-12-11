@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Document replacing a homegrown `oxfmt` command: the install and the removal of the old command (and parameters only it used) land in one change, and callers move to `rush oxfmt --staged`.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-oxfmt-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-oxfmt-plugin",
+  "email": "chief@butshouldwe.com"
+}
