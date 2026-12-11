@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-fallow-plugin
 
-This log was last generated on Fri, 11 Dec 2026 04:25:30 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:09:00 GMT and should not be manually modified.
+
+## 0.4.1
+Fri, 11 Dec 2026 16:09:00 GMT
+
+### Patches
+
+- Kill a pass that runs past --pass-timeout, or past the output cap, together with the processes it started. Before, only fallow died, so a stalled `git worktree add` building a --base snapshot kept running after the scan reported FALLOW_RUSH_TIMEOUT.
 
 ## 0.4.0
 Fri, 11 Dec 2026 04:25:30 GMT

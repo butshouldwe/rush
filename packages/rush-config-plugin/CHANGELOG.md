@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-config-plugin
 
-This log was last generated on Fri, 11 Dec 2026 04:25:30 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:09:00 GMT and should not be manually modified.
+
+## 0.3.2
+Fri, 11 Dec 2026 16:09:00 GMT
+
+### Patches
+
+- Look up admitted validator and schema packages directly under the rush-plugins autoinstaller node_modules instead of resolving them through parent folders.
 
 ## 0.3.1
 Fri, 11 Dec 2026 04:25:30 GMT

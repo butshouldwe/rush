@@ -2,6 +2,24 @@
   "name": "@butshouldwe/rush-worktree-plugin",
   "entries": [
     {
+      "version": "0.5.1",
+      "tag": "@butshouldwe/rush-worktree-plugin_v0.5.1",
+      "date": "Fri, 11 Dec 2026 16:09:00 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Validate the branch part of a base as a branch name before fetching it, and fetch into an explicit remote-tracking destination."
+          },
+          {
+            "comment": "Document a SessionStart hook command that only ever runs the hook from the session folder or from the source checkout git reports."
+          },
+          {
+            "comment": "Stop a fetch that runs past base.fetchTimeoutSeconds together with the processes it started, SIGTERM first and SIGKILL 2 s later. Before, only git got the signal, and with most git versions its remote helper or ssh kept running after the report named the timeout."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.5.0",
       "tag": "@butshouldwe/rush-worktree-plugin_v0.5.0",
       "date": "Fri, 11 Dec 2026 04:25:30 GMT",

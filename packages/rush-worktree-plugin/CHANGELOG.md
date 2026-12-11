@@ -1,6 +1,15 @@
 # Change Log - @butshouldwe/rush-worktree-plugin
 
-This log was last generated on Fri, 11 Dec 2026 04:25:30 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:09:00 GMT and should not be manually modified.
+
+## 0.5.1
+Fri, 11 Dec 2026 16:09:00 GMT
+
+### Patches
+
+- Validate the branch part of a base as a branch name before fetching it, and fetch into an explicit remote-tracking destination.
+- Document a SessionStart hook command that only ever runs the hook from the session folder or from the source checkout git reports.
+- Stop a fetch that runs past base.fetchTimeoutSeconds together with the processes it started, SIGTERM first and SIGKILL 2 s later. Before, only git got the signal, and with most git versions its remote helper or ssh kept running after the report named the timeout.
 
 ## 0.5.0
 Fri, 11 Dec 2026 04:25:30 GMT

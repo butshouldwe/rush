@@ -2,6 +2,18 @@
   "name": "@butshouldwe/rush-config-plugin",
   "entries": [
     {
+      "version": "0.3.2",
+      "tag": "@butshouldwe/rush-config-plugin_v0.3.2",
+      "date": "Fri, 11 Dec 2026 16:09:00 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Look up admitted validator and schema packages directly under the rush-plugins autoinstaller node_modules instead of resolving them through parent folders."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.3.1",
       "tag": "@butshouldwe/rush-config-plugin_v0.3.1",
       "date": "Fri, 11 Dec 2026 04:25:30 GMT",
