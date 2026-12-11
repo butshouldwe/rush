@@ -8,12 +8,13 @@
 // Otherwise it:
 //   1. records every published project's version from its package.json;
 //   2. runs `rush version --bump` without --target-branch: Rush rewrites
-//      package.json, CHANGELOG.json and CHANGELOG.md, deletes the change files,
-//      and runs no git command (every git step is a dry run without a target
-//      branch);
-//   3. checks the result: no change file is left, every project whose change
-//      files ask for a bump moved to a higher version, and no other project
-//      moved;
+//      package.json, CHANGELOG.json and CHANGELOG.md, deletes the change files
+//      of the packages it releases, and runs no git command (every git step is
+//      a dry run without a target branch);
+//   3. checks the result: the only change files left are "none" files for
+//      packages this release does not bump (Rush keeps those until that
+//      package's next release), every project whose change files ask for a
+//      bump moved to a higher version, and no other project moved;
 //   4. drops each .public-export-emails record scoped to common/changes/ that
 //      no file under its prefix still needs, because the export check refuses
 //      an unused record and the change files that used it are gone;
@@ -120,6 +121,20 @@ export function checkBump(before, after, bumps) {
 }
 
 /**
+ * The change files left after `rush version --bump` that it should have
+ * consumed. Rush deletes a change file only when every package it names had
+ * its changelog updated, so a file whose changes are all "none" and name only
+ * packages this release does not bump stays until one of them is released
+ * (Rush: "none - for changes that do not need an immediate release"). Any
+ * other file left is a failed bump. `bumped` holds the released package names.
+ */
+export function unexpectedLeftovers(leftFiles, bumped) {
+  return leftFiles.filter((file) =>
+    (file.changes ?? []).some((change) => change.type !== 'none' || bumped.has(change.packageName)),
+  );
+}
+
+/**
  * Drop each email record scoped to common/changes/ that no remaining file
  * needs. `files` maps a repo-relative path to its text. Other records are kept
  * as they are, byte for byte.
@@ -168,7 +183,7 @@ function readVersions(root, projects) {
 function readChangeFiles(root) {
   return walk(join(root, CHANGES_DIR))
     .filter((f) => f.endsWith('.json'))
-    .map((f) => JSON.parse(readFileSync(f, 'utf8')));
+    .map((f) => ({ ...JSON.parse(readFileSync(f, 'utf8')), path: relative(root, f).split(sep).join('/') }));
 }
 
 function main(argv) {
@@ -191,7 +206,16 @@ function main(argv) {
     stdio: 'inherit',
   });
   const left = readChangeFiles(root);
-  if (left.length) throw new Error(`rush version --bump left ${left.length} change file(s) behind`);
+  const bumped = new Set([...bumps].filter(([, bump]) => bump !== 'none').map(([name]) => name));
+  const unexpected = unexpectedLeftovers(left, bumped);
+  if (unexpected.length) {
+    throw new Error(
+      `rush version --bump left ${unexpected.length} change file(s) behind:\n  ${unexpected.map((f) => f.path).join('\n  ')}`,
+    );
+  }
+  if (left.length) {
+    console.log(`kept ${left.length} "none" change file(s) for packages this release does not bump`);
+  }
   const rows = checkBump(before, readVersions(root, projects), bumps);
 
   const policyPath = join(root, EMAIL_POLICY);
