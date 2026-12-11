@@ -1,6 +1,18 @@
 # Change Log - @butshouldwe/rush-fallow-plugin
 
-This log was last generated on Thu, 10 Dec 2026 20:58:09 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 04:25:30 GMT and should not be manually modified.
+
+## 0.4.0
+Fri, 11 Dec 2026 04:25:30 GMT
+
+### Minor changes
+
+- Add `--base <ref>`: report, and with `--fail-on-findings` gate on, only the findings a change introduces since the merge base of `<ref>` and HEAD, through `fallow audit`. Findings the merge base already has are counted as `inherited` in `monorepo.accounting` and not listed. A `--base` with no merge base, or an audit that skipped its base snapshot, exits 2 and writes no report. Findings and projects are now sorted in code-unit order, so report order no longer depends on the locale.
+
+### Patches
+
+- `@rushstack/node-core-library` is no longer a runtime dependency. A failing command throws the plugin's own `AlreadyReportedError`, which Rush recognizes by the same type UUID, so exit codes are unchanged.
+- Pin fallow 3.55.0. A --base run could stop with "could not create a temporary worktree" when two project passes registered their base snapshots at the same moment; 3.55.0 registers one snapshot at a time per repository. The plugin now reads the dead-code report at schema_version 12.
 
 ## 0.3.0
 Thu, 10 Dec 2026 20:58:09 GMT

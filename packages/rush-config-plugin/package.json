@@ -1,6 +1,6 @@
 {
   "name": "@butshouldwe/rush-config-plugin",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Rig-aware project configuration discovery, validation and explanation for Rush.",
   "homepage": "https://github.com/butshouldwe/rush/tree/main/packages/rush-config-plugin#readme",
   "bugs": {

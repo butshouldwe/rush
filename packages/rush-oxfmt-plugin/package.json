@@ -1,6 +1,6 @@
 {
   "name": "@butshouldwe/rush-oxfmt-plugin",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Rush plugin: oxfmt for a Rush monorepo. Adds `rush oxfmt` and `rush oxfmt-check` for the whole repo, staged files, or files changed since a base ref.",
   "keywords": [
     "formatter",

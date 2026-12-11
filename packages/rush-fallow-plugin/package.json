@@ -1,6 +1,6 @@
 {
   "name": "@butshouldwe/rush-fallow-plugin",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Rush plugin: Fallow codebase intelligence across a Rush monorepo with per-project attribution. Adds the `rush fallow-report` custom command.",
   "keywords": [
     "dead-code",

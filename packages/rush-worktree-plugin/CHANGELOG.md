@@ -1,6 +1,18 @@
 # Change Log - @butshouldwe/rush-worktree-plugin
 
-This log was last generated on Thu, 10 Dec 2026 20:58:09 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 04:25:30 GMT and should not be manually modified.
+
+## 0.5.0
+Fri, 11 Dec 2026 04:25:30 GMT
+
+### Minor changes
+
+- Template hydration. `rush worktree-template --refresh` keeps one installed template per source checkout, a locked, detached worktree under `.git/rush-worktree-template/`, and `rush worktree-template` reports its status (`--remove` deletes it). `worktree-create --hydrate`, or `hydrate.enabled` in the options file, copies the template's install state into the new worktree, re-rooted to its path, before `rush install`, which then only rewrites paths and installs lockfile differences. It needs pnpm's global virtual store and macOS or Linux; anywhere else, and whenever the copy cannot be trusted, the create installs as before and the `hydrate` stage says why. A `hydrate-check` stage then links pnpm's hidden hoisting folder as the template has it, when both installed the same lockfile, and confirms no file names the template; when it cannot, or an install fails on the copy, the create installs from nothing. `hydrate.refresh` (`background` by default, or `manual`) decides whether a create starts a template refresh when it found the template missing or out of date. JSON create reports gain `hydration`.
+- `worktree-create` runs `rush install` with a Rush engine already installed for the worktree's `rushVersion` and Node (the Rush running the command, else the source checkout's install-run engine) instead of installing one into every new worktree with npm. `worktree-remove` renames the worktree into `.git/rush-worktree-recycler/` and deletes its files in a detached process, so it returns without waiting for the delete; a worktree git will not move, or one found dirty, is removed in place as before. Neither command runs a repo-wide `git worktree prune` any more: only the registrations that block the add, or that belong to the removed worktree, are deleted, and removing a worktree that was deleted by hand now deletes its branch as well. JSON reports gain `engine` (create) and `recycled` (remove).
+
+### Patches
+
+- `@rushstack/node-core-library` is no longer a runtime dependency. A failing command throws the plugin's own `AlreadyReportedError`, which Rush recognizes by the same type UUID, so exit codes are unchanged.
 
 ## 0.4.0
 Thu, 10 Dec 2026 20:58:09 GMT
