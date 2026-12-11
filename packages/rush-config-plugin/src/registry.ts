@@ -131,6 +131,9 @@ export function checked<T>(validator: ValidateFunction<T>, input: unknown, file:
   );
 }
 export function readRegistry(root: string, reads: ReadContext = liveReads): Registry {
+  // A repository that registers no domain still has the built-in ones, so absence is an empty
+  // registry. The read is observed either way: creating the file later changes the result.
+  if (!reads.exists(path.join(root, registryFile))) return { formatVersion: 1, domains: [] };
   const file = contained(root, registryFile, reads);
   const registry = checked(checkRegistry, readJson(file, reads), file);
   const names = new Set<string>();
@@ -342,6 +345,14 @@ function compileValidators(
   };
 }
 export function domainNamed(registry: Registry, name: string): Domain {
+  if (name.startsWith('rush:'))
+    throw new ConfigurationError([
+      {
+        code: 'BUILT_IN_DOMAIN',
+        message: `${name} is a built-in domain: Rush's own loaders check it, and it has no resolved value or authored document here`,
+        nextAction: `Validate it with validate --domain ${name}`,
+      },
+    ]);
   const domain = registry.domains.find((d) => d.name === name);
   if (!domain)
     return fail('UNKNOWN_DOMAIN', `Unknown domain ${name}; use discover to list exact names`);

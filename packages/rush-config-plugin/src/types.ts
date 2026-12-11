@@ -65,10 +65,25 @@ export interface Explanation {
   sources: string[];
   diagnostics: readonly Diagnostic[];
 }
+/**
+ * The part of a Rush API module (`@microsoft/rush-lib` or `@rushstack/rush-sdk`) that
+ * `createClient` checks before it uses one. Typed this narrowly so that the package's public
+ * types do not depend on `@rushstack/rush-sdk`.
+ */
+export interface RushLibModule {
+  readonly Rush: { readonly version: string };
+}
+/**
+ * What a validation evaluated: one project's document for a domain, or, for a repository-scope
+ * built-in domain, one repository file.
+ */
+export type EvaluatedTarget =
+  | { project: string; domain: string }
+  | { domain: string; file: string };
 export interface ValidationResult {
   valid: boolean;
   checks?: readonly ValidatorCheck[];
-  evaluated: { project: string; domain: string }[];
+  evaluated: EvaluatedTarget[];
   diagnostics: readonly Diagnostic[];
 }
 export type PathBase = 'project' | 'repository' | 'source';

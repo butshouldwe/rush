@@ -6,6 +6,7 @@ import type {
 } from '@rushstack/rush-sdk';
 import { AlreadyReportedError } from './alreadyReportedError.js';
 import type { RunContext } from './run.js';
+import type { RushLibModule } from './types.js';
 
 export const PLUGIN_NAME = 'rush-config-plugin';
 
@@ -55,15 +56,39 @@ export type RunCommand = (argv: readonly string[], context: RunContext) => Promi
 /** Loads the ESM implementation only when a command runs. */
 const loadRun = async (): Promise<RunCommand> => (await import('./run.js')).run;
 
+/** The commands that run Rush's own loaders (validate) or report whether they can (discover). */
+export const ENGINE_COMMANDS: ReadonlySet<string> = new Set(['config-validate', 'config-discover']);
+
+/** Supplies the Rush that runs this plugin, as `RunContext.rushLib`. */
+export type LoadRush = () => Promise<RushLibModule | undefined>;
+
+/**
+ * The Rush running this plugin, through `@rushstack/rush-sdk`: Rush initialises rush-sdk with
+ * its own rush-lib before it requires a plugin, so under Rush this is always the host's. Only
+ * ENGINE_COMMANDS load it, and only Rush loads this entry point. Outside Rush, rush-sdk would
+ * look for a Rush in the repository at the working directory (its `common/temp/install-run`,
+ * then its `install-run-rush.js`), which a reader of that repository must never run.
+ */
+const loadHostRush: LoadRush = async () => {
+  // rush-sdk is CommonJS, so `default` is its module.exports, what require() would return: it
+  // mirrors every export of the host's rush-lib. Its named exports are a fixed list from the
+  // rush-sdk version installed, which an older or newer host Rush need not match.
+  const sdk: unknown = await import('@rushstack/rush-sdk');
+  return (typeof sdk === 'object' && sdk !== null ? Reflect.get(sdk, 'default') : undefined) as
+    | RushLibModule
+    | undefined;
+};
+
 /**
  * Taps one `runGlobalCustomCommand` hook per command. Each hook turns Rush's parsed
- * parameters back into the binary's argument array and runs it in this process. `load`
- * exists for tests; Rush always uses the default.
+ * parameters back into the binary's argument array and runs it in this process. `load` and
+ * `loadRush` exist for tests; Rush always uses the defaults.
  */
 export function applyCommands(
   session: RushSession,
   rushConfiguration: RushConfiguration,
   load: () => Promise<RunCommand> = loadRun,
+  loadRush: LoadRush = loadHostRush,
 ): void {
   for (const [commandName, verbArgs] of Object.entries(VERB_ARGS)) {
     session.hooks.runGlobalCustomCommand
@@ -74,9 +99,11 @@ export function applyCommands(
         for (const longName of PARAMETERS[commandName] ?? [])
           command.getCustomParametersByLongName(longName).appendToArgList(argv);
         const run = await load();
+        const rushLib = ENGINE_COMMANDS.has(commandName) ? await loadRush() : undefined;
         const exitCode = await run(argv, {
           repoRoot: rushConfiguration.rushJsonFolder,
           invokedFolder: process.cwd(),
+          ...(rushLib ? { rushLib } : {}),
         });
         if (exitCode !== 0) {
           // Rush resets the exit code when a hook returns. A thrown AlreadyReportedError keeps

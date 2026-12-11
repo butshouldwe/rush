@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Add built-in rush:rush-project and rush:deploy domains, which check Rush's own configuration with Rush's own loaders and need no registration. A missing registry is now an empty one. The plugin now depends on @rushstack/rush-sdk, which only config-validate and config-discover load, through Rush.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-config-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-config-plugin",
+  "email": "chief@butshouldwe.com"
+}

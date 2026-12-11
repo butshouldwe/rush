@@ -1,6 +1,7 @@
 // The Rush plugin entry point as it ships: dist/plugin.cjs, loaded the way Rush loads it.
 import { afterEach, expect, test, vi } from 'vitest';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { AlreadyReportedError } from '@rushstack/node-core-library';
@@ -14,7 +15,7 @@ const commandLine = readPackageJson('command-line.json');
 const manifest = readPackageJson('rush-plugin-manifest.json');
 const pluginEntry = path.join(packageRoot, manifest.plugins[0].entryPoint);
 const pluginModule = require(pluginEntry);
-const { PARAMETERS, PLUGIN_NAME, VERB_ARGS, applyCommands } = pluginModule;
+const { ENGINE_COMMANDS, PARAMETERS, PLUGIN_NAME, VERB_ARGS, applyCommands } = pluginModule;
 
 /** Every character a shell would act on, ending in a backslash. */
 const awkward = `a b ' " $HOME ; \`echo hi\` \\`;
@@ -82,17 +83,30 @@ function fakeCommand(commandName, values, events = []) {
 const rushConfiguration = { rushJsonFolder: path.join(packageRoot, 'no-such-repo') };
 const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-/** Taps the plugin with a recording `run` that resolves to `exitCode`. */
-function tapped(exitCode = 0) {
+/**
+ * Taps the plugin with a recording `run` that resolves to `exitCode`, and a `loadRush` that
+ * supplies `host` (none by default). The default loader is tested on its own, in a child
+ * process: outside Rush, rush-sdk would search this repository for a Rush.
+ */
+function tapped(exitCode = 0, host = undefined) {
   const session = fakeSession();
   const calls = [];
   const events = [];
-  applyCommands(session, rushConfiguration, async () => async (argv, context) => {
-    events.push('run');
-    calls.push({ argv, context });
-    return exitCode;
-  });
-  return { session, calls, events };
+  const rushLoads = [];
+  applyCommands(
+    session,
+    rushConfiguration,
+    async () => async (argv, context) => {
+      events.push('run');
+      calls.push({ argv, context });
+      return exitCode;
+    },
+    async () => {
+      rushLoads.push('loadRush');
+      return host;
+    },
+  );
+  return { session, calls, events, rushLoads };
 }
 
 test('VERB_ARGS and PARAMETERS match command-line.json, and the manifest names every command', () => {
@@ -160,6 +174,59 @@ test.each(commandLine.commands.map((c) => c.name))(
     expect(process.exitCode).toBeUndefined();
   },
 );
+
+test('validate and discover get the running Rush; no other command loads it', async () => {
+  expect([...ENGINE_COMMANDS]).toEqual(['config-validate', 'config-discover']);
+  const host = { Rush: { version: '5.182.1' } };
+  for (const commandName of Object.keys(VERB_ARGS)) {
+    const { session, calls, rushLoads } = tapped(0, host);
+    // eslint-disable-next-line no-await-in-loop -- one command at a time, as Rush runs them.
+    await session.taps.get(commandName).handler(fakeCommand(commandName, {}));
+    const engine = ENGINE_COMMANDS.has(commandName);
+    expect(rushLoads, commandName).toEqual(engine ? ['loadRush'] : []);
+    expect(calls[0].context.rushLib, commandName).toBe(engine ? host : undefined);
+  }
+});
+
+test('the shipped entry point reaches the host Rush through rush-sdk, loading it only for validate', () => {
+  // A child process plays Rush: it initialises rush-sdk the way PluginLoaderBase does (the global
+  // Rush sets before it requires a plugin), then runs one ordinary command and validate.
+  const script = `
+    // HostOnly stands for a class the host has and rush-sdk 5.182.1's export list does not.
+    const host = { Rush: { version: '0.0.0-host' }, RushConfiguration: class {}, HostOnly: {} };
+    globalThis.___rush___rushLibModule = host;
+    const sdkFiles = () =>
+      Object.keys(require.cache).filter((file) => /[\\/]@rushstack[\\/]rush-sdk[\\/]/.test(file)).length;
+    const plugin = require(${JSON.stringify(pluginEntry)});
+    const taps = new Map();
+    const session = { hooks: { runGlobalCustomCommand: { for: (name) => ({
+      tapPromise: (_plugin, handler) => taps.set(name, handler) }) } } };
+    const command = { setHandled() {}, getCustomParametersByLongName: () => ({ appendToArgList() {} }) };
+    const seen = {};
+    plugin.applyCommands(session, { rushJsonFolder: process.cwd() }, async () => async (argv, context) => {
+      seen[argv[0]] =
+        context.rushLib === undefined
+          ? null
+          : context.rushLib.Rush === host.Rush && context.rushLib.HostOnly === host.HostOnly;
+      return 0;
+    });
+    (async () => {
+      const loaded = { required: sdkFiles() };
+      await taps.get('config-get')(command);
+      loaded.get = sdkFiles();
+      await taps.get('config-validate')(command);
+      loaded.validate = sdkFiles();
+      process.stdout.write(JSON.stringify({ loaded, seen }));
+    })();
+  `;
+  const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+  expect(result.status, result.stderr).toBe(0);
+  const { loaded, seen } = JSON.parse(result.stdout);
+  expect(seen).toEqual({ get: null, validate: true });
+  expect(loaded.required).toBe(0);
+  expect(loaded.get).toBe(0);
+  expect(loaded.validate).toBeGreaterThan(0);
+});
 
 test('parameters left unset add nothing to the argument array', async () => {
   const { session, calls } = tapped();

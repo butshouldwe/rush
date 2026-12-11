@@ -16,12 +16,24 @@ import { diagnostic, fail } from './json.js';
 import { compareOrdinal } from './order.js';
 import { loadWorkspace } from './workspace.js';
 import { resolve } from './resolve.js';
-import type { Explanation, Query, ValidationResult } from './types.js';
+import { rushEngine } from './rush-engine.js';
+import { builtInDomains, isBuiltInName, runRushPack } from './rush-pack.js';
+import { registryFile } from './registry.js';
+import {
+  ConfigurationError,
+  type Diagnostic,
+  type Explanation,
+  type Query,
+  type RushLibModule,
+  type ValidationResult,
+} from './types.js';
 export type { CandidateRequest, CandidatePreview } from './candidates.js';
 export type { ObservedInput } from './read-context.js';
 export { ConfigurationError } from './types.js';
 export type {
   Diagnostic,
+  EvaluatedTarget,
+  RushLibModule,
   Query,
   Origin,
   ResolvedConfiguration,
@@ -51,7 +63,10 @@ const selectionSchema = Schema.Struct({
   projects: Schema.optional(Schema.Array(Schema.NonEmptyString)),
   domains: Schema.optional(Schema.Array(Schema.NonEmptyString)),
 });
-const optionsSchema = Schema.Struct({ root: Schema.NonEmptyString });
+const optionsSchema = Schema.Struct({
+  root: Schema.NonEmptyString,
+  rushLib: Schema.optional(Schema.Unknown),
+});
 const decodeQuery = Schema.decodeUnknownSync(querySchema);
 
 export interface Selection {
@@ -76,8 +91,19 @@ function physicalRoot(root: string): string {
   }
 }
 
+export interface ClientOptions {
+  /** The Rush repository: the folder that holds `rush.json`. */
+  root: string;
+  /**
+   * The Rush API (`@microsoft/rush-lib` or `@rushstack/rush-sdk`) whose loaders check the
+   * built-in `rush:` domains. Without it they do not run. The client never loads a Rush from
+   * the repository it reads, because that would run the repository's code.
+   */
+  rushLib?: RushLibModule;
+}
+
 /** A client is bound to one explicit repository; it does not change cwd or initialize Rush. */
-export function createClient(options: { root: string }) {
+export function createClient(options: ClientOptions) {
   const { root: suppliedRoot } = Schema.decodeUnknownSync(optionsSchema)(options, {
     onExcessProperty: 'error',
   });
@@ -85,6 +111,8 @@ export function createClient(options: { root: string }) {
   // Resolved per operation, like every other input: retargeting a symbolic link between a
   // preview and its apply changes the plan's root, which apply reports as stale.
   const repository = () => physicalRoot(lexicalRoot);
+  // Only the caller's Rush: one loaded from the repository would run the repository's code.
+  const engine = rushEngine(options.rushLib);
   const getEffect = (query: Query) =>
     Effect.tryPromise({
       try: () =>
@@ -140,6 +168,18 @@ export function createClient(options: { root: string }) {
               versions: Object.keys(d.versions).toSorted(),
             }))
             .toSorted((a, b) => compareOrdinal(a.name, b.name)),
+          builtIn: builtInDomains.map((d) => {
+            const found = engine;
+            return {
+              name: d.name,
+              scope: d.scope,
+              file: d.file,
+              description: d.description,
+              ...(found.available
+                ? { available: true, rushVersion: found.version }
+                : { available: false, reason: found.reason, nextAction: found.nextAction }),
+            };
+          }),
         };
       },
       catch: diagnostic,
@@ -157,16 +197,49 @@ export function createClient(options: { root: string }) {
         for (const p of selected.projects ?? [])
           if (!projects.includes(p)) fail('UNKNOWN_PROJECT', `Unknown exact project ${p}`);
         for (const d of selected.domains ?? [])
-          if (!domains.includes(d)) fail('UNKNOWN_DOMAIN', `Unknown domain ${d}`);
+          if (!domains.includes(d) && !isBuiltInName(d))
+            fail('UNKNOWN_DOMAIN', `Unknown domain ${d}; use discover to list exact names`);
         const wantedProjects = [...new Set(selected.projects ?? projects)].toSorted();
-        const wantedDomains = [...new Set(selected.domains ?? domains)].toSorted();
-        if ((!wantedProjects.length || !wantedDomains.length) && !selected.allowEmpty)
-          fail(
-            'EMPTY_SELECTION',
-            'Validation selected no project/domain pairs; set allowEmpty explicitly only when intended',
-          );
+        const wantedDomains = [
+          ...new Set((selected.domains ?? domains).filter((d) => !isBuiltInName(d))),
+        ].toSorted();
+        // The built-in domains run whenever a Rush engine is available, unless a domain filter
+        // leaves them out. A built-in named explicitly must run: without an engine, that fails.
+        // A repository-scope one checks repository files, so a project filter alone skips it.
+        const named = (selected.domains ?? []).filter(isBuiltInName);
+        const found = named.length || !selected.domains ? engine : undefined;
+        if (named.length && found && !found.available)
+          throw new ConfigurationError([
+            {
+              code: 'RUSH_ENGINE_UNAVAILABLE',
+              message: `${named.join(', ')} cannot run: ${found.reason}`,
+              nextAction: found.nextAction,
+            },
+          ]);
+        const builtIn = builtInDomains.filter((d) =>
+          !found?.available
+            ? false
+            : selected.domains
+              ? named.includes(d.name)
+              : d.scope === 'project' || !selected.projects,
+        );
+        const selectsSomething =
+          (wantedProjects.length > 0 &&
+            (wantedDomains.length > 0 || builtIn.some((d) => d.scope === 'project'))) ||
+          builtIn.some((d) => d.scope === 'repository');
+        if (!selectsSomething && !selected.allowEmpty)
+          throw new ConfigurationError([
+            {
+              code: 'EMPTY_SELECTION',
+              message:
+                'Validation selected no project/domain pairs; set allowEmpty explicitly only when intended',
+              nextAction: workspace.registry.domains.length
+                ? 'Select a registered project and domain (discover lists them)'
+                : `Register a domain in ${registryFile}, or run through Rush (rush config-validate) so that the built-in rush: domains run`,
+            },
+          ]);
         const result: ValidationResult = { valid: true, evaluated: [], diagnostics: [] };
-        const errors = [];
+        const errors: Diagnostic[] = [];
         const checks = [];
         for (const project of wantedProjects)
           for (const domain of wantedDomains) {
@@ -181,6 +254,14 @@ export function createClient(options: { root: string }) {
               checks.push(...diagnostic(error).checks);
             }
           }
+        if (builtIn.length && found?.available) {
+          const pack = await runRushPack(workspace.root, found, {
+            projects: wantedProjects,
+            domains: builtIn.map((d) => d.name),
+          });
+          result.evaluated.push(...pack.evaluated);
+          errors.push(...pack.diagnostics);
+        }
         return {
           ...result,
           valid: !errors.some((item) => item.severity !== 'warning'),
