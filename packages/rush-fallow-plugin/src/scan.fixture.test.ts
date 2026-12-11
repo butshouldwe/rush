@@ -4,7 +4,8 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { run as runFallow } from './cliMain.js';
-import { fallowBin } from './fallowBin.js';
+import { resolveNativeEngine } from './engine.js';
+import { runProcessAsync } from './scan.js';
 import type { Finding, Rollup } from './types.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 
@@ -92,11 +93,14 @@ interface CliRun {
   rollup: Rollup | undefined;
 }
 
+/** Run the CLI as Rush would, with each fallow run bounded by {@link PASS_TIMEOUT_S} unless the
+ * test passes its own `--pass-timeout`. */
 async function runCli(repoDir: string, args: string[]): Promise<CliRun> {
   const out = tmp('fallow-fixture-out-');
   const stdout = captureWriter();
   const stderr = captureWriter();
-  const status = await runFallow([...args, '--out', out], {
+  const bound = args.includes('--pass-timeout') ? [] : ['--pass-timeout', String(PASS_TIMEOUT_S)];
+  const status = await runFallow([...args, ...bound, '--out', out], {
     invokedFolder: repoDir,
     stdout: stdout.stream,
     stderr: stderr.stream,
@@ -148,6 +152,15 @@ function baseFiles(): Record<string, FileContent> {
 }
 
 const TIMEOUT = 60_000;
+
+/**
+ * How long one fallow run may take in these tests before the plugin kills it. A run here takes
+ * about a second. The bound sits well inside {@link TIMEOUT}, so a run that stalls fails with
+ * FALLOW_RUSH_TIMEOUT, which names the stalled run and its directory, instead of a bare vitest
+ * timeout that names neither. Without it the plugin's default (600 s) applies, and vitest stops
+ * the test first.
+ */
+const PASS_TIMEOUT_S = 40;
 
 describe('fail closed on engine errors (real fallow)', () => {
   it(
@@ -413,11 +426,13 @@ describe('introduced-only gate: --base (real fallow)', () => {
       ]);
 
       // Control: audited against the branch tip, fallow itself reads oldDead,
-      // which main removed, as introduced by this change.
-      const tip = spawnSync(
-        process.execPath,
+      // which main removed, as introduced by this change. It runs the native
+      // binary under the same bound as a pass, so a stall here names itself too.
+      const engine = resolveNativeEngine();
+      const tip = await runProcessAsync(
+        engine.command,
         [
-          fallowBin(),
+          ...engine.prefixArgs,
           'audit',
           '--base',
           'main',
@@ -429,8 +444,10 @@ describe('introduced-only gate: --base (real fallow)', () => {
           'json',
           '--quiet',
         ],
-        { cwd: repo, encoding: 'utf8' },
+        repo,
+        PASS_TIMEOUT_S * 1000,
       );
+      expect(tip.timedOutAfterMs, `fallow audit --base main stalled in ${repo}`).toBeUndefined();
       const tipAudit = JSON.parse(tip.stdout) as { attribution: { dead_code_introduced: number } };
       expect(tipAudit.attribution.dead_code_introduced).toBe(2);
     },
@@ -489,6 +506,90 @@ describe('introduced-only gate: --base (real fallow)', () => {
       ]);
       // mri was already declared and unused at the base.
       expect(run.rollup?.monorepo.accounting.projectPasses.inherited).toBeGreaterThanOrEqual(1);
+    },
+    TIMEOUT,
+  );
+});
+
+/** The `git` found on PATH before a stand-in is put in front of it. */
+function gitOnPath(): string {
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    const candidate = path.join(dir, 'git');
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // Not here; keep looking.
+    }
+  }
+  throw new Error('no git on PATH');
+}
+
+/**
+ * Write a `git` stand-in into `binDir`. It holds `git worktree add`, the step that builds fallow's
+ * base snapshot: it marks `stalled` in `stateDir`, then waits until `release` appears there, the
+ * directory is removed, or 30 s pass, and exits 1 without running git. Every other call runs the
+ * real `git`. A killed fallow does not stop its own children, so the wait must end on its own.
+ */
+function stallingGit(binDir: string, stateDir: string, realGit: string): void {
+  const script = `#!/bin/sh
+prev=
+for arg in "$@"; do
+  if [ "$prev" = worktree ] && [ "$arg" = add ]; then
+    : > '${stateDir}/stalled'
+    n=0
+    while [ -d '${stateDir}' ] && [ ! -e '${stateDir}/release' ] && [ "$n" -lt 300 ]; do
+      sleep 0.1
+      n=$((n + 1))
+    done
+    exit 1
+  fi
+  prev=$arg
+done
+exec '${realGit}' "$@"
+`;
+  fs.writeFileSync(path.join(binDir, 'git'), script, { mode: 0o755 });
+}
+
+describe.skipIf(process.platform === 'win32')('a stalled pass (real fallow)', () => {
+  it(
+    'fails with FALLOW_RUSH_TIMEOUT naming the pass and its directory, well inside the test budget',
+    async () => {
+      // The repository of the positive control above, which exits 3 when nothing stalls. The
+      // nonce gives it a HEAD commit no other test's repository has.
+      const repo = rushRepo(projects, {
+        ...introducedFiles(),
+        'stall-nonce.txt': `${process.pid} ${process.hrtime.bigint()}\n`,
+      });
+      append(repo, 'projects/lib/src/index.js', PLANTED);
+      const realGit = gitOnPath();
+      const binDir = tmp('fallow-stall-bin-');
+      const stateDir = tmp('fallow-stall-state-');
+      stallingGit(binDir, stateDir, realGit);
+
+      const savedPath = process.env.PATH;
+      process.env.PATH = `${binDir}${path.delimiter}${savedPath ?? ''}`;
+      const started = Date.now();
+      let run: CliRun;
+      try {
+        run = await runCli(repo, ['--base', 'HEAD', '--fail-on-findings', '--pass-timeout', '2']);
+      } finally {
+        process.env.PATH = savedPath;
+        fs.writeFileSync(path.join(stateDir, 'release'), '');
+      }
+      const elapsedMs = Date.now() - started;
+
+      // Positive control: the stand-in held a snapshot build, so the timeout is that stall's.
+      expect(fs.existsSync(path.join(stateDir, 'stalled'))).toBe(true);
+      expect(run.status, run.stderr).toBe(1);
+      expect(run.stderr).toContain('FALLOW_RUSH_TIMEOUT');
+      expect(run.stderr).toMatch(
+        /fallow audit --base [0-9a-f]{40} .*did not finish within 2 s in /,
+      );
+      expect(run.stderr).toContain(repo);
+      expect(run.rollup).toBeUndefined();
+      // The 2 s bound ended the run, not PASS_TIMEOUT_S and not vitest.
+      expect(elapsedMs).toBeLessThan(20_000);
     },
     TIMEOUT,
   );
