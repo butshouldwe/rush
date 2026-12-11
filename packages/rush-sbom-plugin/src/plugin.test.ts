@@ -147,6 +147,7 @@ describe('rush sbom', () => {
       '--out': `${AWKWARD}/out\\`,
       '--fail-on-invalid': true,
       '--json': true,
+      '--json-file': `${AWKWARD}.json`,
     });
     await taps.get('sbom')!(command);
     expect(run).toHaveBeenCalledTimes(1);
@@ -161,6 +162,8 @@ describe('rush sbom', () => {
       `${AWKWARD}/out\\`,
       '--fail-on-invalid',
       '--json',
+      '--json-file',
+      `${AWKWARD}.json`,
     ]);
     expect(run.mock.calls[0]?.[1]).toEqual({
       repoRoot: '/repo/root',

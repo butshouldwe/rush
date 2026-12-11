@@ -16,7 +16,7 @@ export const VERB_ARGS: Readonly<Record<string, readonly string[]>> = {
 
 /** Each command's parameter long names, in command-line.json order. */
 export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
-  sbom: ['--scenario', '--target-folder', '--out', '--fail-on-invalid', '--json'],
+  sbom: ['--scenario', '--target-folder', '--out', '--fail-on-invalid', '--json', '--json-file'],
 };
 
 /**

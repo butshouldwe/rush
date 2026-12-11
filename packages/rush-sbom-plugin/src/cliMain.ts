@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
+import { publish } from './publish.js';
 import { runSbom, UsageError } from './run.js';
 import { validateCycloneDx, ntiaMinimumElements } from './validate.js';
 
@@ -25,6 +26,12 @@ Options:
   --fail-on-invalid       Exit 3 if any SBOM fails CycloneDX 1.6 validation.
   --json                  Print the run result as JSON on stdout (Rush prints
                           nothing else there when --json is given).
+  --json-file <file>      Also write the run result to <file>, a new file, as
+                          one JSON document: {status, exitCode, data}, where
+                          data is what --json prints. Prints "Result: <file>"
+                          (not with --json). An existing path is refused
+                          (exit 2) before anything runs. Relative paths
+                          resolve from the folder you ran the command in.
   -h, --help              Show this help.
 
 Subcommand:
@@ -35,7 +42,8 @@ Subcommand:
                           Standalone-bin only (not reachable via \`rush sbom\`:
                           Rush's command-line.json parameters cannot express a
                           bare positional argument - see README). Takes the
-                          same --fail-on-invalid and --json flags as above:
+                          same --fail-on-invalid, --json and --json-file
+                          flags as above:
                             sbom-rush validate ./third-party.cdx.json
                             sbom-rush validate ./third-party.cdx.json --fail-on-invalid
                             sbom-rush validate ./third-party.cdx.json --json
@@ -53,8 +61,81 @@ Behavior:
   so a scoped run never drops other scenarios' records.
 
 Exit codes: 0 ok · 1 generation/read failure · 2 usage error · 3 invalid SBOM
-(with --fail-on-invalid) - the same vocabulary applies to \`validate\`.
+(with --fail-on-invalid) - the same vocabulary applies to \`validate\`. A
+--json-file result that cannot be written exits 1, whatever the run's code was.
 `;
+
+/** What `--json-file` writes: the exit code, and the document `--json` prints as `data`. */
+export interface ResultEnvelope {
+  status: 'success' | 'failure';
+  exitCode: number;
+  /** The `--json` document, or `null` when the run stopped before it had one. */
+  data: unknown;
+  /** Why the run stopped before it had a result; present only then. */
+  error?: string;
+}
+
+/**
+ * The file `--json-file` names, resolved from `folder`. Refuses, as a usage error and before
+ * any work, a path that already exists (a file, a folder, a link, a dangling link) or whose
+ * folder does not exist. `publish` refuses an existing path again at the moment it writes.
+ */
+function resolveJsonFile(value: string | undefined, folder: string): string | undefined {
+  if (value === undefined) return undefined;
+  const file = path.resolve(folder, value);
+  const parent = path.dirname(file);
+  let parentStat: fs.Stats | undefined;
+  try {
+    parentStat = fs.statSync(parent);
+  } catch {
+    parentStat = undefined;
+  }
+  if (!parentStat?.isDirectory()) {
+    throw new UsageError(
+      `--json-file ${file}: ${parent} is not an existing folder. Create it, or name a file in a folder that exists.`,
+    );
+  }
+  if (fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined) {
+    throw new UsageError(
+      `--json-file ${file} already exists. A result file is never overwritten: name a new file.`,
+    );
+  }
+  return file;
+}
+
+/**
+ * Publishes the `--json-file` result, when one was asked for, and returns the exit code to
+ * report. `Result: <file>` is left out under `--json`, so stdout stays one JSON document.
+ */
+function writeJsonFile(
+  file: string | undefined,
+  envelope: ResultEnvelope,
+  json: boolean | undefined,
+  stdout: Writable,
+  stderr: Writable,
+): number {
+  if (file === undefined) return envelope.exitCode;
+  try {
+    publish(file, `${JSON.stringify(envelope, null, 2)}\n`);
+  } catch (err) {
+    stderr.write(
+      `sbom-rush: RESULT_PUBLICATION_FAILED: cannot write the --json-file result ${file}: ` +
+        `${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    return 1;
+  }
+  if (!json) stdout.write(`Result: ${file}\n`);
+  return envelope.exitCode;
+}
+
+function envelopeOf(exitCode: number, data: unknown, error?: string): ResultEnvelope {
+  return {
+    status: exitCode === 0 ? 'success' : 'failure',
+    exitCode,
+    data,
+    ...(error === undefined ? {} : { error }),
+  };
+}
 
 /** Where a run happens. Every location `run` uses comes from here. */
 export interface RunContext {
@@ -99,6 +180,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
     out?: string;
     'fail-on-invalid'?: boolean;
     json?: boolean;
+    'json-file'?: string;
     help?: boolean;
   };
   try {
@@ -110,6 +192,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
         out: { type: 'string' },
         'fail-on-invalid': { type: 'boolean' },
         json: { type: 'boolean' },
+        'json-file': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -123,6 +206,17 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
     return 0;
   }
 
+  let jsonFile: string | undefined;
+  try {
+    jsonFile = resolveJsonFile(values['json-file'], context.invokedFolder);
+  } catch (err) {
+    stderr.write(`sbom-rush: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 2;
+  }
+
+  let exitCode: number;
+  let data: unknown = null;
+  let failure: string | undefined;
   try {
     const outcome = runSbom({
       cwd: context.invokedFolder,
@@ -133,11 +227,10 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
       failOnInvalid: values['fail-on-invalid'],
     });
 
+    const { results, ...rest } = outcome;
+    data = { ...rest, results: results.map(({ bom: _bom, ...r }) => r) };
     if (values.json) {
-      const { results, ...rest } = outcome;
-      stdout.write(
-        `${JSON.stringify({ ...rest, results: results.map(({ bom: _bom, ...r }) => r) }, null, 2)}\n`,
-      );
+      stdout.write(`${JSON.stringify(data, null, 2)}\n`);
     } else {
       for (const result of outcome.results) {
         if (result.error) {
@@ -159,11 +252,13 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
       }
       stdout.write(`manifest: ${path.join(outcome.outDir, 'manifest.json')}\n`);
     }
-    return outcome.exitCode;
+    exitCode = outcome.exitCode;
   } catch (err) {
-    stderr.write(`sbom-rush: ${err instanceof Error ? err.message : String(err)}\n`);
-    return err instanceof UsageError ? 2 : 1;
+    failure = err instanceof Error ? err.message : String(err);
+    stderr.write(`sbom-rush: ${failure}\n`);
+    exitCode = err instanceof UsageError ? 2 : 1;
   }
+  return writeJsonFile(jsonFile, envelopeOf(exitCode, data, failure), values.json, stdout, stderr);
 }
 
 /**
@@ -183,7 +278,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
  *   - file unreadable or not valid JSON          -> 1 (runtime)
  */
 function runValidate(argv: string[], cwd: string, stdout: Writable, stderr: Writable): number {
-  let values: { 'fail-on-invalid'?: boolean; json?: boolean; help?: boolean };
+  let values: { 'fail-on-invalid'?: boolean; json?: boolean; 'json-file'?: string; help?: boolean };
   let positionals: string[];
   try {
     ({ values, positionals } = parseArgs({
@@ -192,6 +287,7 @@ function runValidate(argv: string[], cwd: string, stdout: Writable, stderr: Writ
       options: {
         'fail-on-invalid': { type: 'boolean' },
         json: { type: 'boolean' },
+        'json-file': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -205,10 +301,21 @@ function runValidate(argv: string[], cwd: string, stdout: Writable, stderr: Writ
     return 0;
   }
 
+  let jsonFile: string | undefined;
+  try {
+    jsonFile = resolveJsonFile(values['json-file'], cwd);
+  } catch (err) {
+    stderr.write(`sbom-rush validate: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 2;
+  }
+
+  let exitCode: number;
+  let data: unknown = null;
+  let failure: string | undefined;
   try {
     if (positionals.length === 0) {
       throw new UsageError(
-        'sbom-rush validate: missing <file> argument. Usage: sbom-rush validate <file> [--fail-on-invalid] [--json]',
+        'sbom-rush validate: missing <file> argument. Usage: sbom-rush validate <file> [--fail-on-invalid] [--json] [--json-file <file>]',
       );
     }
     if (positionals.length > 1) {
@@ -244,8 +351,9 @@ function runValidate(argv: string[], cwd: string, stdout: Writable, stderr: Writ
     const { valid, errors } = validateCycloneDx(bom);
     const ntia = ntiaMinimumElements(bom);
 
+    data = { file: filePath, valid, errors, ntia };
     if (values.json) {
-      stdout.write(`${JSON.stringify({ file: filePath, valid, errors, ntia }, null, 2)}\n`);
+      stdout.write(`${JSON.stringify(data, null, 2)}\n`);
     } else {
       stdout.write(`${filePath}: schema ${valid ? 'VALID' : 'INVALID'} (CycloneDX 1.6)\n`);
       for (const error of errors) stdout.write(`    schema: ${error}\n`);
@@ -255,9 +363,11 @@ function runValidate(argv: string[], cwd: string, stdout: Writable, stderr: Writ
       }
     }
 
-    return !valid && values['fail-on-invalid'] ? 3 : 0;
+    exitCode = !valid && values['fail-on-invalid'] ? 3 : 0;
   } catch (err) {
-    stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
-    return err instanceof UsageError ? 2 : 1;
+    failure = err instanceof Error ? err.message : String(err);
+    stderr.write(`${failure}\n`);
+    exitCode = err instanceof UsageError ? 2 : 1;
   }
+  return writeJsonFile(jsonFile, envelopeOf(exitCode, data, failure), values.json, stdout, stderr);
 }

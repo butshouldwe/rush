@@ -54,7 +54,14 @@ describe('cli contract (in-process, no build required)', () => {
   it('--help exits 0 and documents every accepted flag', async () => {
     const { status, stdout } = await runCliInProcess(['--help']);
     expect(status).toBe(0);
-    for (const flag of ['--scenario', '--target-folder', '--out', '--fail-on-invalid', '--json']) {
+    for (const flag of [
+      '--scenario',
+      '--target-folder',
+      '--out',
+      '--fail-on-invalid',
+      '--json',
+      '--json-file',
+    ]) {
       expect(stdout).toContain(flag);
     }
   });
