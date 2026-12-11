@@ -4,6 +4,7 @@ import {
   restoreWeights,
   type AppliedPriority,
   type ExecutionRecordLike,
+  type PrioritiesByPhase,
 } from './priority.js';
 
 export { readOptions } from './options.js';
@@ -54,6 +55,29 @@ export interface RushConfigurationLike {
   readonly rushConfigurationJson?: { readonly rushVersion?: string } | undefined;
 }
 
+type Decision =
+  | { readonly off: string; readonly priorities?: undefined }
+  | { readonly off?: undefined; readonly priorities: PrioritiesByPhase };
+
+/** Reads the options and the Rush version once, in apply(): either the priorities, or why it is off. */
+function decide(rawOptions: unknown, rushVersion: string): Decision {
+  const read = readOptions(rawOptions);
+  if (!read.ok) return { off: `${OPTIONS_FILE} is not valid: ${read.problems.join('; ')}.` };
+  if (Object.keys(read.options).length === 0) {
+    return { off: `no options. Add supportedRushVersions and priorities to ${OPTIONS_FILE}.` };
+  }
+  const { priorities = {}, supportedRushVersions = [] } = read.options;
+  if (!supportedRushVersions.includes(rushVersion)) {
+    return {
+      off:
+        `verified for Rush ${supportedRushVersions.join(', ') || '(none)'}, ` +
+        `this repo runs ${rushVersion}. Run this plugin's contract tests against the new version, ` +
+        `then add it to supportedRushVersions in ${OPTIONS_FILE}.`,
+    };
+  }
+  return { priorities };
+}
+
 /**
  * Rush plugin: starts the longest operations first, by expected duration, without changing how
  * many operations run at once.
@@ -69,31 +93,19 @@ export default class RushOperationPriorityPlugin {
 
   apply(rushSession: RushSessionLike, rushConfiguration: RushConfigurationLike): void {
     const { terminal } = rushSession.getLogger(this.pluginName);
-    const read = readOptions(this.#rawOptions);
-    if (!read.ok) {
-      terminal.writeWarningLine(
-        `${LOG_PREFIX} Off: ${OPTIONS_FILE} is not valid: ${read.problems.join('; ')}.`,
-      );
-      return;
-    }
-    if (Object.keys(read.options).length === 0) {
-      terminal.writeWarningLine(
-        `${LOG_PREFIX} Off: no options. Add supportedRushVersions and priorities to ${OPTIONS_FILE}.`,
-      );
-      return;
-    }
-    const { priorities = {}, supportedRushVersions = [] } = read.options;
     // rushVersion in rush.json is the version the checked-in installer runs.
     const rushVersion = rushConfiguration.rushConfigurationJson?.rushVersion ?? '(unknown)';
-
-    if (!supportedRushVersions.includes(rushVersion)) {
-      terminal.writeWarningLine(
-        `${LOG_PREFIX} Off: verified for Rush ${supportedRushVersions.join(', ') || '(none)'}, ` +
-          `this repo runs ${rushVersion}. Run this plugin's contract tests against the new version, ` +
-          `then add it to supportedRushVersions in ${OPTIONS_FILE}.`,
-      );
+    const decision = decide(this.#rawOptions, rushVersion);
+    if (decision.off !== undefined) {
+      // Rush loads this plugin for every command, but only phased commands are scheduled, so only
+      // they say why it is off. `rush install`, `rush list` and other plugins' commands stay quiet.
+      const warning = `${LOG_PREFIX} Off: ${decision.off}`;
+      rushSession.hooks.runAnyPhasedCommand.tapPromise(HOOK_NAME, async () => {
+        terminal.writeWarningLine(warning);
+      });
       return;
     }
+    const { priorities } = decision;
 
     rushSession.hooks.runAnyPhasedCommand.tapPromise(HOOK_NAME, async (command) => {
       command.hooks.onGraphCreatedAsync.tapPromise(HOOK_NAME, async (graph) => {

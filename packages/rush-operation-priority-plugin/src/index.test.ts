@@ -77,6 +77,8 @@ async function runCommand(
   plugin.apply(rushSession, {
     rushConfigurationJson: rushVersion === undefined ? undefined : { rushVersion },
   });
+  // What apply() alone printed: all that a command other than a phased one would show.
+  const atApply = structuredClone(lines);
   const command = { hooks: { onGraphCreatedAsync: hook() } };
   const graph = { hooks: { configureIteration: hook(), beforeExecuteIterationAsync: hook() } };
   await Promise.all(runAnyPhasedCommand.taps.map(({ fn }) => fn(command)));
@@ -87,29 +89,39 @@ async function runCommand(
   configure?.fn(byOperation, new Map(), iterationOptions);
   sort(records);
   const bail: unknown = before ? await before.fn(byOperation, iterationOptions) : undefined;
-  return { lines, runAnyPhasedCommand, graph, bail };
+  return { lines, atApply, command, graph, bail };
+}
+
+/**
+ * Off: apply() printed nothing (so `rush install`, `rush list` and other plugins' commands stay
+ * quiet), no graph hook was tapped, and the phased command printed exactly one warning.
+ */
+function expectOff(run: Awaited<ReturnType<typeof runCommand>>) {
+  expect(run.atApply, 'apply() must print nothing').toEqual({ line: [], warning: [] });
+  expect(run.command.hooks.onGraphCreatedAsync.taps).toHaveLength(0);
+  expect(run.lines.line).toEqual([]);
+  expect(run.lines.warning).toHaveLength(1);
+  return run;
 }
 
 describe('RushOperationPriorityPlugin', () => {
   it('does nothing and warns on a Rush version it was not verified against', async () => {
     const plugin = new RushOperationPriorityPlugin(OPTIONS);
-    const { lines, runAnyPhasedCommand } = await runCommand(plugin, '5.166.0', []);
-    expect(runAnyPhasedCommand.taps).toHaveLength(0);
+    const run = await runCommand(plugin, '5.166.0', []);
+    const { lines } = expectOff(run);
     expect(lines.warning[0]).toMatch(/Off: verified for Rush 5\.181\.0, this repo runs 5\.166\.0/);
     expect(lines.warning[0]).toContain('rush-operation-priority-plugin.json');
   });
 
   it('is off when it cannot read the Rush version', async () => {
     const plugin = new RushOperationPriorityPlugin(OPTIONS);
-    const { lines, runAnyPhasedCommand } = await runCommand(plugin, undefined, []);
-    expect(runAnyPhasedCommand.taps).toHaveLength(0);
+    const { lines } = expectOff(await runCommand(plugin, undefined, []));
     expect(lines.warning[0]).toMatch(/this repo runs \(unknown\)/);
   });
 
   it('is off when no Rush version is listed', async () => {
     const plugin = new RushOperationPriorityPlugin({ priorities: OPTIONS.priorities });
-    const { lines, runAnyPhasedCommand } = await runCommand(plugin, VERSION, []);
-    expect(runAnyPhasedCommand.taps).toHaveLength(0);
+    const { lines } = expectOff(await runCommand(plugin, VERSION, []));
     expect(lines.warning[0]).toMatch(/verified for Rush \(none\)/);
   });
 
@@ -120,8 +132,7 @@ describe('RushOperationPriorityPlugin', () => {
     ['the {} Rush passes for a missing file', {}],
   ])('is off, with a warning that names the file, given %s', async (_name, options) => {
     const plugin = new RushOperationPriorityPlugin(options);
-    const { lines, runAnyPhasedCommand } = await runCommand(plugin, VERSION, []);
-    expect(runAnyPhasedCommand.taps).toHaveLength(0);
+    const { lines } = expectOff(await runCommand(plugin, VERSION, []));
     expect(lines.warning).toEqual([
       '[operation-priority] Off: no options. Add supportedRushVersions and priorities to ' +
         'common/config/rush-plugins/rush-operation-priority-plugin.json.',
@@ -131,13 +142,16 @@ describe('RushOperationPriorityPlugin', () => {
   it('is off, and lists the problems, when the options are not valid', async () => {
     const invalid = { supportedRushVersions: [VERSION], priorities: { '_phase:test': { a: -5 } } };
     const plugin = new RushOperationPriorityPlugin(invalid as unknown as OperationPriorityOptions);
-    const { lines, runAnyPhasedCommand } = await runCommand(plugin, VERSION, []);
-    expect(runAnyPhasedCommand.taps).toHaveLength(0);
-    expect(lines.warning).toHaveLength(1);
+    const { lines } = expectOff(await runCommand(plugin, VERSION, []));
     expect(lines.warning[0]).toContain(
       'Off: common/config/rush-plugins/rush-operation-priority-plugin.json is not valid: ' +
         '"priorities._phase:test.a" must be a whole number of seconds, 0 or more.',
     );
+  });
+
+  it('prints nothing in apply() when it is on', async () => {
+    const { atApply } = await runCommand(new RushOperationPriorityPlugin(OPTIONS), VERSION, []);
+    expect(atApply).toEqual({ line: [], warning: [] });
   });
 
   it('taps both graph hooks after the built-ins, prioritizes, restores weights, logs the order', async () => {
