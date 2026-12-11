@@ -64,6 +64,7 @@ rush sbom --scenario web       # the scenario this job deployed
 rush sbom                      # every scenario in common/config/rush; each must be deployed
 rush sbom --fail-on-invalid    # CI gate: exit 3 on schema-invalid output
 rush sbom --json               # machine-readable run result
+rush sbom --scenario web --json-file sbom-result.json   # the same, in a new file
 rush sbom --target-folder path/to/any/deploy-output   # escape hatch
 ```
 
@@ -109,6 +110,33 @@ Output files:
   published on disk. Existing files without matching manifest ownership are
   preserved and the new artifact is deterministically disambiguated.
 
+### The result file (`--json-file`)
+
+`--json-file <file>` writes the run result to a new file as one JSON document:
+
+```json
+{ "status": "success", "exitCode": 0, "data": { "outDir": "…", "results": [] } }
+```
+
+`status` is `success` for exit 0 and `failure` otherwise, `exitCode` uses the
+codes below, and `data` is the document `--json` prints. When the run stops
+before it has a result (a usage error, an unreadable scenario file), `data` is
+`null` and `error` says why. The command prints `Result: <file>`, except under
+`--json`, where stdout stays one JSON document.
+
+Use it for a CI step that keeps the human log too. Without `--json`, `-q` or
+`--quiet`, Rush prints its startup banner on stdout, and the plugin prints its
+human lines there. The file holds the machine result on its own.
+
+- A relative path resolves from the folder you ran the command in, like
+  `--target-folder`.
+- The file must be new. An existing path (a file, a folder, a link, even a
+  dangling link) is refused with exit 2 before anything runs. A file that
+  appears there while the run works is kept, and the run exits 1 with
+  `RESULT_PUBLICATION_FAILED`.
+- It is written beside its final name, fsynced, and linked into place, so a
+  reader sees all of it or none of it. Its mode follows your umask.
+
 ## Validating a third-party SBOM
 
 `sbom-rush` validates every SBOM it generates against the vendored official
@@ -120,6 +148,7 @@ deliverable, a CI input, anything CycloneDX-shaped:
 sbom-rush validate ./third-party.cdx.json                    # report only
 sbom-rush validate ./third-party.cdx.json --fail-on-invalid   # CI gate: exit 3 on schema-invalid
 sbom-rush validate ./third-party.cdx.json --json              # machine-readable {file, valid, errors, ntia}
+sbom-rush validate ./third-party.cdx.json --json-file report.json   # the same, as data in a new file
 ```
 
 No `rush deploy` output or even a Rush repository is required - `validate`
@@ -304,6 +333,9 @@ bin, and `sbom-rush validate` (third-party validation):
 | `1` | generation failure, or (for `validate`) the file couldn't be read/parsed |
 | `2` | usage error |
 | `3` | gate tripped - `--fail-on-invalid` found a schema-invalid SBOM |
+
+With `--json-file`, a result file that cannot be written makes the command exit
+`1`, whatever the run's own code was.
 
 ## Where should SBOMs land?
 

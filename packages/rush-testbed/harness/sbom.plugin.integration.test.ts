@@ -104,6 +104,30 @@ describe('rush sbom through the globalPlugin API', () => {
     expect(parsed.exitCode).toBe(0);
   });
 
+  it("with --json-file and Rush's banner on stdout, the file holds the run result", () => {
+    const outDir = path.join(work, 'json-file');
+    const file = path.join(work, 'json-file-result.json');
+    const args = ['sbom', '--scenario', 'docs', '--out', fromRoot(outDir), '--json-file', file];
+    const result = rush(args);
+    expectOk(result, 'rush sbom --json-file');
+    expect(result.stdout).toContain('Rush Multi-Project Build Tool');
+    expect(result.stdout).toContain(`Result: ${file}\n`);
+    const envelope = readJson<{
+      status: string;
+      exitCode: number;
+      data: { outDir: string; results: Array<{ scenario: string; valid: boolean }> };
+    }>(file);
+    expect(envelope).toMatchObject({ status: 'success', exitCode: 0 });
+    expect(envelope.data.outDir).toBe(outDir);
+    expect(envelope.data.results.map((r) => [r.scenario, r.valid])).toEqual([['docs', true]]);
+
+    const before = fs.readFileSync(file, 'utf8');
+    const again = rush(args);
+    expectReportedOnce(again, 2);
+    expect(output(again)).toContain(`--json-file ${file} already exists`);
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  });
+
   it('exit 0: a successful run', () => {
     const result = rush(['sbom', '--scenario', 'docs', '--out', fromRoot(path.join(work, 'ok'))]);
     expectReportedOnce(result, 0);

@@ -42,6 +42,13 @@
       "longName": "--json",
       "description": "Print the run result as JSON on stdout.",
       "associatedCommands": ["sbom"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--json-file",
+      "argumentName": "FILE",
+      "description": "Also write the run result to FILE, a new file, as one JSON document: {status, exitCode, data}, where data is what --json prints. Prints \"Result: FILE\". An existing path is refused. Relative paths resolve from the folder you ran the command in.",
+      "associatedCommands": ["sbom"]
     }
   ]
 }
