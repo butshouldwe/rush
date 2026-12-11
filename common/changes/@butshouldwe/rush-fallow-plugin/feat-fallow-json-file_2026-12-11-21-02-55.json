@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Add --json-file <file> to rush fallow-report. It writes the run result to a new file as one JSON document, {status, exitCode, data}, where data is the rollup --json prints, and prints \"Result: <file>\". An existing path or a missing folder is refused with exit 2 before the scan runs, the file is never overwritten, and a result that cannot be written exits 1 with RESULT_PUBLICATION_FAILED. A relative path resolves from the folder the command was typed in. The README no longer says --json output carries Rush's banner: Rush treats --json as --quiet.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

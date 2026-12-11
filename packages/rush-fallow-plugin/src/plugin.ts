@@ -32,6 +32,7 @@ export const PARAMETERS: Readonly<Record<CommandName, readonly string[]>> = {
     '--pass-timeout',
     '--fail-on-findings',
     '--json',
+    '--json-file',
   ],
   'fallow-mcp': [],
 };
