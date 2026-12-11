@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { AlreadyReportedError } from '@rushstack/node-core-library';
+import { AlreadyReportedError } from './alreadyReportedError.js';
 import type {
   IGlobalCommand,
   IRushPlugin,

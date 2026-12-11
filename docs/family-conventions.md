@@ -1,7 +1,8 @@
 # Plugin family conventions
 
-This is the register for behaviour shared across the four Rush plugins
-(`rush-config-plugin`, `rush-sbom-plugin`, `rush-fallow-plugin`, `rush-worktree-plugin`): what is copied,
+This is the register for behaviour shared across the Rush plugins
+(`rush-config-plugin`, `rush-sbom-plugin`, `rush-fallow-plugin`, `rush-worktree-plugin`,
+`rush-oxfmt-plugin`): what is copied,
 what is pinned by tests, where divergence is deliberate, and what a new plugin
 must do. Update it in the same pull request that changes a registered
 behaviour.
@@ -28,6 +29,8 @@ README.
 | JSONC reading | `rush-sbom-plugin` `src/jsonc.ts` (source of truth); `rush-fallow-plugin` inline copy in `src/rushRepo.ts` | `rush-fallow-plugin` `src/jsoncParity.test.ts` evaluates the sibling source text and compares accept/reject and parsed values | `rush-config-plugin` parses through the `jsonc-parser` dependency and reports a `DUPLICATE_KEY` diagnostic; it is stricter on purpose and does not join the pair |
 | Windows argument quoting | `rush-sbom-plugin` `windowsQuote` (`src/generate.ts`); `rush-worktree-plugin` copy (`src/stages.ts`) | `rush-sbom-plugin` `src/windowsQuoteParity.test.ts` evaluates the sibling source text | none |
 | Output file-name sanitizers | `rush-sbom-plugin` `scenarioFileBase` (`src/run.ts`); `rush-fallow-plugin` `projectFileBase` (`src/report.ts`) | `rush-fallow-plugin` `src/report.test.ts` holds a frozen snapshot of the sibling logic; it does not read the sibling, so drift in the real function passes (source-text conversion is a follow-up) | `rush-fallow-plugin` additionally refuses overwrites across scopes (`ScopeConflictError`) |
+| Typed exit codes from a `globalPlugin` command | `src/alreadyReportedError.ts`, copied verbatim into `rush-config-plugin`, `rush-sbom-plugin`, `rush-fallow-plugin`, `rush-worktree-plugin` and `rush-oxfmt-plugin`: an `AlreadyReportedError` that registers the type UUID of the one in `@rushstack/node-core-library` | each package's plugin test throws through a command and checks the error against the real class, imported from `@rushstack/node-core-library` as a devDependency (a reader check, below); the testbed checks the codes through `rush` for `rush-config-plugin`, `rush-fallow-plugin` and `rush-oxfmt-plugin` | none; no plugin depends on `@rushstack/node-core-library` at runtime |
+| Parameters into the command | `rush-config-plugin`, `rush-sbom-plugin`, `rush-fallow-plugin` and `rush-worktree-plugin` rebuild an argument array with `appendToArgList` and pass it, with `repoRoot` and `invokedFolder`, to the same `run` their bin uses | each package's plugin test | `rush-oxfmt-plugin` has no bin to share a parser with and no path parameters, so it reads Rush's parsed values (`--staged`, `--changed`, `--base`) and passes them to `runOxfmt` as typed fields |
 | `rush.json` discovery | `rush-sbom-plugin` and `rush-fallow-plugin` walk up, parse and validate; `rush-config-plugin` walks up and checks existence only; `rush-worktree-plugin` starts from the git toplevel | documented here; no shared pin yet | intended: each plugin needs different facts from the repo |
 
 Discovery notes: `rush-sbom-plugin`, `rush-fallow-plugin` and `rush-config-plugin` return the
@@ -93,12 +96,28 @@ processes. Windows quoting is part of that seam.
 7. CLI contract: `2` is the usage and configuration exit code across the
    family, `0` is success. Other codes are per package and belong in the
    README. `-h` and `--help` print a help block and exit `0`.
-8. Add a change file and run the gates listed in `CONTRIBUTING.md`.
+8. If you contribute a `globalPlugin` command: Rush resets the exit code to
+   `0` when the hook returns, so report a nonzero code by setting
+   `process.exitCode` and throwing `AlreadyReportedError` from a verbatim copy
+   of `src/alreadyReportedError.ts`. Check it in the plugin test against the
+   real class from `@rushstack/node-core-library` as a devDependency, never a
+   runtime one.
+9. Declare no `optionsSchema` in the manifest. With one, Rush refuses the
+   plugin's commands until the options file exists, and a plugin without
+   `associatedCommands` breaks every Rush command; Rush also rejects a wrong
+   value itself with exit `1`. Make the file optional, check it in the plugin,
+   and report problems as a configuration error (`2`).
+10. Add a change file and run the gates listed in `CONTRIBUTING.md`.
 
 ## How pins work
 
-Two shapes:
+Three shapes:
 
+- Reader check: test each copy against the program that reads it, not
+  against a sibling. Every `alreadyReportedError.ts` copy is checked against
+  the real `AlreadyReportedError`, whose `instanceof` is the check Rush runs,
+  so a drifted copy fails its own package's suite. It reads no sibling
+  source, so the skip-path rule below does not apply to it.
 - Source-text evaluation: read the sibling file, evaluate it, and compare
   outcomes. `jsoncParity` strips TypeScript (`node:module`
   `stripTypeScriptTypes`) before evaluating; `windowsQuoteParity` extracts

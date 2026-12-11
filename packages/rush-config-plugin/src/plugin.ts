@@ -4,7 +4,7 @@ import type {
   RushConfiguration,
   RushSession,
 } from '@rushstack/rush-sdk';
-import { AlreadyReportedError } from '@rushstack/node-core-library';
+import { AlreadyReportedError } from './alreadyReportedError.js';
 import type { RunContext } from './run.js';
 
 export const PLUGIN_NAME = 'rush-config-plugin';

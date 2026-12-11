@@ -4,7 +4,7 @@ import type {
   RushConfiguration,
   RushSession,
 } from '@rushstack/rush-sdk';
-import { AlreadyReportedError } from '@rushstack/node-core-library';
+import { AlreadyReportedError } from './alreadyReportedError.js';
 import { loadRun } from './loadRun.js';
 
 const PLUGIN_NAME = 'rush-fallow-plugin';
