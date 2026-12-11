@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Look up admitted validator and schema packages directly under the rush-plugins autoinstaller node_modules instead of resolving them through parent folders.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-config-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-config-plugin",
+  "email": "chief@butshouldwe.com"
+}

@@ -3534,6 +3534,58 @@ test('an admitted schema package is version checked without executing its code',
   });
 });
 
+test('an admitted package outside the autoinstaller node_modules is unavailable and never runs', async () => {
+  const shared = scratch();
+  const f = fixture({ root: path.join(shared, 'work', 'repo') });
+  const marker = path.join(shared, 'ran.txt');
+  admitCheck(
+    f,
+    `import fs from 'node:fs';fs.writeFileSync(${JSON.stringify(marker)},'ran');export async function validate(){return []}`,
+  );
+  const installed = path.join(
+    f.root,
+    'common/autoinstallers/rush-plugins/node_modules/example-checks',
+  );
+  for (const above of [
+    path.join(shared, 'work', 'repo', 'node_modules'),
+    path.join(shared, 'work', 'node_modules'),
+    path.join(shared, 'node_modules'),
+  ]) {
+    fs.mkdirSync(above, { recursive: true });
+    fs.cpSync(installed, path.join(above, 'example-checks'), { recursive: true });
+  }
+  fs.rmSync(installed, { recursive: true });
+  const failure = await f.client.get({ project: '@example/app', domain: 'tool' }).then(
+    () => undefined,
+    (error) => error,
+  );
+  expect(failure).toBeDefined();
+  expect(JSON.stringify(failure.diagnostics)).toContain('VALIDATOR_FAILURE');
+  expect(fs.existsSync(marker)).toBe(false);
+});
+
+test('an admitted schema package planted above the repository is unavailable', async () => {
+  const shared = scratch();
+  const f = fixture({ root: path.join(shared, 'work', 'repo') });
+  const reg = registry(f);
+  reg.packages = { '@team/contracts': '1.0.0' };
+  reg.domains[0].versions['1.0.0'].schema = 'package:@team/contracts/effective.json';
+  saveRegistry(f, reg);
+  const planted = path.join(shared, 'node_modules/@team/contracts');
+  fs.mkdirSync(planted, { recursive: true });
+  fs.writeFileSync(
+    path.join(planted, 'package.json'),
+    JSON.stringify({ name: '@team/contracts', version: '1.0.0' }),
+  );
+  fs.writeFileSync(
+    path.join(planted, 'effective.json'),
+    JSON.stringify({ type: 'object', additionalProperties: true }),
+  );
+  await expect(f.client.get({ project: '@example/app', domain: 'tool' })).rejects.toMatchObject({
+    diagnostics: [expect.objectContaining({ code: 'PACKAGE_UNAVAILABLE' })],
+  });
+});
+
 test('inheritance without an explicit fragment schema fails rather than deriving one', async () => {
   const f = fixture(),
     reg = registry(f);
