@@ -377,6 +377,38 @@ test('built-in domains have no resolved value: get and authoring say to validate
     });
 });
 
+test('a Rush without the loaders outside its public API fails closed, naming what is missing', async () => {
+  // CommandLineConfiguration and DeployScenarioConfiguration are reached through _RushInternals
+  // (@internal); RushProjectConfiguration is @alpha. RushConfiguration is @public.
+  const r = rushRepo();
+  const partial = { Rush: rushLib.Rush, RushConfiguration: rushLib.RushConfiguration };
+  const result = await createClient({ root: r.root, rushLib: partial }).validate();
+  expect(result.valid).toBe(false);
+  expect(result.diagnostics).toEqual([
+    expect.objectContaining({
+      domain: 'rush:rush-project',
+      code: 'RUSH_CHECK_UNAVAILABLE',
+      severity: 'skipped',
+      message: `The phase checks did not run: Rush ${rushVersion} does not expose CommandLineConfiguration`,
+    }),
+    expect.objectContaining({
+      domain: 'rush:rush-project',
+      code: 'RUSH_CHECK_UNAVAILABLE',
+      severity: 'skipped',
+      message: `No rush-project.json was checked: Rush ${rushVersion} does not expose RushProjectConfiguration.tryLoadForProjectAsync`,
+    }),
+    expect.objectContaining({
+      domain: 'rush:deploy',
+      file: path.join(r.root, 'common/config/rush/deploy.json'),
+      code: 'RUSH_CHECK_UNAVAILABLE',
+      severity: 'skipped',
+      message: `Rush ${rushVersion} does not expose DeployScenarioConfiguration`,
+    }),
+  ]);
+  // A user's file is never blamed for what the Rush running the check lacks.
+  expect(codes(result)).not.toContain('RUSH_PROJECT_INVALID');
+});
+
 test('validation writes nothing: a repository Rush has never run in is not loaded', () => {
   const r = rushRepo();
   fs.rmSync(path.join(r.root, 'common/config'), { recursive: true });

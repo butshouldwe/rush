@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   expectOk,
   fixtureRoot,
+  fixtureRushVersion,
   gitStatusTestbed,
   readJson,
   run,
@@ -242,6 +243,57 @@ describe('rush config-* run in-process through the globalPlugin API', () => {
     } finally {
       removeAuthoringLeftovers();
     }
+  });
+
+  it("checks Rush's own configuration with the Rush running the command, and reports planted defects", () => {
+    // Two defects Rush itself would let through: a deploy scenario that names a project rush.json
+    // does not register, and operation settings under a name no phase has.
+    const staleScenario = path.join(fixtureRoot, 'common', 'config', 'rush', 'deploy-stale.json');
+    const rushProject = path.join(libA, 'config', 'rush-project.json');
+    fs.writeFileSync(
+      staleScenario,
+      JSON.stringify({ deploymentProjectNames: ['web-app', 'no-such-project'] }),
+    );
+    fs.writeFileSync(
+      rushProject,
+      JSON.stringify({
+        operationSettings: [{ operationName: '_phase:biuld', outputFolderNames: ['dist'] }],
+      }),
+    );
+    try {
+      // rush-sdk prints each place it searches for a Rush when this is set; under Rush it has no
+      // need to search. (Rush refuses unknown RUSH_ variables, so the underscore form.)
+      const debug = { _RUSH_SDK_DEBUG: '1' };
+      expectOk(
+        rush(['config-discover', '--result-file', file('discover-engine.json')], debug),
+        'rush config-discover',
+      );
+      const { builtIn } = readJson<ResultEnvelope>(file('discover-engine.json')).data as {
+        builtIn: Array<{ name: string; available: boolean; rushVersion?: string }>;
+      };
+      expect(builtIn.map((d) => [d.name, d.available, d.rushVersion])).toEqual([
+        ['rush:rush-project', true, fixtureRushVersion()],
+        ['rush:deploy', true, fixtureRushVersion()],
+      ]);
+      const result = rush(['config-validate', '--result-file', file('validate-rush.json')], debug);
+      expect(result.status, output(result)).toBe(2);
+      expect(`${result.stdout}${result.stderr}`).not.toMatch(/Try(?:ing)? to load/);
+      const { diagnostics } = readJson<ResultEnvelope>(file('validate-rush.json'));
+      expect(diagnostics).toContainEqual(
+        expect.objectContaining({
+          code: 'DEPLOY_PROJECT_UNKNOWN',
+          file: expect.stringMatching(/[\\/]deploy-stale\.json$/),
+          pointer: '/deploymentProjectNames/1',
+        }),
+      );
+      expect(diagnostics).toContainEqual(
+        expect.objectContaining({ code: 'RUSH_PROJECT_UNKNOWN_OPERATION', project: 'lib-a' }),
+      );
+    } finally {
+      fs.rmSync(staleScenario, { force: true });
+      fs.rmSync(rushProject, { force: true });
+    }
+    expect(gitStatusTestbed()).toEqual([]);
   });
 
   /** Runs config-validate against a temporarily replaced registry, then restores it. */

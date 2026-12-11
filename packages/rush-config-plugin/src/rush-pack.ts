@@ -97,6 +97,15 @@ class CapturingTerminal {
 type Terminal = Parameters<RushLib['RushProjectConfiguration']['tryLoadForProjectAsync']>[1];
 const asTerminal = (terminal: CapturingTerminal): Terminal => terminal as unknown as Terminal;
 
+/** Whether this Rush has the @alpha rush-project.json loader the project checks call. */
+function hasProjectLoader(lib: RushLib): boolean {
+  const loader: unknown = Reflect.get(lib, 'RushProjectConfiguration');
+  return (
+    (typeof loader === 'function' || Predicate.isObject(loader)) &&
+    typeof Reflect.get(loader, 'tryLoadForProjectAsync') === 'function'
+  );
+}
+
 /**
  * A class of rush-lib that its public API does not export. rush-sdk's own `lib/...` entry points
  * reach these through `_RushInternals.loadModule`. Returns the reason, as a string, when this
@@ -214,6 +223,18 @@ async function checkRushProjects(
   for (const configuration of configurations ?? [])
     for (const name of configuration.phases.keys()) phaseNames.add(name);
   const operationNames = new Set([...phaseNames].flatMap((name) => [name, `${name}:shard`]));
+  // RushProjectConfiguration is exported, but tagged @alpha in rush-lib.d.ts: not guaranteed
+  // across versions. Without it no project is checked, and the validation cannot pass.
+  if (!hasProjectLoader(lib)) {
+    result.diagnostics.push({
+      domain,
+      code: 'RUSH_CHECK_UNAVAILABLE',
+      severity: 'skipped',
+      message: `No rush-project.json was checked: Rush ${engine.version} does not expose RushProjectConfiguration.tryLoadForProjectAsync`,
+      nextAction: 'Run with a Rush version whose rush-project.json loader rush-sdk can reach',
+    });
+    return;
+  }
   for (const name of projects) {
     const project = rush.getProjectByName(name);
     if (!project) continue;

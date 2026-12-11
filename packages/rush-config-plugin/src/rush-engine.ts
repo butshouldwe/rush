@@ -8,7 +8,8 @@ export type RushLib = typeof RushSdk;
 /**
  * The Rush engine that checks Rush's own configuration, or why none is available. The built-in
  * `rush:` domains run Rush's own loaders, so they need a Rush. It is never loaded from the
- * repository being read: that would run the repository's code, which reading never does.
+ * repository being read: that would run the repository's code, which reading never does. Under
+ * Rush, the plugin entry point passes the host's Rush in (`plugin.ts`); otherwise the caller does.
  */
 export type RushEngine =
   | { readonly available: true; readonly lib: RushLib; readonly version: string }
@@ -22,17 +23,6 @@ const isRushLib = (value: unknown): value is RushLib => {
     typeof Reflect.get(rush, 'version') === 'string'
   );
 };
-
-/**
- * The Rush that is running this plugin, if any. Before Rush requires a plugin it stores its own
- * `@microsoft/rush-lib` in this global (`RushSdk.ensureInitialized`, called from
- * `PluginLoaderBase.load`); `@rushstack/rush-sdk` reads the same global. Reading it directly
- * needs no dependency on rush-sdk at run time, and never starts a search for another Rush.
- */
-export function hostRushLib(): RushLib | undefined {
-  const lib: unknown = Reflect.get(globalThis, '___rush___rushLibModule');
-  return isRushLib(lib) ? lib : undefined;
-}
 
 /** The engine for a client: the Rush API its caller passed, or none. */
 export function rushEngine(lib: RushLibModule | undefined): RushEngine {
