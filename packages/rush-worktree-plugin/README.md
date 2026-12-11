@@ -491,8 +491,10 @@ back) — a directory merely *shaped* like a worktree never receives trust.
 
 Per-repo wiring (tracked `.claude/settings.json`), guarded so a missing file
 is a no-op. A fresh hand-rolled worktree has no `dist/` output of its own,
-so the command falls back to the source checkout's installed copy (`$r` for
-the in-repo layout, `$s` for the sibling layout). The path `p` assumes the
+so the command falls back to the source checkout's installed copy. The source
+checkout is the one git reports for the session (`git rev-parse
+--git-common-dir`), never a folder derived from the session's path, so a
+directory beside or above the repository is never used. The path `p` assumes the
 `rush-plugins` autoinstaller from [Install](#install); change it to match
 yours:
 
@@ -503,7 +505,7 @@ yours:
     "SessionStart": [{
       "hooks": [{
         "type": "command",
-        "command": "d=\"$CLAUDE_PROJECT_DIR\"; r=\"$d\"; s=\"$d\"; case \"$d\" in */.worktrees/*) r=\"${d%%/.worktrees/*}\"; n=\"${d#*/.worktrees/}\"; s=\"$r/${n%%/*}\";; esac; p=common/autoinstallers/rush-plugins/node_modules/@butshouldwe/rush-worktree-plugin/dist/hook.mjs; for f in \"$d/$p\" \"$r/$p\" \"$s/$p\"; do if [ -f \"$f\" ]; then node \"$f\"; break; fi; done; true"
+        "command": "d=\"$CLAUDE_PROJECT_DIR\"; s=\"$(git -C \"$d\" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\"; s=\"${s%/.git}\"; p=common/autoinstallers/rush-plugins/node_modules/@butshouldwe/rush-worktree-plugin/dist/hook.mjs; for r in \"$d\" \"$s\"; do f=\"$r/$p\"; if [ -n \"$r\" ] && [ -f \"$f\" ]; then node \"$f\"; break; fi; done; true"
       }]
     }]
   }
