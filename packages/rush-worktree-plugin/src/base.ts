@@ -202,8 +202,8 @@ function fetchedRecently(
   return recorded ? age : undefined;
 }
 
-/** `git fetch <remote> refs/heads/<branch>`: fetches one branch and lets the
- * remote's own fetch refspec update its remote-tracking ref. Never prompts for
+/** `git fetch <remote> refs/heads/<branch>:refs/remotes/<remote>/<branch>`:
+ * fetches one branch into its remote-tracking ref. Never prompts for
  * credentials; bounded by the policy timeout; retried on lock contention from
  * a parallel fetch of the same ref. */
 function fetchBranch(
@@ -213,7 +213,12 @@ function fetchBranch(
   timeoutMs: number,
   exec: ProcessRunner,
 ): { ok: true } | { ok: false; reason: string } {
-  const args = ['fetch', '--quiet', remote, `refs/heads/${branch}`];
+  const args = [
+    'fetch',
+    '--quiet',
+    remote,
+    `refs/heads/${branch}:refs/remotes/${remote}/${branch}`,
+  ];
   const options = { timeoutMs, env: { GIT_TERMINAL_PROMPT: '0' } };
   let r = exec('git', args, repoRoot, options);
   for (let attempt = 1; attempt < GIT_RETRY_ATTEMPTS; attempt += 1) {
@@ -234,6 +239,15 @@ function fetchBranch(
   return { ok: true };
 }
 
+/** True when `branch` is a valid branch name, so it can be spliced into a
+ * refspec as one ref. The single check every base goes through before a fetch
+ * (the options file, `--base`, `--merged-into` and the recorded base all
+ * resolve here). */
+function isBranchName(repoRoot: string, branch: string, exec: ProcessRunner): boolean {
+  if (branch.length === 0 || branch.startsWith('-')) return false;
+  return exec('git', ['check-ref-format', `refs/heads/${branch}`], repoRoot).status === 0;
+}
+
 function resolveTracking(
   repoRoot: string,
   remote: string,
@@ -242,6 +256,13 @@ function resolveTracking(
   exec: ProcessRunner,
   now: number,
 ): BaseResolution {
+  if (!isBranchName(repoRoot, branch, exec)) {
+    return {
+      ok: false,
+      usage: true,
+      detail: `base "${remote}/${branch}" is not a ref name: the branch part is not a valid branch name`,
+    };
+  }
   const trackingRef = `refs/remotes/${remote}/${branch}`;
   const ref = `${remote}/${branch}`;
   const known = { ref, remote, branch };

@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Validate the branch part of a base as a branch name before fetching it, and fetch into an explicit remote-tracking destination.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}

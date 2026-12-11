@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -58,4 +58,65 @@ test('osv-gate: CLI exits 0 pass, 1 blocking, 2 malformed', () => {
   assert.equal(run(JSON.stringify(report(vuln('GHSA-a', 'HIGH', 61)))), 1);
   assert.equal(run('{not json'), 2);
   assert.equal(run(JSON.stringify({ results: 'nope' })), 2);
+});
+
+test('osv-gate: the CLI runs when its path has a space or goes through a symlink', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'osv-gate-path-'));
+  const source = fileURLToPath(new URL('./osv-gate.mjs', import.meta.url));
+  const spaced = join(dir, 'with space');
+  mkdirSync(spaced);
+  copyFileSync(source, join(spaced, 'osv-gate.mjs'));
+  const accented = join(dir, 'caf\u00e9');
+  mkdirSync(accented);
+  copyFileSync(source, join(accented, 'osv-gate.mjs'));
+  const linked = join(dir, 'linked');
+  let canLink = true;
+  try {
+    symlinkSync(spaced, linked, 'dir');
+  } catch {
+    canLink = false;
+  }
+  const blocking = join(dir, 'blocking.json');
+  writeFileSync(
+    blocking,
+    JSON.stringify({
+      results: [
+        {
+          source: { path: 'pnpm-lock.yaml' },
+          packages: [
+            {
+              package: { name: 'evil', version: '1.0.0' },
+              vulnerabilities: [{ id: 'MAL-2026-0001' }],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  const run = (script) =>
+    spawnSync(process.execPath, [script, blocking, '--now', '2026-12-09T00:00:00Z'], {
+      encoding: 'utf8',
+    });
+  for (const script of [join(spaced, 'osv-gate.mjs'), join(accented, 'osv-gate.mjs')]) {
+    const result = run(script);
+    assert.equal(result.status, 1, script);
+    assert.match(result.stdout, /BLOCK MAL-2026-0001/);
+  }
+  if (!canLink) return t.skip('symlinks are not available');
+  const result = run(join(linked, 'osv-gate.mjs'));
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /BLOCK MAL-2026-0001/);
+});
+
+test('osv workflow: every committed lockfile that an install reads is scanned', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const workflow = readFileSync(join(root, '.github/workflows/osv.yml'), 'utf8');
+  const scanned = new Set([...workflow.matchAll(/^\s+-L (\S+)/gm)].map((m) => m[1]));
+  const tracked = spawnSync('git', ['ls-files', '*pnpm-lock.yaml'], { cwd: root, encoding: 'utf8' });
+  assert.equal(tracked.status, 0);
+  const installed = tracked.stdout
+    .split('\n')
+    .filter((file) => file && !file.includes('__fixtures__'));
+  assert.ok(installed.length >= 4);
+  assert.deepEqual(installed.filter((file) => !scanned.has(file)), []);
 });

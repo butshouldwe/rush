@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Document a SessionStart hook command that only ever runs the hook from the session folder or from the source checkout git reports.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}

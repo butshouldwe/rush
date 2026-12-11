@@ -39,6 +39,7 @@ jobs:
             -L common/config/rush/pnpm-lock.yaml \
             -L common/autoinstallers/rush-tools/pnpm-lock.yaml \
             -L common/autoinstallers/rush-plugins/pnpm-lock.yaml \
+            -L packages/rush-testbed/fixture/common/config/rush/pnpm-lock.yaml \
             --format json > "$RUNNER_TEMP/osv.json"
           code=$?
           set -e

@@ -1,6 +1,5 @@
 import path from 'node:path';
 import { ReadContext, liveReads } from './read-context.js';
-import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { assertSchemaPosture, recordSchemaBases } from './schema-posture.js';
@@ -205,16 +204,22 @@ export function resource(
   const name = packageReferenceName(ref);
   if (!name || !registry.packages?.[name])
     return fail('PACKAGE_NOT_ADMITTED', `Package ${name ?? ''} is not pinned in registration`);
-  reads.observePackageSearch(path.join(root, 'common/autoinstallers/rush-plugins'), name);
-  const require = createRequire(path.join(root, 'common/autoinstallers/rush-plugins/package.json'));
-  let pkgFile: string;
-  try {
-    pkgFile = require.resolve(`${name}/package.json`);
-  } catch {
-    return fail(
+  // The package is looked up directly under the autoinstaller's node_modules and
+  // nowhere else: no Node resolution, so ancestor node_modules folders, NODE_PATH
+  // and global folders are never consulted.
+  const modulesRoot = path.join(root, 'common/autoinstallers/rush-plugins/node_modules');
+  const packageDir = path.join(modulesRoot, ...name.split('/'));
+  const pkgFile = path.join(packageDir, 'package.json');
+  const unavailable = () =>
+    fail(
       'PACKAGE_UNAVAILABLE',
       `Admitted package ${name} must export package.json and be installed in the rush-plugins autoinstaller`,
     );
+  reads.observePath(pkgFile);
+  try {
+    if (!reads.exists(pkgFile)) return unavailable();
+  } catch {
+    return unavailable();
   }
   const pkg = readJson(pkgFile, reads);
   if (!Predicate.isObject(pkg) || pkg.name !== name)
