@@ -5,8 +5,15 @@
 // Modes:
 //   pack <dir> --repository <owner/repo> <packages...>
 //   publish <dir> [--dry-run] [--stage]   publish or stage what pack recorded
-//   verify <dir>                          after approval: public, same bytes,
-//                                         with provenance
+//   verify <dir> [--staged-at <iso-time> [--max-unapproved-hours <n>]]
+//                                         after approval: public, same bytes,
+//                                         with provenance. With --staged-at, a
+//                                         version still unapproved is fine for
+//                                         n hours (default 48) after that time.
+//   pending [--root <dir>]                print, as JSON, the publishable
+//                                         packages (rush.json shouldPublish)
+//                                         whose package.json version is not on
+//                                         the public registry; read-only.
 // --stage runs `npm stage publish`: the version stays private until a
 // maintainer approves it with 2FA, so nothing is verified here; run verify
 // once it is approved.
@@ -16,7 +23,11 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { basename, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const [mode, output, ...args] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const mode = argv[0];
+// `pending` takes no directory; every other mode's first argument is one.
+const output = mode === 'pending' ? undefined : argv[1];
+const args = argv.slice(mode === 'pending' ? 1 : 2);
 const registryIndex = args.indexOf('--registry');
 // A loopback registry is supported for local refusal probes, never in CI.
 const registry = registryIndex < 0 ? 'https://registry.npmjs.org/' : args[registryIndex + 1];
@@ -44,6 +55,70 @@ function timing(name, fallback) {
 }
 function json(text) {
   return JSON.parse(text);
+}
+// rush.json is JSON with comments. Strip // and /* */ outside strings.
+function stripJsonComments(text) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j;
+    } else if (c === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+// The versions the public registry holds for a name, or null when the name
+// has never been published (404). Anonymous, read-only. Any other answer
+// fails closed: an unknown state is not "absent".
+async function registryVersions(name) {
+  const url = new URL(name.replace('/', '%2f'), registry);
+  let response;
+  try {
+    response = await fetch(url, {
+      headers: { accept: 'application/vnd.npm.install-v1+json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch {
+    fail(`registry unreachable while reading ${name}`);
+  }
+  if (response.status === 404) return null;
+  if (!response.ok) fail(`registry answered HTTP ${response.status} for ${name}`);
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    fail(`registry answer for ${name} is not JSON`);
+  }
+  if (!body || typeof body !== 'object' || !body.versions || typeof body.versions !== 'object')
+    fail(`registry answer for ${name} has no versions`);
+  return Object.keys(body.versions);
+}
+// Membership in the packument's versions decides, never dist-tags: reserved
+// names carry a deprecated 0.0.0-reserved stub tagged latest.
+async function pendingPackages(root) {
+  const rush = json(stripJsonComments(readFileSync(join(root, 'rush.json'), 'utf8')));
+  const result = { pending: [], neverPublished: [] };
+  for (const project of rush.projects) {
+    if (project.shouldPublish !== true) continue;
+    const p = json(readFileSync(join(root, project.projectFolder, 'package.json'), 'utf8'));
+    const entry = { dir: project.projectFolder, name: p.name, version: p.version };
+    const versions = await registryVersions(p.name);
+    if (versions === null) result.neverPublished.push(entry);
+    else if (!versions.includes(p.version)) result.pending.push(entry);
+  }
+  return result;
 }
 function npm(params, cwd, timeout) {
   return execFileSync('npm', params, {
@@ -173,11 +248,25 @@ async function settle(entry, { timeout, interval }) {
 }
 
 try {
-  if (!output || !['pack', 'publish', 'verify'].includes(mode))
-    fail('usage: release-npm.mjs pack|publish|verify <directory>');
+  if (!['pack', 'publish', 'verify', 'pending'].includes(mode) || (mode !== 'pending' && !output))
+    fail('usage: release-npm.mjs pack|publish|verify <directory> | pending');
   if (stage && mode !== 'publish') fail('--stage applies to publish only');
   if (process.env.GITHUB_ACTIONS && registry !== 'https://registry.npmjs.org/')
     fail('CI requires public npm');
+  const stagedIndex = args.indexOf('--staged-at');
+  const stagedAt = stagedIndex < 0 ? null : Date.parse(args[stagedIndex + 1]);
+  if (stagedIndex >= 0 && mode !== 'verify') fail('--staged-at applies to verify only');
+  if (stagedIndex >= 0 && !Number.isFinite(stagedAt)) fail('--staged-at needs an ISO time');
+  const limitIndex = args.indexOf('--max-unapproved-hours');
+  const maxHours = limitIndex < 0 ? 48 : Number(args[limitIndex + 1]);
+  if (limitIndex >= 0 && stagedIndex < 0) fail('--max-unapproved-hours needs --staged-at');
+  if (!(maxHours > 0)) fail('--max-unapproved-hours must be a positive number');
+  if (mode === 'pending') {
+    const rootIndex = args.indexOf('--root');
+    const root = rootIndex < 0 ? resolve(import.meta.dirname, '..') : resolve(args[rootIndex + 1]);
+    console.log(JSON.stringify(await pendingPackages(root)));
+    process.exit(0);
+  }
   const dir = resolve(output);
   if (mode === 'pack') {
     const i = args.indexOf('--repository');
@@ -240,6 +329,7 @@ try {
       // After a maintainer approves a staged version: it must now be public,
       // carry the inspected bytes and have provenance. One read each, no wait:
       // approval is a human step, so a rerun is the retry.
+      let waiting = 0;
       for (const e of entries) {
         const spec = `${e.name}@${e.version}`;
         let dist;
@@ -249,6 +339,17 @@ try {
           if (err instanceof Pending) fail(err.message);
           throw err;
         }
+        if (dist === null && stagedAt !== null) {
+          const hours = Math.max(0, (Date.now() - stagedAt) / 3600000);
+          if (hours > maxHours)
+            fail(
+              `${spec} is still unapproved ${Math.floor(hours)}h after staging ` +
+                `(limit ${maxHours}h); approve or reject it on npm`,
+            );
+          console.log(`${spec} awaiting approval, staged ${Math.floor(hours)}h ago`);
+          waiting++;
+          continue;
+        }
         if (dist === null) fail(`${spec} is not public yet; approve its staged version first`);
         try {
           await verify(e, dist, true);
@@ -257,7 +358,7 @@ try {
           throw err;
         }
       }
-      const summary = `verified=${entries.length}\n`;
+      const summary = `verified=${entries.length - waiting} awaiting_approval=${waiting}\n`;
       console.log(summary);
       if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
       process.exit(0);
