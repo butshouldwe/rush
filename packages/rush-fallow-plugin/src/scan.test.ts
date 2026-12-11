@@ -6,6 +6,7 @@ import { PROJECT_PASS_FILTER_ARGS } from './categories.js';
 import { FallowRushError } from './errors.js';
 import { fallowBin } from './fallowBin.js';
 import type { RushRepo } from './types.js';
+import { noRepoConfig, ROOT_PASS_CONFIG } from './testing/fallowConfig.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 
 const projects = [
@@ -43,6 +44,8 @@ const fakeExec: ProcessRunner = (bin, args, cwd) => {
   // launcher script path is prepended to args.
   expect(bin).toBe(process.execPath);
   expect(args[0]).toBe(fallowBin());
+  const config = noRepoConfig(args);
+  if (config) return config;
   if (args[1] === 'dead-code') {
     const isWebApp = cwd.endsWith('web-app');
     return {
@@ -211,7 +214,9 @@ describe('scan (orchestration via injected runner)', () => {
  * default fake; git answers as usual. */
 function rootReturns(root: ReturnType<ProcessRunner>): ProcessRunner {
   return (bin, args, cwd) =>
-    bin === 'git' || args[1] === 'dead-code' ? fakeExec(bin, args, cwd) : root;
+    bin === 'git' || args[1] === 'dead-code' || noRepoConfig(args)
+      ? fakeExec(bin, args, cwd)
+      : root;
 }
 
 function scanError(run: () => unknown): FallowRushError {
@@ -358,7 +363,7 @@ describe('scan fails closed on what fallow reports', () => {
     };
     const runner: ProcessRunner = (bin, args, cwd) => {
       const base = fakeExec(bin, args, cwd);
-      if (bin === 'git') return base;
+      if (bin === 'git' || noRepoConfig(args)) return base;
       const document = JSON.parse(base.stdout) as Record<string, unknown>;
       return { ...base, stdout: JSON.stringify({ ...document, request_outcomes: notApplied }) };
     };
@@ -381,7 +386,7 @@ describe('scan fails closed on what fallow reports', () => {
     const projectArgs: string[][] = [];
     const runner: ProcessRunner = (bin, args, cwd) => {
       const base = fakeExec(bin, args, cwd);
-      if (bin === 'git') return base;
+      if (bin === 'git' || noRepoConfig(args)) return base;
       if (args[1] === 'dead-code') projectArgs.push(args.slice(1));
       const document = JSON.parse(base.stdout) as Record<string, unknown>;
       return { ...base, stdout: JSON.stringify({ ...document, request_outcomes: applied }) };
@@ -519,6 +524,8 @@ function baseExec(
       }
       return { status: 0, stdout: 'c'.repeat(40), stderr: '' };
     }
+    const config = noRepoConfig(args);
+    if (config) return config;
     calls.fallow.push({ cwd, args: args.slice(1) });
     if (args[1] === 'list') {
       return { status: 0, stdout: JSON.stringify({ file_count: 0, files: [] }), stderr: '' };
@@ -545,6 +552,8 @@ describe('scan --base: introduced findings only', () => {
     expect(calls.fallow[0]!.args).toEqual([
       ...audit,
       'dead-code,architecture',
+      '--config',
+      expect.stringMatching(ROOT_PASS_CONFIG),
       '--format',
       'json',
       '--quiet',

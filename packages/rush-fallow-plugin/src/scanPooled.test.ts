@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { noRepoConfig, ROOT_PASS_CONFIG } from './testing/fallowConfig.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 
 vi.mock('./engine.js', async (importOriginal) => {
@@ -78,6 +79,8 @@ function deadCode(cwd: string): string {
 }
 
 function resultFor(args: string[], cwd: string): ProcessResult {
+  const config = noRepoConfig(args);
+  if (config) return config;
   return args[0] === 'dead-code'
     ? { status: 1, stdout: deadCode(cwd), stderr: '' }
     : { status: 0, stdout: combined(), stderr: '' };
@@ -151,12 +154,15 @@ describe('scanPooled', () => {
       {},
       { concurrency: 2, passTimeoutMs: 1234, engine: STUB_ENGINE, exec, gitExec },
     );
-    expect(calls[0]).toEqual({
+    // The root pass asks fallow for the repository's config first, then
+    // loads it through the config it adds (rootPassConfig.ts).
+    expect(calls[0]).toEqual({ command: 'fallow', args: ['config', '--path'], timeoutMs: 1234 });
+    expect(calls[1]).toEqual({
       command: 'fallow',
-      args: ['--format', 'json', '--quiet'],
+      args: ['--config', expect.stringMatching(ROOT_PASS_CONFIG), '--format', 'json', '--quiet'],
       timeoutMs: 1234,
     });
-    for (const call of calls.slice(1)) {
+    for (const call of calls.slice(2)) {
       expect(call.args).toEqual([
         'dead-code',
         ...PROJECT_PASS_FILTER_ARGS,
@@ -169,7 +175,7 @@ describe('scanPooled', () => {
       ]);
       expect(call.timeoutMs).toBe(1234);
     }
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
   });
 
   it('resolves and verifies the engine once, before any pass, and runs nothing when that fails', async () => {

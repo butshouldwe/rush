@@ -12,6 +12,14 @@ import {
   introducedCounts,
   projectPassNeedsRootFiles,
 } from './rollup.js';
+import {
+  CONFIG_PATH_ARGS,
+  RESOLVED_CONFIG_ARGS,
+  repoConfigPath,
+  resolvedFramework,
+  writeRootPassConfig,
+  type RootPassConfig,
+} from './rootPassConfig.js';
 import type {
   BaseComparison,
   FallowAuditOutput,
@@ -530,8 +538,38 @@ function checkRootPass(document: Record<string, unknown>, plan: PassPlan): Fallo
   return combined;
 }
 
+/**
+ * Write the root pass's config (see rootPassConfig.ts): the repository's own
+ * config, as fallow finds it at the Rush root, plus test files as entry
+ * points. Serial path; the pooled scan does the same through its runner.
+ */
+function prepareRootPassConfig(exec: ProcessRunner, root: string): RootPassConfig {
+  const found = repoConfigPath(
+    exec(process.execPath, [fallowBin(), ...CONFIG_PATH_ARGS], root),
+    root,
+  );
+  const framework =
+    found === undefined
+      ? []
+      : resolvedFramework(runFallowJson(exec, [...RESOLVED_CONFIG_ARGS], root, undefined), root);
+  return writeRootPassConfig(root, found, framework);
+}
+
 function runRootPass(exec: ProcessRunner, root: string, plan: PassPlan): FallowCombinedOutput {
-  return checkRootPass(runFallowJson(exec, rootPassArgs(plan), root, rootPassKind(plan)), plan);
+  const config = prepareRootPassConfig(exec, root);
+  try {
+    return checkRootPass(
+      runFallowJson(
+        exec,
+        [...rootPassArgs(plan), '--config', config.file],
+        root,
+        rootPassKind(plan),
+      ),
+      plan,
+    );
+  } finally {
+    config.dispose();
+  }
 }
 
 function projectPassArgs(plan: PassPlan): string[] {
@@ -735,7 +773,9 @@ function finishRollup(
  *  Pass 1 — fallow at the repo root: monorepo-aware reachability. This is the
  *  only pass that can correctly judge exports ("is this imported anywhere?")
  *  and cross-package cycles. It always scans the whole repo — `--project`
- *  narrows reporting and the per-project pass, not this cost.
+ *  narrows reporting and the per-project pass, not this cost. It loads the
+ *  repository's own config plus test files as entry points, so code that
+ *  only tests use is reachable (rootPassConfig.ts).
  *
  *  Pass 2 — `fallow dead-code` per project, restricted to package.json
  *  dependency hygiene (unused, unlisted, dev-in-prod), which a root run
@@ -880,7 +920,24 @@ export async function scanPooled(
     );
 
   const root = repo.rushJsonFolder;
-  const rootPass = checkRootPass(await run(rootPassArgs(plan), root, rootPassKind(plan)), plan);
+  const found = repoConfigPath(
+    await exec(engine.command, [...engine.prefixArgs, ...CONFIG_PATH_ARGS], root, timeoutMs),
+    root,
+  );
+  const framework =
+    found === undefined
+      ? []
+      : resolvedFramework(await run([...RESOLVED_CONFIG_ARGS], root, undefined), root);
+  const config = writeRootPassConfig(root, found, framework);
+  let rootPass: FallowCombinedOutput;
+  try {
+    rootPass = checkRootPass(
+      await run([...rootPassArgs(plan), '--config', config.file], root, rootPassKind(plan)),
+      plan,
+    );
+  } finally {
+    config.dispose();
+  }
 
   const outputs = await runPool(selected, concurrency, async (project) => {
     const index = selected.indexOf(project);

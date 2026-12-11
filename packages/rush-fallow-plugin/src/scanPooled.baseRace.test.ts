@@ -225,11 +225,14 @@ afterAll(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** The real runner, which arms the double once the root pass has returned,
- * so the hold falls on the project passes, which run together. */
+/** The real runner, which arms the double once the root pass (the root's
+ * audit, after its config lookups) has returned, so the hold falls on the
+ * project passes, which run together. */
 const armingExec: AsyncProcessRunner = async (command, args, cwd, timeoutMs) => {
   const result = await runProcessAsync(command, args, cwd, timeoutMs);
-  if (cwd === repo.rushJsonFolder) fs.writeFileSync(path.join(state, 'armed'), '');
+  if (cwd === repo.rushJsonFolder && args.includes('audit')) {
+    fs.writeFileSync(path.join(state, 'armed'), '');
+  }
   return result;
 };
 
