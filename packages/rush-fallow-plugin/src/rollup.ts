@@ -4,6 +4,7 @@ import { FallowRushError } from './errors.js';
 import { compareOrdinal } from './order.js';
 import type {
   BaseComparison,
+  DegradedAnalysis,
   FallowCheckSection,
   FallowCombinedOutput,
   FallowDeadCodeOutput,
@@ -12,6 +13,7 @@ import type {
   ProjectRollup,
   Rollup,
   RushProject,
+  WorkspaceDiagnosticEntry,
 } from './types.js';
 
 export const RUSH_PLUMBING = '(rush)';
@@ -288,6 +290,9 @@ export interface BuildRollupInput {
    * `mergeBase`, each entry carries `introduced`, and only introduced entries
    * become findings. The others are counted as inherited. */
   base?: BaseComparison | null;
+  /** Rush package names whose package.json declares no dependency of any kind. pnpm creates no
+   * node_modules for such a project, so fallow's `node-modules-missing` there is expected. */
+  projectsWithoutDependencies?: ReadonlySet<string>;
 }
 
 /**
@@ -476,6 +481,74 @@ function accountProjectPass(
   return { check, accounting };
 }
 
+/** fallow's diagnostics in one pass's document, wherever that document kind carries them: at
+ * the top of a combined or dead-code document, in an audit's dead-code section. */
+function diagnosticsOf(document: {
+  workspace_diagnostics?: WorkspaceDiagnosticEntry[];
+  check?: { workspace_diagnostics?: WorkspaceDiagnosticEntry[] } | null;
+}): WorkspaceDiagnosticEntry[] {
+  return [
+    ...(document.workspace_diagnostics ?? []),
+    ...(document.check?.workspace_diagnostics ?? []),
+  ];
+}
+
+/** fallow's diagnostic for a pass run where no node_modules was installed. */
+function nodeModulesMissing(diagnostic: WorkspaceDiagnosticEntry): boolean {
+  return diagnostic.kind === 'node-modules-missing' && diagnostic.path === 'node_modules';
+}
+
+/**
+ * The diagnostics that say a pass's results are degraded, deduplicated and in order: the root
+ * pass first, then each project pass. fallow marks them with `degrades_analysis` and asks
+ * consumers to read that flag rather than list kinds, so a degrading kind added later is kept.
+ */
+export function degradedAnalyses(
+  rootPass: FallowCombinedOutput,
+  projectPasses: ReadonlyMap<string, FallowDeadCodeOutput>,
+  projects: readonly RushProject[],
+  projectsWithoutDependencies: ReadonlySet<string> = new Set(),
+): DegradedAnalysis[] {
+  const seen = new Set<string>();
+  const out: DegradedAnalysis[] = [];
+  const add = (entry: DegradedAnalysis): void => {
+    const key = JSON.stringify([entry.project, entry.kind, entry.path]);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(entry);
+  };
+  for (const diagnostic of diagnosticsOf(rootPass)) {
+    // The Rush layout installs nothing at the root, so the root pass always reports this.
+    if (diagnostic.degrades_analysis !== true || nodeModulesMissing(diagnostic)) continue;
+    add({
+      project: null,
+      kind: diagnostic.kind,
+      path: diagnostic.path,
+      message: diagnostic.message,
+    });
+  }
+  for (const [projectName, output] of projectPasses) {
+    const folder = projects.find((p) => p.packageName === projectName)?.projectFolder ?? '.';
+    for (const diagnostic of diagnosticsOf(output)) {
+      if (diagnostic.degrades_analysis !== true) continue;
+      if (projectsWithoutDependencies.has(projectName) && nodeModulesMissing(diagnostic)) continue;
+      // Paths from a per-project run are relative to the project folder.
+      add({
+        project: projectName,
+        kind: diagnostic.kind,
+        path: path.posix.join(folder, diagnostic.path),
+        message: diagnostic.message,
+      });
+    }
+  }
+  return out.toSorted(
+    (a, b) =>
+      compareOrdinal(a.project ?? '', b.project ?? '') ||
+      compareOrdinal(a.kind, b.kind) ||
+      compareOrdinal(a.path, b.path),
+  );
+}
+
 export function buildRollup(input: BuildRollupInput): Rollup {
   const base = input.base ?? null;
   const introducedOnly = base !== null;
@@ -572,6 +645,13 @@ export function buildRollup(input: BuildRollupInput): Rollup {
     health[kebab(key)] = value;
   }
 
+  const degraded = degradedAnalyses(
+    input.rootPass,
+    input.projectPasses,
+    input.projects,
+    input.projectsWithoutDependencies,
+  );
+
   return {
     generator: '@butshouldwe/rush-fallow-plugin',
     fallowVersion: input.fallowVersion,
@@ -589,6 +669,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
       rushPlumbing,
       unattributed,
       accounting: { rootPass: rootAccounting, projectPasses: projectAccounting },
+      ...(degraded.length > 0 ? { degraded } : {}),
     },
     projects: projectRollups,
   };

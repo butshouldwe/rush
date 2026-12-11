@@ -821,3 +821,76 @@ describe('test files are entry points (real fallow, issue #7)', () => {
     TIMEOUT,
   );
 });
+
+/** Whether fallow, run directly in `cwd` with no plugin in between, reports that no
+ * node_modules was installed there and that this degrades its analysis. */
+async function fallowSeesNoNodeModules(cwd: string, args: string[]): Promise<boolean> {
+  const engine = resolveNativeEngine();
+  const result = await runProcessAsync(
+    engine.command,
+    [...engine.prefixArgs, ...args, '--format', 'json', '--quiet'],
+    cwd,
+    PASS_TIMEOUT_S * 1000,
+  );
+  expect(result.timedOutAfterMs, `fallow stalled in ${cwd}`).toBeUndefined();
+  const { workspace_diagnostics: diagnostics = [] } = JSON.parse(result.stdout) as {
+    workspace_diagnostics?: Array<{ kind: string; path: string; degrades_analysis?: boolean }>;
+  };
+  return diagnostics.some(
+    (d) =>
+      d.kind === 'node-modules-missing' &&
+      d.path === 'node_modules' &&
+      d.degrades_analysis === true,
+  );
+}
+
+/** app declares dependencies, so its pass is degraded. lib declares none and the Rush root
+ * installs nothing: pnpm makes no node_modules there, so neither is reported. */
+function expectOnlyAppDegraded(run: CliRun, mode: string): void {
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.rollup?.monorepo.degraded, mode).toEqual([
+    {
+      project: 'app',
+      kind: 'node-modules-missing',
+      path: 'projects/app/node_modules',
+      message: expect.stringContaining("'node_modules' does not exist."),
+    },
+  ]);
+  expect(run.stderr).toContain(
+    'fallow-rush: Fallow reports a degraded analysis in 1 place(s):\n' +
+      "  app: node-modules-missing at projects/app/node_modules: 'node_modules' does not exist.",
+  );
+}
+
+describe('degraded analysis (real fallow)', () => {
+  it(
+    'records and warns about a project pass run with no node_modules, and not the Rush root or a project with no dependencies',
+    async () => {
+      const repo = rushRepo(projects, baseFiles());
+      // An audit with nothing changed against its base analyses nothing, so give it a change.
+      append(repo, 'projects/app/src/index.js', '// touched\n');
+      // Positive controls: fallow reports a missing node_modules at the root and in both projects.
+      expect(await fallowSeesNoNodeModules(repo, [])).toBe(true);
+      expect(await fallowSeesNoNodeModules(path.join(repo, 'projects/app'), ['dead-code'])).toBe(
+        true,
+      );
+      expect(await fallowSeesNoNodeModules(path.join(repo, 'projects/lib'), ['dead-code'])).toBe(
+        true,
+      );
+
+      expectOnlyAppDegraded(await runCli(repo, []), 'full run');
+      expectOnlyAppDegraded(await runCli(repo, ['--base', 'HEAD']), '--base run');
+
+      // Negative control: once app has a node_modules folder, nothing is degraded.
+      fs.mkdirSync(path.join(repo, 'projects/app/node_modules'));
+      expect(await fallowSeesNoNodeModules(path.join(repo, 'projects/app'), ['dead-code'])).toBe(
+        false,
+      );
+      const installed = await runCli(repo, []);
+      expect(installed.status, installed.stderr).toBe(0);
+      expect(installed.rollup?.monorepo).not.toHaveProperty('degraded');
+      expect(installed.stderr).not.toContain('degraded');
+    },
+    TIMEOUT,
+  );
+});

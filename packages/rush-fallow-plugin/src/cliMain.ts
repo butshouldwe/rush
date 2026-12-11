@@ -111,6 +111,10 @@ function isControlCode(code: number): boolean {
   );
 }
 
+/** The degraded passes listed on stderr. An uninstalled checkout degrades nearly every project
+ * pass, so the rest are counted and left to the report. */
+const DEGRADED_SHOWN = 10;
+
 function terminalText(text: string): string {
   return [...text.replace(/\r\n|\r|\n/g, ' ')]
     .map((character) => {
@@ -298,6 +302,24 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
       );
     }
     writeReports(rollup, reportDir, { explicitOut });
+    const degraded = rollup.monorepo.degraded ?? [];
+    if (degraded.length > 0) {
+      const shown = degraded.slice(0, DEGRADED_SHOWN);
+      const more = degraded.length - shown.length;
+      stderr.write(
+        `fallow-rush: Fallow reports a degraded analysis in ${degraded.length} place(s):\n` +
+          shown
+            .map(
+              ({ project, kind, path: where, message }) =>
+                `  ${terminalText(project === null ? 'root pass' : project)}: ` +
+                `${terminalText(kind)} at ${terminalText(where)}: ${terminalText(message)}\n`,
+            )
+            .join('') +
+          (more > 0
+            ? `  … and ${more} more, listed in ${terminalText(path.join(reportDir, 'monorepo.md'))}\n`
+            : ''),
+      );
+    }
 
     if (values.json) {
       stdout.write(`${JSON.stringify(rollup, null, 2)}\n`);

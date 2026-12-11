@@ -401,6 +401,71 @@ describe('cli contract (in-process, no build required)', () => {
     });
   });
 
+  it('warns on stderr where fallow reports a degraded analysis, and keeps the exit code', async () => {
+    await withRushRepo(async (dir) => {
+      const rollup = cliRollup({});
+      rollup.monorepo.degraded = [
+        {
+          project: null,
+          kind: 'malformed-tsconfig',
+          path: 'tsconfig.json',
+          message: 'Fix the JSONC.\u001b[2J',
+        },
+        {
+          project: 'web-app',
+          kind: 'node-modules-missing',
+          path: 'apps/web/node_modules',
+          message: "'node_modules' does not exist. Run pnpm install first.",
+        },
+      ];
+      vi.mocked(scanPooled).mockResolvedValueOnce(rollup);
+      const { status, stderr } = await runCliInProcess(['--fail-on-findings'], dir);
+      // A degraded pass is reported, not failed: the exit code is still the findings'.
+      expect(status).toBe(0);
+      expect(stderr.split('\n').filter(Boolean)).toEqual([
+        'fallow-rush: Fallow reports a degraded analysis in 2 place(s):',
+        '  root pass: malformed-tsconfig at tsconfig.json: Fix the JSONC.\\x1B[2J',
+        "  web-app: node-modules-missing at apps/web/node_modules: 'node_modules' does not exist. Run pnpm install first.",
+      ]);
+
+      // Control: the same run with nothing degraded writes nothing to stderr.
+      vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+      const clean = await runCliInProcess(['--fail-on-findings'], dir);
+      expect(clean.status).toBe(0);
+      expect(clean.stderr).toBe('');
+    });
+  });
+
+  it('lists at most ten degraded passes on stderr and points to the report for the rest', async () => {
+    await withRushRepo(async (dir) => {
+      const rollup = cliRollup({});
+      rollup.monorepo.degraded = Array.from({ length: 12 }, (_, index) => ({
+        project: `lib-${String(index).padStart(2, '0')}`,
+        kind: 'node-modules-missing',
+        path: `libs/${index}/node_modules`,
+        message: 'Run pnpm install first.',
+      }));
+      vi.mocked(scanPooled).mockResolvedValueOnce(rollup);
+      const { status, stderr } = await runCliInProcess([], dir);
+      expect(status).toBe(0);
+      const lines = stderr.split('\n').filter(Boolean);
+      expect(lines[0]).toContain('degraded analysis in 12 place(s)');
+      expect(lines.slice(1, 11).map((line) => line.split(':')[0])).toEqual(
+        Array.from({ length: 10 }, (_, index) => `  lib-${String(index).padStart(2, '0')}`),
+      );
+      expect(lines[11]).toBe(
+        `  … and 2 more, listed in ${path.join(dir, 'common', 'temp', 'fallow-rush', 'monorepo.md')}`,
+      );
+      expect(lines).toHaveLength(12);
+      // The report it points to lists all twelve.
+      const md = fs.readFileSync(
+        path.join(dir, 'common', 'temp', 'fallow-rush', 'monorepo.md'),
+        'utf8',
+      );
+      expect(md.match(/^- project pass for /gm)).toHaveLength(12);
+    });
+  });
+
   it('escapes terminal control bytes in human-readable finding details', async () => {
     const finding: Finding = {
       type: 'unresolved-import',
