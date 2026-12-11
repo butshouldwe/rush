@@ -1,0 +1,10 @@
+{
+  "common/temp/tools/node_modules/.pnpm/ms@2.1.2/node_modules/ms/package.json": {
+    "name": "ms",
+    "version": "2.1.2"
+  },
+  "common/temp/tools/node_modules/.pnpm/picocolors@1.1.1/node_modules/picocolors/package.json": {
+    "name": "picocolors",
+    "version": "1.1.1"
+  }
+}

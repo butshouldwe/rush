@@ -12,6 +12,7 @@ const rushJsonSchema = z.object({
     z.object({
       packageName: z.string(),
       projectFolder: z.string(),
+      subspaceName: z.string().optional(),
     }),
   ),
 });

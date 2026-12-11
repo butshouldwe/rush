@@ -46,6 +46,9 @@ export interface CdxBom {
 export interface RushProject {
   packageName: string;
   projectFolder: string;
+  /** The Rush subspace the project installs in (rush.json `subspaceName`);
+   * read only when subspaces are enabled. */
+  subspaceName?: string;
 }
 
 /** The parts of rush.json sbom-rush needs. */

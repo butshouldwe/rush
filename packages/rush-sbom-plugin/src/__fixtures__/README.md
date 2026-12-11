@@ -1,5 +1,45 @@
 # Lockfile fixtures and recorded pnpm output
 
+## `subspace-workspace/`
+
+A Rush repo with subspaces, as Rush and pnpm left it. `rush.json` (Rush
+5.182.1, pnpm 10.30.3) puts four projects in two subspaces, and
+`common/config/rush/subspaces.json` enables them:
+
+| Project | Subspace | Version | Dependencies |
+|---|---|---|---|
+| `@example/web-app` | `default` | 1.0.0 | `lib-a`, `ms@2.1.3` |
+| `lib-a` | `default` | 1.0.0 | `mri@1.2.0` |
+| `@example/cli` | `tools` | 0.3.0 | `lib-t`, `picocolors@1.1.1` |
+| `lib-t` | `tools` | 0.1.0 | `ms@2.1.2` |
+
+The two subspaces pin different versions of `ms` on purpose, so an SBOM read
+from the other subspace's lockfile cannot match a deployment.
+
+Recorded 2026-12-11 in a fresh repo holding these files and Rush's
+`common/scripts`, with `common/config/rush/.npmrc` set to
+`registry=https://registry.npmjs.org/` and `common/config/rush/pnpm-config.json`
+setting `useWorkspaces: true`:
+
+```bash
+node common/scripts/install-run-rush.js update
+node common/scripts/install-run-rush.js deploy --scenario web --target-folder common/deploy-web
+node common/scripts/install-run-rush.js deploy --scenario cli --target-folder common/deploy-cli
+```
+
+- `common/temp/default/pnpm-lock.yaml` and `common/temp/tools/pnpm-lock.yaml`
+  are the lockfiles Rush installed from, unedited. Their importers are keyed
+  from the subspace folder (`../../../projects/cli`).
+- `deploy-<scenario>/extractor-metadata.json` is what `rush deploy` wrote,
+  unedited. Third-party packages sit under `common/temp/<subspace>/node_modules/.pnpm/`.
+- `deploy-<scenario>/deployed-packages.json` holds the `name` and `version` of
+  each deployed package root's `package.json`, keyed by its path; the test
+  writes them back to lay the deploy folder down again.
+
+The same steps on Rush 5.172.0 wrote the same `extractor-metadata.json` and
+lockfiles that differ only in `pnpmfileChecksum`, which records Rush's own
+pnpmfile.
+
 ## `scoped-workspace/`
 
 A minimal Rush-shaped workspace: `common/temp` holds what `rush install`

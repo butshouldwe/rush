@@ -7,7 +7,13 @@ export {
   missingShippedProjects,
   type WorkspaceProjectInfo,
 } from './lockfileBom.js';
-export { parseLockfile, readWorkspaceLockfile, rushWorkspaceRoot } from './lockfile.js';
+export {
+  deploymentSubspace,
+  parseLockfile,
+  readWorkspaceLockfile,
+  rushSubspaceNames,
+  rushWorkspaceRoot,
+} from './lockfile.js';
 export { stampBom, type StampInfo } from './stamp.js';
 export { validateCycloneDx, ntiaMinimumElements } from './validate.js';
 export { discoverScenarios, resolveTargetFolder, readExtractorMetadata } from './scenarios.js';

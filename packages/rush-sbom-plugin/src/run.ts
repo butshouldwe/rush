@@ -139,6 +139,7 @@ export function runSbom(options: RunOptions): RunResult {
         mainProject: meta.mainProjectName,
         gitSha: sha,
         generator: outcome.generator,
+        ...(outcome.subspace === undefined ? {} : { subspace: outcome.subspace }),
         toolVersion: toolVersion(),
       });
       const { valid, errors } = validateCycloneDx(stamped);

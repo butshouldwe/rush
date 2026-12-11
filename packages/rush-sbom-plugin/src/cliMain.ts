@@ -46,7 +46,8 @@ Behavior:
   deployment's project. A scenario listing several deploymentProjectNames gets
   one SBOM per deployed project (Rush's rush deploy --project model), keyed
   <scenario>--<project>. Generation reads Rush's v9 workspace lockfile
-  (common/temp/pnpm-lock.yaml) directly - no pnpm process runs - and accepts the
+  (common/temp/pnpm-lock.yaml, or common/temp/<subspace>/pnpm-lock.yaml in a
+  repo with subspaces) directly - no pnpm process runs - and accepts the
   SBOM only when its packages equal the deploy output's. The generator
   (lockfile-v9) is recorded in the SBOM's metadata. Output: <scenario>.cdx.json per deployment (scoped names
   flatten: @scope/app -> @scope__app) + manifest.json, which merges across runs

@@ -226,18 +226,55 @@ describe('generateSbom: the lockfile, bound to the deployment', () => {
     );
   });
 
-  it('refuses a repo with subspaces enabled rather than reading the wrong lockfile', () => {
-    const config = path.join(tmp, 'common', 'config', 'rush');
-    fs.mkdirSync(config, { recursive: true });
-    fs.writeFileSync(
-      path.join(config, 'subspaces.json'),
-      '{\n  // Rush writes comments here\n  "subspacesEnabled": true\n}\n',
-    );
-    expect(() => generateSbom(repo(), scenario, targetFolder, meta)).toThrow(
-      /subspaces\.json enables subspaces, and sbom-rush does not read subspace lockfiles yet/,
-    );
-    fs.writeFileSync(path.join(config, 'subspaces.json'), '{ "subspacesEnabled": false }');
-    expect(generateSbom(repo(), scenario, targetFolder, meta).generator).toBe('lockfile-v9');
+  describe('with Rush subspaces enabled', () => {
+    const writeSubspaces = (text: string): string => {
+      const file = path.join(tmp, 'common', 'config', 'rush', 'subspaces.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+      return file;
+    };
+
+    it('refuses a shipped project whose subspace subspaces.json does not declare', () => {
+      const file = writeSubspaces('{ "subspacesEnabled": true, "subspaceNames": ["tools"] }');
+      rushProjects = [
+        { packageName: 'web-app', projectFolder: 'projects/web-app' },
+        { packageName: 'lib-a', projectFolder: 'projects/lib-a', subspaceName: 'other' },
+      ];
+      expect(failureOf(() => generateSbom(repo(), scenario, targetFolder, meta))).toBe(
+        `rush.json puts lib-a in the subspace "other", which ${file} does not declare`,
+      );
+    });
+
+    it('refuses a deployment that ships projects from more than one subspace', () => {
+      writeSubspaces('{ "subspacesEnabled": true, "subspaceNames": ["tools"] }');
+      rushProjects = [
+        { packageName: 'web-app', projectFolder: 'projects/web-app' },
+        { packageName: 'lib-a', projectFolder: 'projects/lib-a', subspaceName: 'tools' },
+      ];
+      expect(failureOf(() => generateSbom(repo(), scenario, targetFolder, meta))).toBe(
+        'the deployment of web-app ships projects from more than one Rush subspace ' +
+          '(default: web-app; tools: lib-a); each subspace has its own lockfile, and ' +
+          'sbom-rush describes a deployment from one',
+      );
+    });
+
+    it('treats an empty subspaceName as the default subspace, as Rush does', () => {
+      writeSubspaces('{ "subspacesEnabled": true }');
+      rushProjects = [
+        { packageName: 'web-app', projectFolder: 'projects/web-app', subspaceName: '' },
+        { packageName: 'lib-a', projectFolder: 'projects/lib-a' },
+      ];
+      expect(failureOf(() => generateSbom(repo(), scenario, targetFolder, meta))).toMatch(
+        /^the subspace "default" lockfile .*common\/temp\/default\/pnpm-lock\.yaml is missing/,
+      );
+    });
+
+    it('names subspaces.json when it cannot be read', () => {
+      const file = writeSubspaces('{ "subspacesEnabled": "yes" }');
+      expect(failureOf(() => generateSbom(repo(), scenario, targetFolder, meta))).toMatch(
+        new RegExp(`^cannot read ${file.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}: `),
+      );
+    });
   });
 
   it('rejects a lockfile version of a package that the deployment did not materialize', () => {

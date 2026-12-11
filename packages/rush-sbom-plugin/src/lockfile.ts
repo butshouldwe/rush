@@ -3,6 +3,7 @@ import path from 'node:path';
 import { JSON_SCHEMA, loadAll } from 'js-yaml';
 import { z } from 'zod';
 import { parseJsonc } from './jsonc.js';
+import { compareOrdinal } from './order.js';
 import type { RushRepo } from './types.js';
 
 /** The only `lockfileVersion` the reader accepts. pnpm 10.30.3, 11.11.0 and
@@ -122,44 +123,111 @@ export function parseLockfile(text: string, file: string): WorkspaceLockfile {
   };
 }
 
-/** The pnpm workspace Rush generates and installs into. */
-export function rushWorkspaceRoot(repo: RushRepo): string {
-  return path.join(repo.rushJsonFolder, 'common', 'temp');
+/** The subspace a Rush project belongs to when rush.json names none. */
+export const DEFAULT_SUBSPACE = 'default';
+
+const subspacesSchema = z.looseObject({
+  subspacesEnabled: z.boolean().optional(),
+  subspaceNames: z.array(z.string()).optional(),
+});
+
+/** Where Rush keeps its subspace configuration. */
+function subspacesFile(repo: RushRepo): string {
+  return path.join(repo.rushJsonFolder, 'common', 'config', 'rush', 'subspaces.json');
 }
 
 /**
- * Read the lockfile of Rush's generated workspace (`common/temp`), which is
- * the installation `rush deploy` copies from. Subspaces keep one lockfile per
- * subspace, which this reader does not select between yet, so a repo with
- * subspaces enabled is refused rather than read from the wrong lockfile.
+ * The repo's Rush subspaces, or undefined when the feature is off: no
+ * `common/config/rush/subspaces.json`, or one whose `subspacesEnabled` is not
+ * true. Rush always adds the `default` subspace to the declared names.
  */
-export function readWorkspaceLockfile(repo: RushRepo): WorkspaceLockfile {
-  const subspaces = path.join(repo.rushJsonFolder, 'common', 'config', 'rush', 'subspaces.json');
-  if (fs.existsSync(subspaces)) {
-    let enabled: unknown;
-    try {
-      enabled = (parseJsonc(fs.readFileSync(subspaces, 'utf8')) as { subspacesEnabled?: unknown })
-        ?.subspacesEnabled;
-    } catch (err) {
-      throw new Error(
-        `cannot read ${subspaces}: ${err instanceof Error ? err.message : String(err)}`,
-        { cause: err },
-      );
-    }
-    if (enabled === true) {
-      throw new Error(
-        `${subspaces} enables subspaces, and sbom-rush does not read subspace lockfiles yet`,
-      );
-    }
+export function rushSubspaceNames(repo: RushRepo): ReadonlySet<string> | undefined {
+  const file = subspacesFile(repo);
+  if (!fs.existsSync(file)) return undefined;
+  let parsed: z.infer<typeof subspacesSchema>;
+  try {
+    parsed = subspacesSchema.parse(parseJsonc(fs.readFileSync(file, 'utf8')));
+  } catch (err) {
+    throw new Error(`cannot read ${file}: ${err instanceof Error ? err.message : String(err)}`, {
+      cause: err,
+    });
   }
+  if (parsed.subspacesEnabled !== true) return undefined;
+  return new Set([...(parsed.subspaceNames ?? []), DEFAULT_SUBSPACE]);
+}
 
-  const file = path.join(rushWorkspaceRoot(repo), 'pnpm-lock.yaml');
+/**
+ * The subspace whose lockfile describes a deployment, or undefined when the
+ * repo has no subspaces and Rush keeps one lockfile.
+ *
+ * As in Rush, a project belongs to the subspace its rush.json entry names in
+ * `subspaceName`, or to `default` when it names none, and a name that
+ * subspaces.json does not declare is an error. Each subspace is a separate pnpm
+ * workspace with its own lockfile, so every shipped project must belong to the
+ * same one; projects of another subspace reach a deployment only as injected
+ * copies, which are not shipped projects.
+ */
+export function deploymentSubspace(
+  repo: RushRepo,
+  mainProject: string,
+  shippedProjects: readonly string[],
+): string | undefined {
+  const subspaces = rushSubspaceNames(repo);
+  if (!subspaces) return undefined;
+  const projectsBySubspace = new Map<string, string[]>();
+  for (const name of shippedProjects) {
+    const project = repo.projects.find((candidate) => candidate.packageName === name);
+    // A shipped project rush.json does not list is reported when it is bound
+    // to its importer; it has no subspace to contribute here.
+    if (!project) continue;
+    // Rush treats an empty subspaceName as none.
+    const subspace = project.subspaceName || DEFAULT_SUBSPACE;
+    if (!subspaces.has(subspace)) {
+      throw new Error(
+        `rush.json puts ${name} in the subspace ${JSON.stringify(subspace)}, which ` +
+          `${subspacesFile(repo)} does not declare`,
+      );
+    }
+    projectsBySubspace.set(subspace, [...(projectsBySubspace.get(subspace) ?? []), name]);
+  }
+  if (projectsBySubspace.size > 1) {
+    const listed = [...projectsBySubspace]
+      .toSorted(([a], [b]) => compareOrdinal(a, b))
+      .map(([subspace, names]) => `${subspace}: ${names.toSorted(compareOrdinal).join(', ')}`)
+      .join('; ');
+    throw new Error(
+      `the deployment of ${mainProject} ships projects from more than one Rush subspace ` +
+        `(${listed}); each subspace has its own lockfile, and sbom-rush describes a ` +
+        `deployment from one`,
+    );
+  }
+  return projectsBySubspace.keys().next().value ?? DEFAULT_SUBSPACE;
+}
+
+/**
+ * The pnpm workspace Rush generates and installs into: `common/temp`, or
+ * `common/temp/<subspace>` for a subspace. Rush's own rule is
+ * `Subspace.getSubspaceTempFolderPath()` in rush-lib.
+ */
+export function rushWorkspaceRoot(repo: RushRepo, subspace?: string): string {
+  const temp = path.join(repo.rushJsonFolder, 'common', 'temp');
+  return subspace === undefined ? temp : path.join(temp, subspace);
+}
+
+/**
+ * Read the lockfile of a Rush workspace (`rushWorkspaceRoot`), which is the
+ * installation `rush deploy` copies from: Rush's single workspace, or one
+ * subspace's when `subspace` is given ({@link deploymentSubspace}).
+ */
+export function readWorkspaceLockfile(repo: RushRepo, subspace?: string): WorkspaceLockfile {
+  const file = path.join(rushWorkspaceRoot(repo, subspace), 'pnpm-lock.yaml');
   let text: string;
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch (err) {
     throw new Error(
-      `the workspace lockfile ${file} is missing - run \`rush install\` (or \`rush update\`) first`,
+      `the ${subspace === undefined ? 'workspace' : `subspace ${JSON.stringify(subspace)}`} ` +
+        `lockfile ${file} is missing - run \`rush install\` (or \`rush update\`) first`,
       { cause: err },
     );
   }

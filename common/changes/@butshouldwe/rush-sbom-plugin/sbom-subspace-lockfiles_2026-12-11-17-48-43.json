@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Repos with Rush subspaces are supported. Each deployment is described from the lockfile of the subspace its projects belong to (`common/temp/<subspace>/pnpm-lock.yaml`), and the SBOM records it as `sbom-rush:subspace`. A deployment that ships projects from more than one subspace, or a project whose `subspaceName` is not declared in `subspaces.json`, is refused with the reason. Before, any repo with subspaces enabled was refused.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-sbom-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-sbom-plugin",
+  "email": "chief@butshouldwe.com"
+}
