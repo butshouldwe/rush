@@ -84,3 +84,13 @@ export {
   type InstallFailureClass,
   type InstallHints,
 } from './installFailure.js';
+export {
+  listWorktrees,
+  formatListReport,
+  parseWorktreeList,
+  type ListOptions,
+  type ListResult,
+  type ListedWorktree,
+  type RemovalVerdict,
+  type WorktreeRegistration,
+} from './list.js';

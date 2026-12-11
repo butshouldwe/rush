@@ -21,6 +21,13 @@
       "summary": "Show, refresh or remove the installed template that new worktrees copy their install state from",
       "description": "The template is one installed checkout per repository, a detached and locked linked worktree under <source>/.git/rush-worktree-template, at the base new branches start from. With \"hydrate\" enabled in common/config/rush-plugins/rush-worktree-plugin.json (or --hydrate), worktree-create copies its install state (pnpm's global virtual store required) and `rush install` relinks it, an incremental install instead of a full one. With no flag this prints the template's status; --refresh builds it or moves it to the current base and reinstalls it in the foreground; --remove deletes it.",
       "safeForSimultaneousRushProcesses": true
+    },
+    {
+      "commandKind": "globalPlugin",
+      "name": "worktree-list",
+      "summary": "List the worktrees under the layout's root, with each one's recorded base and what worktree-remove would do",
+      "description": "Lists the linked worktrees under the configured layout's root (the source checkout, the template and worktrees added elsewhere are left out). For each: path, branch, HEAD, the base recorded at create (branch.<name>.worktreeBase and worktreeBaseOid), and the verdict worktree-remove --branch <name> would reach now, from the same read-only preflight: removable with its merge proof, or kept and why (dirty, unproven against the recorded base, detached, not at its layout path). Nothing is removed. A remote-tracking target is fetched as remove would fetch it, at most once per base.fetchMaxAgeSeconds; --offline never fetches.",
+      "safeForSimultaneousRushProcesses": true
     }
   ],
   "parameters": [
@@ -36,8 +43,13 @@
       "parameterKind": "string",
       "longName": "--from",
       "argumentName": "PATH",
-      "description": "Source checkout to inherit state from (create), that the worktree belongs to (remove), or whose template to act on (template). Default: the repo the command runs in.",
-      "associatedCommands": ["worktree-create", "worktree-remove", "worktree-template"]
+      "description": "Source checkout to inherit state from (create), that the worktree belongs to (remove), whose template to act on (template), or whose worktrees to list (list). Default: the repo the command runs in.",
+      "associatedCommands": [
+        "worktree-create",
+        "worktree-remove",
+        "worktree-template",
+        "worktree-list"
+      ]
     },
     {
       "parameterKind": "stringList",
@@ -63,8 +75,13 @@
     {
       "parameterKind": "flag",
       "longName": "--offline",
-      "description": "Never fetch: create from, prove removal against, or refresh the template at the last-known remote-tracking ref.",
-      "associatedCommands": ["worktree-create", "worktree-remove", "worktree-template"]
+      "description": "Never fetch: create from, prove removal against (remove and list), or refresh the template at the last-known remote-tracking ref.",
+      "associatedCommands": [
+        "worktree-create",
+        "worktree-remove",
+        "worktree-template",
+        "worktree-list"
+      ]
     },
     {
       "parameterKind": "flag",
@@ -112,7 +129,7 @@
     {
       "parameterKind": "choice",
       "longName": "--layout",
-      "description": "Worktree layout: sibling (<parent-of-repo>/.worktrees/<repo>/<branch>) or in-repo (<repo>/.worktrees/<branch>). Overrides \"layout\" in common/config/rush-plugins/rush-worktree-plugin.json; remove must use the layout create used.",
+      "description": "Worktree layout: sibling (<parent-of-repo>/.worktrees/<repo>/<branch>) or in-repo (<repo>/.worktrees/<branch>). Overrides \"layout\" in common/config/rush-plugins/rush-worktree-plugin.json; remove and list must use the layout create used.",
       "alternatives": [
         {
           "name": "sibling",
@@ -123,20 +140,30 @@
           "description": "Inside the checkout: <repo>/.worktrees/<branch>. Needs .worktrees/ gitignored."
         }
       ],
-      "associatedCommands": ["worktree-create", "worktree-remove"]
+      "associatedCommands": ["worktree-create", "worktree-remove", "worktree-list"]
     },
     {
       "parameterKind": "flag",
       "longName": "--json",
-      "description": "Print the stage-timing report as JSON on stdout.",
-      "associatedCommands": ["worktree-create", "worktree-remove", "worktree-template"]
+      "description": "Print the report as JSON on stdout.",
+      "associatedCommands": [
+        "worktree-create",
+        "worktree-remove",
+        "worktree-template",
+        "worktree-list"
+      ]
     },
     {
       "parameterKind": "string",
       "longName": "--json-file",
       "argumentName": "FILE",
       "description": "Also write the result to FILE as one JSON document, { status, exitCode, data }, and print its path. For a caller that reads the result from a file instead of from stdout. FILE must not exist; it is never overwritten. A relative path is from the folder the command was typed in.",
-      "associatedCommands": ["worktree-create", "worktree-remove", "worktree-template"]
+      "associatedCommands": [
+        "worktree-create",
+        "worktree-remove",
+        "worktree-template",
+        "worktree-list"
+      ]
     },
     {
       "parameterKind": "flag",
