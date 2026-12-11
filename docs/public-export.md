@@ -26,19 +26,22 @@ and blank lines are ignored; negation, absolute paths and parent traversal
 are rejected. The exported scripts and policy can export a fresh public
 checkout again without changes to its public file set.
 
-The three scripts (`scripts/public_export.py`, `scripts/public-export.sh`, and
-`scripts/public-export-check.sh`) are copies of the canonical local-gates
-public-export source. `.public-export-source` records the source commit and
-three SHA-256 hashes. `sha256sum --strict -c .public-export-source` verifies
+The public-export files under `scripts/` (`public_export.py`,
+`public-export.sh`, `public-export-check.sh`, `public-export-drift.py`,
+`public-export-corpus.json` and `test_shared_corpus.py`) are copies of the
+canonical local-gates public-export source. `.public-export-source` records
+the source commit and their SHA-256 hashes. `sha256sum --strict -c .public-export-source` verifies
 the copied bytes. Change the canonical source and synchronize these copies;
 do not edit them independently.
 
 Repository-owned policy lives in `.public-export-reviewed-text`, and in
 `.public-export-emails` when a pending change file carries an automation
 address. The email file permits exact addresses within Rush changefile JSON
-paths. `rush version --bump` consumes every change file, which would leave
-those entries unused, so `scripts/version-bump.mjs` drops them in the version
-bump. Add an entry back with the first change file that needs it. The reviewed-text file permits the API key
+paths. `rush version --bump` consumes every change file, which leaves those
+entries unused, so mark each one `"may_be_unused": true`: the check then
+accepts it with no change file present, and the version bump keeps it. The
+bump drops an unmarked entry once no change file uses it, and the first change
+file that needs that address again has to add it back. The reviewed-text file permits the API key
 content rule for one reviewed schema at its exact path and raw-byte SHA-256.
 It does not exempt other rules, paths, changed bytes or gitleaks. Both files
 reject malformed, duplicate and unused entries. Reserved example email

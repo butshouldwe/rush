@@ -17,7 +17,9 @@
 //      bump moved to a higher version, and no other project moved;
 //   4. drops each .public-export-emails record scoped to common/changes/ that
 //      no file under its prefix still needs, because the export check refuses
-//      an unused record and the change files that used it are gone;
+//      an unused record and the change files that used it are gone. A record
+//      marked "may_be_unused": true stays: the check accepts it unused, so the
+//      next change file with that address needs no edit;
 //   5. prints the release table as Markdown, and appends it to --summary.
 // It commits nothing. The working tree must be clean when it starts.
 import { execFileSync } from 'node:child_process';
@@ -136,8 +138,9 @@ export function unexpectedLeftovers(leftFiles, bumped) {
 
 /**
  * Drop each email record scoped to common/changes/ that no remaining file
- * needs. `files` maps a repo-relative path to its text. Other records are kept
- * as they are, byte for byte.
+ * needs, unless it is marked "may_be_unused": true. `files` maps a
+ * repo-relative path to its text. Other records are kept as they are, byte
+ * for byte.
  */
 export function pruneEmailPolicy(policyText, files) {
   const kept = [];
@@ -149,7 +152,7 @@ export function pruneEmailPolicy(policyText, files) {
     }
     const record = JSON.parse(line);
     const scoped = typeof record.prefix === 'string' && record.prefix.startsWith(`${CHANGES_DIR}/`);
-    if (!scoped) {
+    if (!scoped || record.may_be_unused === true) {
       kept.push(line);
       continue;
     }

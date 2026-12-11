@@ -39,8 +39,9 @@ The six packages, in release order: `rush-config-plugin`, `rush-fallow-plugin`,
      result: every package whose change files ask for a bump has a higher
      version, no other package moved, and no change file is left except a
      `none` file for a package this release does not bump, which Rush keeps
-     until that package's next release. It also drops
-     the `.public-export-emails` entries that only the change files used. The
+     until that package's next release. It also drops any
+     `.public-export-emails` entry that only the change files used, unless the
+     entry is marked `"may_be_unused": true`. The
      job hands over the bump as a patch, with the pull request body
      (`scripts/version-pr-body.mjs`: each package's old -> new version and its
      changelog lines).

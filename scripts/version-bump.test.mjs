@@ -108,6 +108,24 @@ test('pruneEmailPolicy keeps a change-file record a remaining change file still 
   assert.deepEqual(pruneEmailPolicy(`${scoped}\n`, files), { text: `${scoped}\n`, dropped: [] });
 });
 
+test('pruneEmailPolicy keeps a change-file record marked may_be_unused, even with no change file left', () => {
+  const marked = scoped.replace(/\}$/, ', "may_be_unused": true}');
+  assert.notEqual(marked, scoped);
+  assert.deepEqual(pruneEmailPolicy(`${marked}\n${scoped}\n`, new Map()), { text: `${marked}\n`, dropped: [scoped] });
+  // Only the JSON literal true keeps it, as the export check reads the flag.
+  const quoted = scoped.replace(/\}$/, ', "may_be_unused": "true"}');
+  assert.deepEqual(pruneEmailPolicy(`${quoted}\n`, new Map()).dropped, [quoted]);
+});
+
+test("the repository's change-file email record is marked may_be_unused, so a release keeps it", () => {
+  const policy = readFileSync(join(root, '.public-export-emails'), 'utf8');
+  const records = policy.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
+  const scopedRecords = records.filter((r) => String(r.prefix).startsWith('common/changes/'));
+  assert.ok(scopedRecords.length > 0);
+  for (const r of scopedRecords) assert.equal(r.may_be_unused, true, `${r.local}@${r.domain}`);
+  assert.equal(pruneEmailPolicy(policy, new Map()).dropped.length, 0);
+});
+
 test('pruneEmailPolicy applies the record scope: prefix, suffix and exclude', () => {
   for (const name of [
     'common/changes/@other/x/a.json',
