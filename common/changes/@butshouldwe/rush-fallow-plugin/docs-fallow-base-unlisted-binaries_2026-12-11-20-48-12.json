@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "README: under --base, categories the plugin does not map are counted as introduced or inherited by Fallow's own flag. In Fallow 3.55.0 that flag marks a project's existing unlisted binaries as introduced whenever the change edits its package.json, so --base --fail-on-findings is not yet a safe gate for such a change. Also notes that Fallow 3.55.0 reports the shell builtin \":\" as an unlisted binary.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}
