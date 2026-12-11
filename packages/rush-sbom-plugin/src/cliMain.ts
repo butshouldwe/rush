@@ -15,8 +15,10 @@ Usage (standalone): sbom-rush [options]              (run inside a Rush reposito
 Options:
   --scenario <name>       Limit to the named deploy scenario(s). Repeatable.
                           Default: every common/config/rush/deploy-*.json (and
-                          deploy.json as "default"). With --target-folder: at
-                          most one, used as the output name.
+                          deploy.json as "default"), each of which must have
+                          been deployed. A job that deploys one app passes its
+                          scenario here. With --target-folder: at most one,
+                          used as the output name.
   --target-folder <path>  Scan this rush deploy output folder directly,
                           bypassing scenario discovery. Relative paths resolve
                           from the folder you ran the command in.
@@ -156,6 +158,15 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
         for (const field of result.ntia?.fields ?? []) {
           if (!field.present) stdout.write(`    NTIA gap: ${field.field} - ${field.detail}\n`);
         }
+      }
+      const missing = outcome.results.filter((result) => result.deployOutputMissing).length;
+      if (missing > 0 && values.scenario === undefined && values['target-folder'] === undefined) {
+        const total = outcome.results.length;
+        stdout.write(
+          `${missing} of ${total} deployment${total === 1 ? '' : 's'} ${missing === 1 ? 'has' : 'have'} ` +
+            `no deploy output in this checkout. A bare \`rush sbom\` expects every scenario deployed; ` +
+            `a job that deploys one app runs \`rush sbom --scenario <name>\`.\n`,
+        );
       }
       stdout.write(`manifest: ${path.join(outcome.outDir, 'manifest.json')}\n`);
     }

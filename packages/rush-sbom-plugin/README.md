@@ -60,8 +60,8 @@ runs. No extra shell or Node.js process starts.
 
 ```bash
 rush deploy --scenario web --target-folder common/deploy-web
-rush sbom                      # every scenario found in common/config/rush
-rush sbom --scenario web       # narrow
+rush sbom --scenario web       # the scenario this job deployed
+rush sbom                      # every scenario in common/config/rush; each must be deployed
 rush sbom --fail-on-invalid    # CI gate: exit 3 on schema-invalid output
 rush sbom --json               # machine-readable run result
 rush sbom --target-folder path/to/any/deploy-output   # escape hatch
@@ -70,6 +70,13 @@ rush sbom --target-folder path/to/any/deploy-output   # escape hatch
 Per scenario, the deploy output is expected at `common/deploy-<scenario>`, or
 `common/deploy` when its `extractor-metadata.json` main project matches.
 `rush sbom` never runs `rush deploy` itself - CI calls them as discrete steps.
+
+A CI job that deploys one app passes that app's `--scenario`. A bare `rush
+sbom` describes every scenario and fails (exit 1) for each one with no deploy
+output in the checkout, so it suits a job that deployed them all; it ends by
+counting the deployments it found no output for. A deployment that is not
+there is never skipped silently. A scenario naming a project that `rush.json`
+does not list is reported as stale, not as missing deploy output.
 
 A scenario listing several `deploymentProjectNames` defines one deployable
 artifact per project (Rush's `rush deploy --project <name>` model); `rush

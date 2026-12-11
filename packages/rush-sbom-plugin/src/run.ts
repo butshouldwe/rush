@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 // `UsageError` from './run.js'; it lives in errors.ts to avoid a run.ts ↔
 // scenarios.ts import cycle now that scenarios.ts throws it too.
 export { UsageError } from './errors.js';
-import { UsageError } from './errors.js';
+import { DeployOutputMissingError, UsageError } from './errors.js';
 import { guardDefaultOutputDir } from './defaultOutputDir.js';
 import { writeManifest } from './manifest.js';
 
@@ -154,6 +154,7 @@ export function runSbom(options: RunOptions): RunResult {
       pendingSboms.set(result, serialized);
     } catch (err) {
       result.error = err instanceof Error ? err.message : String(err);
+      if (err instanceof DeployOutputMissingError) result.deployOutputMissing = true;
     }
     results.push(result);
   };

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { parseJsonc } from './jsonc.js';
-import { UsageError } from './errors.js';
+import { DeployOutputMissingError, UsageError } from './errors.js';
 import { compareOrdinal } from './order.js';
 import type { DeployScenario, ExtractorMetadata, RushRepo } from './types.js';
 
@@ -156,12 +156,22 @@ export function discoverScenarios(repo: RushRepo, only?: string[]): DeployScenar
  * accepted only when the folder's extractor-metadata.json mainProjectName is
  * the requested project — a multi-project scenario deploys one project per
  * `rush deploy --project <name>` run, each into its own folder.
+ *
+ * A scenario naming a project rush.json does not list is stale: no deploy
+ * can produce it, so it is reported as such rather than as missing output.
  */
 export function resolveTargetFolder(
   repo: RushRepo,
   scenario: DeployScenario,
   projectName: string,
 ): string {
+  if (!repo.projects.some((project) => project.packageName === projectName)) {
+    throw new Error(
+      `Deploy scenario "${scenario.name}" (${scenario.configPath}) names the project "${projectName}", ` +
+        `which rush.json does not list. Remove it from the scenario's deploymentProjectNames, ` +
+        `or delete the scenario file if nothing deploys it.`,
+    );
+  }
   const configFile = path.basename(scenario.configPath);
   const namedScenario =
     configFile === 'deploy.json'
@@ -180,7 +190,7 @@ export function resolveTargetFolder(
   const projectFlag = scenario.deploymentProjectNames.length > 1 ? ` --project ${projectName}` : '';
   const scenarioFlag = namedScenario ? ` --scenario ${namedScenario}` : '';
   const suggestedTarget = namedScenario ? `common/deploy-${namedScenario}` : 'common/deploy';
-  throw new Error(
+  throw new DeployOutputMissingError(
     `No deploy output found for scenario "${scenario.name}" (project "${projectName}"). ` +
       `Looked for extractor-metadata.json in: ${candidates.join(', ')}. ` +
       `Run \`rush deploy${scenarioFlag}${projectFlag} --target-folder ${suggestedTarget}\` first, or pass --target-folder.`,

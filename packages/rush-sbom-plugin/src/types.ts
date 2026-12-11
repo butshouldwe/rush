@@ -93,6 +93,12 @@ export interface ScenarioResult {
   validationErrors?: string[];
   ntia?: NtiaReport;
   error?: string;
+  /**
+   * Set with `error` when the deployment has no deploy output in this
+   * checkout (it was not deployed here), as opposed to one that was deployed
+   * and could not be described.
+   */
+  deployOutputMissing?: true;
 }
 
 export interface NtiaField {

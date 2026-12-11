@@ -129,6 +129,37 @@ describe('cli contract (in-process, no build required)', () => {
       }
     });
 
+    it('a bare run says how many deployments have no deploy output and how a one-app job runs', async () => {
+      const tmp = realTmpDir('sbom-cli-undeployed-');
+      try {
+        writeRushRepo(tmp);
+        const config = path.join(tmp, 'common', 'config', 'rush');
+        fs.writeFileSync(
+          path.join(config, 'deploy-a.json'),
+          JSON.stringify({ deploymentProjectNames: ['app-a'] }),
+        );
+        fs.writeFileSync(
+          path.join(config, 'deploy-b.json'),
+          JSON.stringify({ deploymentProjectNames: ['app-a'] }),
+        );
+        const hint =
+          'no deploy output in this checkout. A bare `rush sbom` expects every scenario ' +
+          'deployed; a job that deploys one app runs `rush sbom --scenario <name>`.\n';
+
+        const bare = await runCliInProcess([], tmp);
+        expect(bare.status).toBe(1);
+        expect(bare.stdout).toContain(`\n2 of 2 deployments have ${hint}`);
+
+        // Named scenarios get the per-deployment error only: the caller chose them.
+        const named = await runCliInProcess(['--scenario', 'a'], tmp);
+        expect(named.status).toBe(1);
+        expect(named.stdout).toContain('✗ a: No deploy output found for scenario "a"');
+        expect(named.stdout).not.toContain('A bare `rush sbom`');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
     it('a --target-folder that is not deploy output exits 1 via run.exitCode (no throw at all)', async () => {
       const tmp = realTmpDir('sbom-cli-not-deploy-');
       try {
