@@ -3,9 +3,9 @@ import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   expectOk,
+  fixturePatchApplies,
   fixturePnpmVersion,
   fixtureRoot,
-  fixtureRushVersion,
   gitStatusTestbed,
   readJson,
   rush,
@@ -22,14 +22,6 @@ const temp = path.join(fixtureRoot, 'common', 'temp');
 const webApp = path.join(fixtureRoot, 'projects', 'web-app');
 const libS = path.join(fixtureRoot, 'projects', 'shared', 'lib-s');
 const plantLine = '// rush-testbed plant: a pnpm-patched dependency (common/pnpm-patches).';
-
-function versionAtLeast(version: string, floor: string): boolean {
-  const [a, b] = [version, floor].map((v) => v.split('.').map(Number));
-  for (let i = 0; i < 3; i++) {
-    if (a![i]! !== b![i]!) return a![i]! > b![i]!;
-  }
-  return true;
-}
 
 function installedManifest(from: string, name: string): { name: string; version: string } {
   return readJson(path.join(from, 'node_modules', ...name.split('/'), 'package.json'));
@@ -73,11 +65,7 @@ describe('fixture plants (what Rush and pnpm installed)', () => {
   });
 
   it('applies the kleur patch exactly when this Rush and pnpm support it', () => {
-    // pnpm 11 stopped reading the `pnpm` field of package.json, and Rush
-    // before 5.178.0 still wrote globalPatchedDependencies there
-    // (Rush CHANGELOG, 5.178.0), so that pairing drops the patch silently.
-    const pnpmMajor = Number(fixturePnpmVersion().split('.')[0]);
-    const supported = pnpmMajor <= 10 || versionAtLeast(fixtureRushVersion(), '5.178.0');
+    const supported = fixturePatchApplies();
     const kleur = fs.realpathSync(path.join(webApp, 'node_modules', 'kleur'));
     expect(fs.readFileSync(path.join(kleur, 'index.mjs'), 'utf8').includes(plantLine)).toBe(
       supported,
