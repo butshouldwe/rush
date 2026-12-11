@@ -527,16 +527,17 @@ function gitOnPath(): string {
 
 /**
  * Write a `git` stand-in into `binDir`. It holds `git worktree add`, the step that builds fallow's
- * base snapshot: it marks `stalled` in `stateDir`, then waits until `release` appears there, the
- * directory is removed, or 30 s pass, and exits 1 without running git. Every other call runs the
- * real `git`. A killed fallow does not stop its own children, so the wait must end on its own.
+ * base snapshot: it writes its own pid to `stalled` in `stateDir`, then waits until `release`
+ * appears there, the directory is removed, or 30 s pass, and exits 1 without running git. Every
+ * other call runs the real `git`. The wait ends on its own, so a plugin that fails to kill the
+ * stand-in leaks it for at most 30 s.
  */
 function stallingGit(binDir: string, stateDir: string, realGit: string): void {
   const script = `#!/bin/sh
 prev=
 for arg in "$@"; do
   if [ "$prev" = worktree ] && [ "$arg" = add ]; then
-    : > '${stateDir}/stalled'
+    echo "$$" > '${stateDir}/stalled'
     n=0
     while [ -d '${stateDir}' ] && [ ! -e '${stateDir}/release' ] && [ "$n" -lt 300 ]; do
       sleep 0.1
@@ -551,36 +552,84 @@ exec '${realGit}' "$@"
   fs.writeFileSync(path.join(binDir, 'git'), script, { mode: 0o755 });
 }
 
+/** Whether `pid` names a process that is still running. A zombie (killed, not yet reaped by its
+ * new parent) has stopped running, so it counts as gone. */
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  const stat = state.stdout.trim();
+  return stat !== '' && !stat.startsWith('Z');
+}
+
+/** Wait up to `ms` for `pid` to stop running, and say whether it still runs. */
+async function stillRunningAfter(pid: number, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (isRunning(pid)) {
+    if (Date.now() >= deadline) return true;
+    // eslint-disable-next-line no-await-in-loop -- a poll: each check waits for the one before.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return false;
+}
+
+interface StalledRun {
+  repo: string;
+  run: CliRun;
+  elapsedMs: number;
+  /** The stand-in's pid, or undefined when no `worktree add` was held. */
+  standInPid: number | undefined;
+  /** Whether the stand-in was still running 2 s after the plugin returned. */
+  standInSurvived: boolean;
+}
+
+/**
+ * Run `--base HEAD` under {@link stallingGit} with a 2 s pass bound. The run uses the repository
+ * of the positive control above, which exits 3 when nothing stalls. The nonce gives it a HEAD
+ * commit no other test's repository has, so fallow has no cached snapshot of it and must call
+ * `git worktree add`. The stand-in is checked before it is released.
+ */
+async function runStalledPass(): Promise<StalledRun> {
+  const repo = rushRepo(projects, {
+    ...introducedFiles(),
+    'stall-nonce.txt': `${process.pid} ${process.hrtime.bigint()}\n`,
+  });
+  append(repo, 'projects/lib/src/index.js', PLANTED);
+  const realGit = gitOnPath();
+  const binDir = tmp('fallow-stall-bin-');
+  const stateDir = tmp('fallow-stall-state-');
+  stallingGit(binDir, stateDir, realGit);
+
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${binDir}${path.delimiter}${savedPath ?? ''}`;
+  const started = Date.now();
+  try {
+    const run = await runCli(repo, ['--base', 'HEAD', '--fail-on-findings', '--pass-timeout', '2']);
+    const elapsedMs = Date.now() - started;
+    const stalled = path.join(stateDir, 'stalled');
+    const standInPid = fs.existsSync(stalled)
+      ? Number(fs.readFileSync(stalled, 'utf8').trim())
+      : undefined;
+    const standInSurvived =
+      standInPid !== undefined && (await stillRunningAfter(standInPid, 2_000));
+    return { repo, run, elapsedMs, standInPid, standInSurvived };
+  } finally {
+    process.env.PATH = savedPath;
+    fs.writeFileSync(path.join(stateDir, 'release'), '');
+  }
+}
+
 describe.skipIf(process.platform === 'win32')('a stalled pass (real fallow)', () => {
   it(
     'fails with FALLOW_RUSH_TIMEOUT naming the pass and its directory, well inside the test budget',
     async () => {
-      // The repository of the positive control above, which exits 3 when nothing stalls. The
-      // nonce gives it a HEAD commit no other test's repository has.
-      const repo = rushRepo(projects, {
-        ...introducedFiles(),
-        'stall-nonce.txt': `${process.pid} ${process.hrtime.bigint()}\n`,
-      });
-      append(repo, 'projects/lib/src/index.js', PLANTED);
-      const realGit = gitOnPath();
-      const binDir = tmp('fallow-stall-bin-');
-      const stateDir = tmp('fallow-stall-state-');
-      stallingGit(binDir, stateDir, realGit);
-
-      const savedPath = process.env.PATH;
-      process.env.PATH = `${binDir}${path.delimiter}${savedPath ?? ''}`;
-      const started = Date.now();
-      let run: CliRun;
-      try {
-        run = await runCli(repo, ['--base', 'HEAD', '--fail-on-findings', '--pass-timeout', '2']);
-      } finally {
-        process.env.PATH = savedPath;
-        fs.writeFileSync(path.join(stateDir, 'release'), '');
-      }
-      const elapsedMs = Date.now() - started;
+      const { repo, run, elapsedMs, standInPid } = await runStalledPass();
 
       // Positive control: the stand-in held a snapshot build, so the timeout is that stall's.
-      expect(fs.existsSync(path.join(stateDir, 'stalled'))).toBe(true);
+      expect(standInPid).toBeGreaterThan(0);
       expect(run.status, run.stderr).toBe(1);
       expect(run.stderr).toContain('FALLOW_RUSH_TIMEOUT');
       expect(run.stderr).toMatch(
@@ -590,6 +639,20 @@ describe.skipIf(process.platform === 'win32')('a stalled pass (real fallow)', ()
       expect(run.rollup).toBeUndefined();
       // The 2 s bound ended the run, not PASS_TIMEOUT_S and not vitest.
       expect(elapsedMs).toBeLessThan(20_000);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'leaves no process of the stalled pass running: the git fallow started dies with it',
+    async () => {
+      const { run, standInPid, standInSurvived } = await runStalledPass();
+      expect(run.stderr).toContain('FALLOW_RUSH_TIMEOUT');
+      expect(standInPid).toBeGreaterThan(0);
+      expect(
+        standInSurvived,
+        `the git stand-in (pid ${standInPid}) that fallow started outlived the killed pass`,
+      ).toBe(false);
     },
     TIMEOUT,
   );
