@@ -25,6 +25,7 @@
     "dist",
     "rush-plugin-manifest.json",
     "command-line.json",
+    "command-line.alternate-names.json",
     "LICENSE",
     "README.md",
     "CHANGELOG.md"

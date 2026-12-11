@@ -1,8 +1,8 @@
 {
   "changes": [
     {
-      "comment": "Document replacing a homegrown `oxfmt` command: the install and the removal of the old command (and parameters only it used) land in one change, and callers move to `rush oxfmt --staged`.",
-      "type": "patch",
+      "comment": "Add a second plugin entry, `rush-oxfmt-plugin-alternate-names`, with the commands `rush oxfmt-plugin` and `rush oxfmt-plugin-check`, for a repo whose own command-line.json already defines `oxfmt` or `oxfmt-check`; document both paths for such a repo.",
+      "type": "minor",
       "packageName": "@butshouldwe/rush-oxfmt-plugin"
     }
   ],

@@ -5,17 +5,21 @@ import type {
   RushSession,
 } from '@rushstack/rush-sdk';
 import { AlreadyReportedError } from './alreadyReportedError.js';
-import { OPTIONS_FILE, readOptions, type OptionsResult } from './options.js';
+import { DEFAULT_NAMES, optionsFileFor, type CommandNames } from './names.js';
+import { readOptions, type OptionsResult } from './options.js';
 import { runOxfmt } from './run.js';
 import { ExitCode, type Mode, type PluginOptions, type Scope } from './types.js';
 
-const PLUGIN_NAME = 'rush-oxfmt-plugin';
+/** The prefix of every line the plugin prints, whichever entry loaded it. */
+const LOG_PREFIX = 'rush-oxfmt-plugin';
 
-/** The commands this plugin contributes, keyed by name. Mirrors `command-line.json`. */
-export const COMMANDS: Readonly<Record<string, Mode>> = {
-  oxfmt: 'write',
-  'oxfmt-check': 'check',
-};
+/** The commands one entry contributes, keyed by name. Mirrors that entry's `command-line*.json`. */
+export function commandsFor(names: CommandNames): Readonly<Record<string, Mode>> {
+  return { [names.format]: 'write', [names.check]: 'check' };
+}
+
+/** The default entry's commands: `rush oxfmt` and `rush oxfmt-check`. */
+export const COMMANDS: Readonly<Record<string, Mode>> = commandsFor(DEFAULT_NAMES);
 
 /** A parameter as this plugin reads it: Rush's flag and string parameters both expose `value`. */
 interface ParameterLike {
@@ -28,21 +32,28 @@ interface ParameterLike {
  * `runOxfmt` as data.
  */
 export class RushOxfmtPlugin implements IRushPlugin {
-  readonly pluginName: string = PLUGIN_NAME;
+  readonly pluginName: string;
   private readonly options: OptionsResult;
+  private readonly names: CommandNames;
 
-  /** Rush passes the parsed options file, or `{}` when there is none. */
-  constructor(options?: unknown) {
+  /**
+   * Rush passes the parsed options file, or `{}` when there is none, and
+   * nothing else: an entry with other command names subclasses this one.
+   */
+  constructor(options?: unknown, names: CommandNames = DEFAULT_NAMES) {
+    this.names = names;
+    this.pluginName = names.pluginName;
     this.options = readOptions(options);
   }
 
   apply(session: RushSession, rushConfiguration: RushConfiguration): void {
-    for (const [commandName, mode] of Object.entries(COMMANDS)) {
+    const { names, pluginName } = this;
+    for (const [commandName, mode] of Object.entries(commandsFor(names))) {
       session.hooks.runGlobalCustomCommand
         .for(commandName)
-        .tapPromise(PLUGIN_NAME, async (command: IGlobalCommand) => {
+        .tapPromise(pluginName, async (command: IGlobalCommand) => {
           command.setHandled();
-          const { terminal } = session.getLogger(PLUGIN_NAME);
+          const { terminal } = session.getLogger(pluginName);
           const read = (longName: string): unknown =>
             (command.getCustomParametersByLongName(longName) as unknown as ParameterLike).value;
           const io = {
@@ -60,10 +71,12 @@ export class RushOxfmtPlugin implements IRushPlugin {
               repoRoot: rushConfiguration.rushJsonFolder,
               options: this.options.options,
               io,
+              names,
             });
           } else {
             io.err(
-              `${PLUGIN_NAME}: ${OPTIONS_FILE} is not valid: ${this.options.problems.join('; ')}.`,
+              `${LOG_PREFIX}: ${optionsFileFor(pluginName)} is not valid: ` +
+                `${this.options.problems.join('; ')}.`,
             );
             exitCode = ExitCode.Usage;
           }
@@ -87,13 +100,15 @@ export interface CommandInput {
   repoRoot: string;
   options: PluginOptions;
   io: { out(line: string): void; err(line: string): void };
+  /** The entry's command names, for the messages. Defaults to `rush oxfmt`. */
+  names?: CommandNames;
 }
 
 /** Map the command's flags onto a scope, then run. Exported for tests. */
 export function runCommand(input: CommandInput): ExitCode {
   const { staged, changed, base, io } = input;
   if (staged && (changed || base !== undefined)) {
-    io.err(`${PLUGIN_NAME}: --staged cannot be combined with --changed or --base.`);
+    io.err(`${LOG_PREFIX}: --staged cannot be combined with --changed or --base.`);
     return ExitCode.Usage;
   }
   const scope: Scope = staged ? 'staged' : changed || base !== undefined ? 'changed' : 'all';
@@ -104,6 +119,7 @@ export function runCommand(input: CommandInput): ExitCode {
     base,
     options: input.options,
     io,
+    names: input.names,
   });
 }
 

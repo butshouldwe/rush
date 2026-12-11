@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Git, type IndexEntry } from './git.js';
 import { compileGlobs } from './glob.js';
+import { DEFAULT_NAMES, optionsFileFor, type CommandNames } from './names.js';
 import { Oxfmt, resolveOxfmt, type OxfmtInstall, type OxfmtResult } from './oxfmt.js';
 import {
   ExitCode,
@@ -29,6 +30,8 @@ export interface RunRequest {
   exec?: ProcessRunner;
   /** The oxfmt to use. Defaults to the one resolvable from this package. */
   oxfmt?: OxfmtInstall;
+  /** The entry whose command and options file the messages name. Defaults to `DEFAULT_NAMES`. */
+  names?: CommandNames;
 }
 
 /** How many paths a report prints before summarising the rest. */
@@ -72,6 +75,7 @@ function runUnsafe(request: RunRequest): ExitCode {
   const { repoRoot, mode, scope, io } = request;
   const options = request.options ?? {};
   const exec = request.exec ?? defaultRunner;
+  const names = request.names ?? DEFAULT_NAMES;
   const git = new Git(exec, repoRoot);
   git.assertWorkTree();
 
@@ -94,7 +98,10 @@ function runUnsafe(request: RunRequest): ExitCode {
       .filter(inScope)
       .filter((file) => isFile(repoRoot, file));
   } else if (scope === 'changed') {
-    const { base, mergeBase } = git.mergeBase(request.base ?? options.baseRef);
+    const { base, mergeBase } = git.mergeBase(
+      request.base ?? options.baseRef,
+      optionsFileFor(names.pluginName),
+    );
     io.out(`rush-oxfmt-plugin: files changed since ${base} (merge base ${mergeBase.slice(0, 12)})`);
     worktreeFiles = git
       .changedEntries(mergeBase)
@@ -148,7 +155,7 @@ function runUnsafe(request: RunRequest): ExitCode {
     if (all.length > 0) {
       io.err(`rush-oxfmt-plugin: ${all.length} of ${total} file(s) in scope are not formatted:`);
       reportPaths(io.err, all);
-      io.err(`Run \`rush oxfmt${scopeFlags(request)}\` to format them.`);
+      io.err(`Run \`rush ${names.format}${scopeFlags(request)}\` to format them.`);
     }
     // A file oxfmt could not read is worse than one it would reformat.
     if (failures.length > 0) return ExitCode.FormatterError;
