@@ -2,6 +2,18 @@
   "name": "@butshouldwe/rush-fallow-plugin",
   "entries": [
     {
+      "version": "0.4.1",
+      "tag": "@butshouldwe/rush-fallow-plugin_v0.4.1",
+      "date": "Fri, 11 Dec 2026 16:09:00 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Kill a pass that runs past --pass-timeout, or past the output cap, together with the processes it started. Before, only fallow died, so a stalled `git worktree add` building a --base snapshot kept running after the scan reported FALLOW_RUSH_TIMEOUT."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.4.0",
       "tag": "@butshouldwe/rush-fallow-plugin_v0.4.0",
       "date": "Fri, 11 Dec 2026 04:25:30 GMT",

@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-sbom-plugin
 
-This log was last generated on Fri, 11 Dec 2026 04:25:30 GMT and should not be manually modified.
+This log was last generated on Fri, 11 Dec 2026 16:09:00 GMT and should not be manually modified.
+
+## 0.2.2
+Fri, 11 Dec 2026 16:09:00 GMT
+
+### Patches
+
+- Refuse deployed package roots whose manifest has no name and version, or whose declared identity does not match their path or pnpm store folder.
 
 ## 0.2.1
 Fri, 11 Dec 2026 04:25:30 GMT
