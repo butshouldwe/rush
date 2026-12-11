@@ -5,6 +5,7 @@ import {
   dependencyPathOf,
   packageKeyOf,
   parseLockfile,
+  patchHashOf,
   type WorkspaceLockfile,
 } from './lockfile.js';
 import {
@@ -13,7 +14,8 @@ import {
   missingShippedProjects,
   type ShippedImporter,
 } from './lockfileBom.js';
-import type { CdxBom } from './types.js';
+import { validateCycloneDx } from './validate.js';
+import type { CdxBom, CdxComponent } from './types.js';
 
 const fixture = (relative: string): string =>
   fs.readFileSync(new URL(`./__fixtures__/${relative}`, import.meta.url), 'utf8');
@@ -232,6 +234,16 @@ describe('lockfile dependency paths (the pnpm rules)', () => {
     expect(packageKeyOf(dependencyPath)).toBe(key);
   });
 
+  it.each([
+    ['mri@1.2.0', undefined],
+    ['mri@1.2.0(patch_hash=abc)', 'abc'],
+    ['a@1.0.0(patch_hash=abc)(react@18.3.1)', 'abc'],
+    ['a@1.0.0(react@18.3.1)', undefined],
+    ['@s/a@1.0.0(patch_hash=abc)', 'abc'],
+  ])('the patch hash of %j is %j', (dependencyPath, hash) => {
+    expect(patchHashOf(dependencyPath)).toBe(hash);
+  });
+
   it('turns integrity into hex hashes, as pnpm does', () => {
     expect(
       integrityHashes(
@@ -286,7 +298,10 @@ describe('buildLockfileBom on lockfiles pnpm 10, 11 and 12 wrote', () => {
           (c.externalReferences as Array<{ hashes: unknown }>)[0]!.hashes,
         ]),
     );
-    const registry = (bom.components ?? []).filter((c) => c.hashes !== undefined);
+    // A patched package's tarball hashes sit on its ancestor (the published tarball).
+    const published = (c: CdxComponent): CdxComponent | undefined =>
+      c.hashes === undefined ? (c.pedigree as { ancestors?: CdxComponent[] })?.ancestors?.[0] : c;
+    const registry = (bom.components ?? []).filter((c) => published(c)?.hashes !== undefined);
     expect(registry.map((c) => c['bom-ref']).toSorted()).toEqual(
       DEPLOYED_REGISTRY.map((key) => {
         const at = key.indexOf('@', 1);
@@ -294,9 +309,11 @@ describe('buildLockfileBom on lockfiles pnpm 10, 11 and 12 wrote', () => {
       }).toSorted(),
     );
     for (const component of registry) {
-      expect(component.hashes, component['bom-ref']).toEqual(pnpmHashes.get(component['bom-ref']));
+      expect(published(component)!.hashes, component['bom-ref']).toEqual(
+        pnpmHashes.get(component['bom-ref']),
+      );
       // The lockfile records no tarball URL for default-registry packages.
-      expect(component.externalReferences).toBeUndefined();
+      expect(published(component)!.externalReferences).toBeUndefined();
     }
   });
 
@@ -322,6 +339,45 @@ describe('buildLockfileBom on lockfiles pnpm 10, 11 and 12 wrote', () => {
       'pkg:npm/ms@2.1.3',
     ]);
   });
+
+  it.each(LOCKFILES)(
+    '%s: describes a patched package as its tarball with a patch applied',
+    (dir) => {
+      const { bom } = collateralBom(dir);
+      const identity = {
+        type: 'library',
+        name: 'mri',
+        version: '1.2.0',
+        purl: 'pkg:npm/mri@1.2.0',
+      };
+      expect(bom.components?.find((c) => c.name === 'mri')).toEqual({
+        ...identity,
+        'bom-ref': 'pkg:npm/mri@1.2.0',
+        pedigree: {
+          ancestors: [
+            {
+              ...identity,
+              hashes: [
+                {
+                  alg: 'SHA-512',
+                  content:
+                    'b73cec91bddb1bc2ef606145fe60d3a6ade3a48e90f707372c49816a086ef83742b2c77515a90dec17348553661321aad5bab74607e409bddc9902e934f3aba0',
+                },
+              ],
+            },
+          ],
+          patches: [{ type: 'unofficial' }],
+        },
+        properties: [
+          {
+            name: 'sbom-rush:pnpm-patch-hash',
+            value: 'f65c54edf85146e816977287737bc93f1cc51a0548d859faa5ba8f8cec405d38',
+          },
+        ],
+      });
+      expect(validateCycloneDx(bom)).toEqual({ valid: true, errors: [] });
+    },
+  );
 
   it("records every edge a snapshot lists, including ones pnpm sbom's walk drops", () => {
     const { bom } = collateralBom('pnpm-11.11.0');
@@ -489,6 +545,24 @@ describe('buildLockfileBom refuses what it cannot describe, naming the importer 
     expect(buildApp(synthetic({})).bom.components?.map((c) => c['bom-ref'])).toEqual([
       'pkg:npm/dep@1.0.0',
     ]);
+  });
+
+  it.each([
+    ['patched and unpatched', { dep: '1.0.0', other: 'dep@1.0.0(patch_hash=abc)' }],
+    ['under two patches', { dep: '1.0.0(patch_hash=abc)', other: 'dep@1.0.0(patch_hash=def)' }],
+  ])('refuses one name@version installed %s', (_case, dependencies) => {
+    const snapshots = Object.fromEntries(
+      Object.entries(dependencies).map(([alias, reference]) => [
+        dependencyPathOf(reference, alias === 'other' ? 'dep' : alias)!,
+        {},
+      ]),
+    );
+    const variants = Object.keys(snapshots).toSorted().join(', ');
+    expect(() => buildApp(synthetic({ dependencies, snapshots }))).toThrow(
+      `pnpm-lock.yaml: "dep@1.0.0" (dependency "dep" of importer "../../projects/app") is ` +
+        `installed under more than one patch state (${variants}); sbom-rush describes one ` +
+        `name@version as one component`,
+    );
   });
 
   it.each([
