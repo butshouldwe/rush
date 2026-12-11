@@ -312,6 +312,35 @@ function bracketed(notes: readonly string[]): string {
 }
 
 /**
+ * Require a root's manifest identity to match where the root sits: the folder
+ * names the package (`node_modules/<name>`), and inside pnpm's virtual store
+ * (`.pnpm/<dir>/node_modules/<name>`) `<dir>` starts with the encoded
+ * `name@version`, followed by the end of the name or a peer suffix.
+ */
+function assertIdentityMatchesPath(root: string, name: string, version: string): void {
+  const segments = root.split('/');
+  const nameSegments = name.split('/').length;
+  const folder = segments.slice(-(nameSegments + 1));
+  if (folder[0] !== 'node_modules' || folder.slice(1).join('/') !== name) {
+    throw new Error(
+      `deployed package root ${root} declares ${name}@${version}, which does not match its path`,
+    );
+  }
+  const storeIndex = segments.length - (nameSegments + 3);
+  if (storeIndex >= 0 && segments[storeIndex] === '.pnpm') {
+    const dir = segments[storeIndex + 1]!;
+    const prefix = `${name.replace('/', '+')}@${version}`;
+    const next = dir.charAt(prefix.length);
+    if (!dir.startsWith(prefix) || !['', '_', '('].includes(next)) {
+      throw new Error(
+        `deployed package root ${root} declares ${name}@${version}, which does not match its ` +
+          `store folder ${dir}`,
+      );
+    }
+  }
+}
+
+/**
  * Build the package inventory that the selected deploy output can actually
  * evidence: the shipped workspace projects (already bound to their deployed
  * manifests by {@link shippedProjectInfos}) plus the `name@version` of every
@@ -344,9 +373,20 @@ function deployedPackageInventory(
         { cause: err },
       );
     }
-    if (typeof pkg.name === 'string' && typeof pkg.version === 'string') {
-      inventory.add(packageKey(pkg.name, pkg.version));
+    if (
+      typeof pkg.name !== 'string' ||
+      pkg.name === '' ||
+      typeof pkg.version !== 'string' ||
+      pkg.version === ''
+    ) {
+      throw new Error(
+        `deployed package root ${root} has a manifest without a non-empty string name and version`,
+      );
     }
+    assertIdentityMatchesPath(root, pkg.name, pkg.version);
+    // Two roots may declare the same name@version: pnpm deploys one copy per
+    // peer resolution (`name@version_peer...`). Each already matched its path.
+    inventory.add(packageKey(pkg.name, pkg.version));
   }
   return inventory;
 }

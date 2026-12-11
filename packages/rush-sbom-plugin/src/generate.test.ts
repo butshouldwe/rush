@@ -417,7 +417,7 @@ describe('scoped packages end to end', () => {
     );
   });
 
-  it('names a scoped component that the SBOM attests but the deployment did not ship', () => {
+  it('refuses a scoped root whose manifest version differs from its store folder', () => {
     const { deploy, scopedMeta } = scopedDeployment();
     const registryDir = path.join(
       deploy,
@@ -428,7 +428,7 @@ describe('scoped packages end to end', () => {
       JSON.stringify({ name: '@example/registry-dep', version: '2.0.1' }),
     );
     expect(() => generateSbom(repo(), scopedScenario, deploy, scopedMeta)).toThrow(
-      /@example\/registry-dep@2\.0\.0 not materialized.*contains @example\/registry-dep@2\.0\.1 that is not reported/s,
+      /deployed package root .*@example\/registry-dep declares @example\/registry-dep@2\.0\.1, which does not match its store folder/,
     );
   });
 });
@@ -595,6 +595,118 @@ describe('deploy inventory: package roots from extractor-metadata.json and the d
     expect(() => generateSbom(repo(), scenario, targetFolder, meta)).toThrow(
       /escapes the deploy folder/,
     );
+  });
+});
+
+describe('deployed package roots: manifest identity must match the root', () => {
+  const optionalLockfile = () =>
+    writeLockfile({
+      webDependencies: { ms: '2.1.3' },
+      libOptional: { 'optional-native': '1.0.0' },
+      registry: { 'ms@2.1.3': {}, 'optional-native@1.0.0': {} },
+    });
+  const optionalRoot = () =>
+    materializeDeployedPackage('optional-native', '1.0.0', { 'index.js': 'module.exports = 1;' });
+  const rewriteManifest = (root: string, manifest: unknown) =>
+    fs.writeFileSync(path.join(targetFolder, root, 'package.json'), JSON.stringify(manifest));
+
+  it('control: a root whose manifest matches is reported without notes', () => {
+    optionalLockfile();
+    optionalRoot();
+    const outcome = generateSbom(repo(), scenario, targetFolder, meta);
+    expect(componentRefs(outcome)).toContain('pkg:npm/optional-native@1.0.0');
+    expect(outcome.notes).toEqual([]);
+  });
+
+  it.each([
+    ['no version', { name: 'optional-native' }],
+    ['an empty manifest', {}],
+    ['an empty name', { name: '', version: '1.0.0' }],
+    ['an empty version', { name: 'optional-native', version: '' }],
+    ['a non-string version', { name: 'optional-native', version: 1 }],
+  ])('refuses an optional root whose manifest has %s', (_label, manifest) => {
+    optionalLockfile();
+    rewriteManifest(optionalRoot(), manifest);
+    const message = failureOf(() => generateSbom(repo(), scenario, targetFolder, meta));
+    expect(message).toMatch(/optional-native.*without a non-empty string name and version/);
+    expect(message).not.toMatch(/left out/);
+  });
+
+  it('refuses an optional root whose manifest names another shipped package', () => {
+    optionalLockfile();
+    rewriteManifest(optionalRoot(), { name: 'ms', version: '2.1.3' });
+    expect(() => generateSbom(repo(), scenario, targetFolder, meta)).toThrow(
+      /optional-native declares ms@2\.1\.3, which does not match its path/,
+    );
+  });
+
+  it('refuses an optional root declared at another version', () => {
+    optionalLockfile();
+    rewriteManifest(optionalRoot(), { name: 'optional-native', version: '9.9.9' });
+    expect(() => generateSbom(repo(), scenario, targetFolder, meta)).toThrow(
+      /declares optional-native@9\.9\.9, which does not match its store folder/,
+    );
+  });
+
+  it('control: an extra root the lockfile does not know is named as unreported', () => {
+    writeLockfile({ webDependencies: { ms: '2.1.3' }, registry: { 'ms@2.1.3': {} } });
+    materializeDeployedPackage('extra-root', '6.6.6');
+    expect(() => generateSbom(repo(), scenario, targetFolder, meta)).toThrow(
+      /selected deploy output contains extra-root@6\.6\.6 that is not reported/,
+    );
+  });
+
+  it.each([
+    ['an empty manifest', {}],
+    ['another shipped package identity', { name: 'ms', version: '2.1.3' }],
+  ])('refuses an extra root whose manifest is %s', (_label, manifest) => {
+    writeLockfile({ webDependencies: { ms: '2.1.3' }, registry: { 'ms@2.1.3': {} } });
+    rewriteManifest(materializeDeployedPackage('extra-root', '6.6.6'), manifest);
+    expect(() => generateSbom(repo(), scenario, targetFolder, meta)).toThrow(/extra-root/);
+  });
+
+  it('refuses a store folder whose name does not start with the declared name@version', () => {
+    writeLockfile({ webDependencies: { ms: '2.1.3' }, registry: { 'ms@2.1.3': {} } });
+    deployFile(
+      'common/temp/node_modules/.pnpm/other@1.0.0/node_modules/extra-root/package.json',
+      JSON.stringify({ name: 'extra-root', version: '1.0.0' }),
+    );
+    expect(() => generateSbom(repo(), scenario, targetFolder, meta)).toThrow(
+      /store folder other@1\.0\.0/,
+    );
+  });
+
+  it('reads a store folder with a peer suffix after name@version as matching', () => {
+    writeLockfile({ webDependencies: { ms: '2.1.3' }, registry: { 'ms@2.1.3': {} } });
+    deployFile(
+      'common/temp/node_modules/.pnpm/extra-root@1.0.0_peer@2.0.0/node_modules/extra-root/package.json',
+      JSON.stringify({ name: 'extra-root', version: '1.0.0' }),
+    );
+    expect(() => generateSbom(repo(), scenario, targetFolder, meta)).toThrow(
+      /extra-root@1\.0\.0 that is not reported/,
+    );
+  });
+
+  it('refuses a plain node_modules root whose folder name differs from its manifest name', () => {
+    writeLockfile({ webDependencies: { ms: '2.1.3' }, registry: { 'ms@2.1.3': {} } });
+    deployFile(
+      'projects/web-app/node_modules/folder-name/package.json',
+      JSON.stringify({ name: 'manifest-name', version: '1.0.0' }),
+    );
+    expect(() => generateSbom(repo(), scenario, targetFolder, meta)).toThrow(
+      /folder-name declares manifest-name@1\.0\.0, which does not match its path/,
+    );
+  });
+
+  it('counts peer variants of one name@version, each matching its store folder, as one package', () => {
+    writeLockfile({ webDependencies: { ms: '2.1.3' }, registry: { 'ms@2.1.3': {} } });
+    deployFile(
+      'common/temp/node_modules/.pnpm/ms@2.1.3_peer@1.0.0/node_modules/ms/package.json',
+      JSON.stringify({ name: 'ms', version: '2.1.3' }),
+    );
+    materializeDeployedPackage('ms', '2.1.3');
+    const outcome = generateSbom(repo(), scenario, targetFolder, meta);
+    expect(componentRefs(outcome).filter((ref) => ref === 'pkg:npm/ms@2.1.3')).toHaveLength(1);
   });
 });
 
