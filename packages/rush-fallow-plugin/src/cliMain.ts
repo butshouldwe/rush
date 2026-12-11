@@ -277,7 +277,18 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
     const rollup = await scanPooled(
       repo,
       { changedSince: values['changed-since'], base: values.base, projects: values.project },
-      { concurrency, passTimeoutMs },
+      {
+        concurrency,
+        passTimeoutMs,
+        onEngine: ({ package: used, passedOver }) => {
+          if (used === undefined || passedOver === undefined) return;
+          stderr.write(
+            `fallow-rush: using ${used}: ${passedOver
+              .map(({ pkg, reason }) => terminalText(`${pkg} ${reason}`))
+              .join('; ')}\n`,
+          );
+        },
+      },
     );
     if (rollup.monorepo.unsupported.length > 0) {
       stderr.write(

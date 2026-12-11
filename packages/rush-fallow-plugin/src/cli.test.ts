@@ -27,6 +27,7 @@ vi.mock('./scan.js', async (importOriginal) => {
 });
 
 import { run as runFallow, type RunContext } from './cliMain.js';
+import type { NativeEngine } from './engine.js';
 import { FallowRushError } from './errors.js';
 import { fallowMcpBin } from './fallowBin.js';
 import { scanPooled } from './scan.js';
@@ -268,6 +269,7 @@ describe('cli contract (in-process, no build required)', () => {
         expect(vi.mocked(scanPooled).mock.lastCall?.[2]).toEqual({
           concurrency: 3,
           passTimeoutMs: 45_000,
+          onEngine: expect.any(Function),
         });
 
         vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
@@ -275,7 +277,52 @@ describe('cli contract (in-process, no build required)', () => {
         expect(vi.mocked(scanPooled).mock.lastCall?.[2]).toEqual({
           concurrency: os.availableParallelism(),
           passTimeoutMs: 600_000,
+          onEngine: expect.any(Function),
         });
+      });
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
+  it('says on stderr which fallow build it used when it passed one over, and nothing otherwise', async () => {
+    try {
+      await withRushRepo(async (dir) => {
+        const scanWith =
+          (engine: NativeEngine) =>
+          async (...args: Parameters<typeof scanPooled>) => {
+            args[2]?.onEngine?.(engine);
+            return cliRollup({});
+          };
+        vi.mocked(scanPooled).mockImplementationOnce(
+          scanWith({
+            command: '/x/fallow',
+            prefixArgs: [],
+            verification: 'verified',
+            package: '@fallow-cli/linux-x64-musl',
+            passedOver: [
+              { pkg: '@fallow-cli/linux-x64-gnu', reason: 'needs glibc 2.30 or later\x1b[2J' },
+            ],
+          }),
+        );
+        const fellBack = await runCliInProcess([], dir);
+        expect(fellBack.status).toBe(0);
+        expect(fellBack.stderr).toBe(
+          'fallow-rush: using @fallow-cli/linux-x64-musl: ' +
+            '@fallow-cli/linux-x64-gnu needs glibc 2.30 or later\\x1B[2J\n',
+        );
+
+        vi.mocked(scanPooled).mockImplementationOnce(
+          scanWith({
+            command: '/x/fallow',
+            prefixArgs: [],
+            verification: 'verified',
+            package: '@fallow-cli/linux-x64-gnu',
+          }),
+        );
+        const direct = await runCliInProcess([], dir);
+        expect(direct.status).toBe(0);
+        expect(direct.stderr).toBe('');
       });
     } finally {
       vi.mocked(scanPooled).mockClear();

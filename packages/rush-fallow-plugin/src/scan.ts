@@ -841,6 +841,8 @@ export interface PoolOptions {
   /** The engine to spawn. Default: {@link resolveNativeEngine}, which verifies
    * fallow's binary once, before any pass runs. */
   engine?: NativeEngine;
+  /** Told which engine the scan resolved, before any pass runs. */
+  onEngine?: (engine: NativeEngine) => void;
   exec?: AsyncProcessRunner;
   /** Runs `git rev-parse HEAD` for the rollup's gitSha. */
   gitExec?: ProcessRunner;
@@ -904,6 +906,7 @@ export async function scanPooled(
   // verified or any pass runs.
   const plan = passPlan(gitExec, repo.rushJsonFolder, options);
   const engine = pool.engine ?? resolveNativeEngine();
+  pool.onEngine?.(engine);
   const exec = pool.exec ?? runProcessAsync;
   const timeoutMs = pool.passTimeoutMs ?? DEFAULT_PASS_TIMEOUT_MS;
   const concurrency = pool.concurrency ?? parseConcurrency(undefined);

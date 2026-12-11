@@ -9,7 +9,7 @@ export {
   type AsyncProcessRunner,
   type ProcessResult,
 } from './scan.js';
-export { resolveNativeEngine, type NativeEngine } from './engine.js';
+export { resolveNativeEngine, type NativeEngine, type PassedOver } from './engine.js';
 export {
   aggregateFindings,
   buildRollup,
