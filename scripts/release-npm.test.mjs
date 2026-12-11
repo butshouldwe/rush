@@ -563,14 +563,12 @@ test('publish fails when the tarball URL is not on the publish registry', async 
 
 // ------------------------------------------- post-publish propagation
 //
-// rush#50: on run 45109763473 npm's metadata lagged each fresh publish, the
-// immediate readback failed, and every attempt published one package and
-// stopped. These pin the bounded wait and what still fails at once.
-// Classes (ADR-067 amendment 1): the wait tests and the timing checks are R2,
-// the release contract. "fails at once" and "stops with a not-visible error"
-// are R1: a final bad answer must not be retried into a pass, and a wait that
-// runs out must not exit 0. The R1 mutant is in
-// receipts/evidence/publish-verify-retry/controls.sh.
+// npm's metadata can lag a fresh publish. When it did, the immediate readback
+// failed and every attempt published one package and stopped. These pin the
+// bounded wait and what still fails at once. Two kinds of test: the wait
+// tests and the timing checks pin the release contract; "fails at once" and
+// "stops with a not-visible error" pin safety: a final bad answer must not be
+// retried into a pass, and a wait that runs out must not exit 0.
 
 const ALPHA = '@butshouldwe/alpha@1.2.3';
 
@@ -611,7 +609,7 @@ for (const [label, partial] of [
   ['no tarball', (m) => ({ integrity: m[0].integrity })],
   ['an unparseable tarball', (m) => ({ integrity: m[0].integrity, tarball: 'not a url' })],
 ]) {
-  // R2 (Lyra F1, F2): a half-written fresh answer is lag, not a mismatch.
+  // Contract: a half-written fresh answer is lag, not a mismatch.
   test(`publish waits while fresh metadata has ${label}, then verifies`, async () => {
     const { r, npm } = await lagged((m) => ({ lagReads: 2, lagAs: { present: partial(m) } }));
     assert.equal(r.code, 0, r.stderr + r.stdout);
@@ -620,7 +618,7 @@ for (const [label, partial] of [
   });
 }
 
-// R1 (Lyra 7239 F1): a tarball URL off the publish registry is final even
+// Safety: a tarball URL off the publish registry is final even
 // when the same answer still lacks its integrity. It must fail on the first
 // read after the publish, and beta must not be published.
 for (const [label, url] of [
@@ -640,7 +638,7 @@ for (const [label, url] of [
   });
 }
 
-// R2 (Lyra F3, F4): a hung read or a slow download cannot hold the job past
+// Contract: a hung read or a slow download cannot hold the job past
 // the bound. Each read gets the time left, at least 1 s.
 test('publish stops near the bound when a fresh npm view hangs', async () => {
   const { r, ms } = await lagged(

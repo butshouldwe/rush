@@ -39,7 +39,7 @@ function fail(message) {
   throw new Error(message);
 }
 // A registry answer that may still change: npm's metadata and tarball CDN
-// lag a fresh publish (rush#50). Before publishing it fails closed like any
+// lag a fresh publish. Before publishing it fails closed like any
 // error; after publishing it is retried until the bounded wait runs out.
 class Pending extends Error {}
 function pending(message) {
@@ -180,7 +180,7 @@ async function verify(entry, dist, provenance, timeout = 30000) {
   if (dist === null) pending(`${spec} not on the registry yet`);
   // Final answers first. A version's bytes never change once published, so a
   // parseable tarball URL off the publish registry is final, even in an
-  // answer still missing its integrity (rush#51 Lyra 7239 F1). So are another
+  // answer still missing its integrity. So are another
   // integrity and missing provenance.
   let url;
   try {
@@ -199,7 +199,7 @@ async function verify(entry, dist, provenance, timeout = 30000) {
     fail(`${spec} tarball URL is not on the publish registry`);
   }
   // Metadata without a well-formed integrity or tarball is incomplete, not
-  // wrong: it may still fill in (rush#51 Lyra 7235 F1, F2).
+  // wrong: it may still fill in.
   if (typeof dist.integrity !== 'string' || !dist.integrity)
     pending(`registry state unknown for ${spec} (no integrity)`);
   if (dist.integrity !== entry.integrity) fail(`${spec} registry integrity mismatch`);
@@ -227,7 +227,7 @@ async function settle(entry, { timeout, interval }) {
   for (;;) {
     let reason;
     // Each read gets the time left, at least 1 s, so a hung `npm view` or a
-    // slow download cannot hold the job past the bound (Lyra F3, F4).
+    // slow download cannot hold the job past the bound.
     const left = () => Math.max(1000, deadline - Date.now());
     try {
       return await verify(entry, view(spec, left()), true, Math.min(30000, left()));

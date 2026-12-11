@@ -63,6 +63,3 @@ bumps batched in alongside: `@types/node` repinned from `26.1.0` to the
 latest `22.x` (`22.20.1`) across all three packages to match the declared
 `engines: { node: ">=22" }` floor, `vitest` 4.1.9 → 4.1.10, `tsdown` 0.22.2 →
 0.22.9, `knip` 6.26.0 → 6.27.0 (rush-testbed only).
-
-Pre-release testing pinned `publishConfig.registry` to a private registry.
-Remove the pin before publishing to the public registry.

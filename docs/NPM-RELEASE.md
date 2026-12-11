@@ -85,7 +85,7 @@ tarballs by unversioned names, and the SBOM goldens record the tool's own
 version as a placeholder. `scripts/version-bump.test.mjs` fails if either
 changes back.
 
-## One-time setup: the release App (Steve)
+## One-time setup: the release App (repository owner)
 
 The Version workflow needs a GitHub App token, because a push made with the
 workflow's own `GITHUB_TOKEN` starts no CI on the pull request, and this

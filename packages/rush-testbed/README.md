@@ -56,7 +56,7 @@ byte-for-byte the committed file with that one value replaced. Under a pin,
 the pinned Rush ships; the harness's `rushUpdate()` puts the committed copies
 straight back, so they never reach a no-mutation check or fallow's rollup.
 
-## Quirks worth knowing (all receipted in REASONING_RECEIPT-rush.md)
+## Quirks worth knowing
 
 - The fixture is a Rush repo **nested inside a pnpm workspace**, which pnpm
   loves to escape from during installs. Seals: `useWorkspaces: true` in
