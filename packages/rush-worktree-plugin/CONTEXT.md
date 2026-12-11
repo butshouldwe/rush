@@ -34,6 +34,24 @@ _Avoid_: sync, clone (of state)
 The seed's inverse — deleting a removed worktree's `~/.claude.json` entry.
 _Avoid_: cleanup (ambiguous with git worktree prune)
 
+**Deregister**:
+Deleting one worktree's registration (`.git/worktrees/<id>`) after
+authenticating it through its `gitdir` backlink: what `git worktree prune`
+does, for that one entry only.
+_Avoid_: prune (that is the repo-wide git command, which this plugin no
+longer runs)
+
+**Recycler**:
+`<source>/.git/rush-worktree-recycler/`, where remove renames a worktree
+before a detached process deletes its files.
+_Avoid_: trash (suggests a restore, which there is not)
+
+**Engine reuse**:
+Running `rush install` in a new worktree with a Rush engine already
+installed for its `rushVersion` and Node, in place, instead of
+`install-run-rush.js` installing one with npm.
+_Avoid_: engine copy, engine link (neither happens)
+
 **Base**:
 The commit a new branch starts from: by default the upstream remote's
 default branch, fetched first. Recorded in git config as

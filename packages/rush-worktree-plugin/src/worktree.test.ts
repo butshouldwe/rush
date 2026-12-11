@@ -1174,3 +1174,174 @@ describe('layout', () => {
     expect(second.worktreePath).toBe(path.join(fs.realpathSync(repo), '.worktrees', 'feat', 'b'));
   });
 });
+
+/** Working trees git lists, by path. */
+function listedWorktrees(): string[] {
+  return gitIn(repo, 'worktree', 'list', '--porcelain')
+    .split('\n')
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length));
+}
+
+// Failure class: create drops registrations it has no business with (the
+// repo-wide prune it used to run), or cannot re-add over one it should clear.
+describe('createWorktree (scoped deregistration, real git)', () => {
+  it('leaves an unrelated stale registration alone', () => {
+    const unreachable = path.join(tmp, 'on-an-unmounted-volume');
+    gitIn(repo, 'worktree', 'add', '-q', '-b', 'feat/elsewhere', unreachable);
+    fs.rmSync(unreachable, { recursive: true, force: true });
+
+    const created = createWorktree(repo, { branch: 'feat/new', install: false, warmClaude: false });
+
+    expect(created.ok).toBe(true);
+    expect(listedWorktrees().toSorted()).toEqual(
+      [repo, unreachable, created.worktreePath].toSorted(),
+    );
+  });
+
+  it("clears the target path's own stale registration so the add converges", () => {
+    const first = createWorktree(repo, { branch: 'feat/redo', install: false, warmClaude: false });
+    fs.rmSync(first.worktreePath, { recursive: true, force: true });
+
+    const second = createWorktree(repo, { branch: 'feat/redo', install: false, warmClaude: false });
+
+    expect(second.ok).toBe(true);
+    expect(second.stages.find((s) => s.name === 'git-worktree-add')?.detail).toContain(
+      `deregistered the stale worktree at ${first.worktreePath}`,
+    );
+    expect(fs.existsSync(path.join(second.worktreePath, 'rush.json'))).toBe(true);
+  });
+
+  it('clears a stale worktree elsewhere that still holds the branch', () => {
+    const elsewhere = path.join(tmp, 'old-place');
+    gitIn(repo, 'worktree', 'add', '-q', '-b', 'feat/held', elsewhere);
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+
+    const created = createWorktree(repo, {
+      branch: 'feat/held',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(created.ok).toBe(true);
+    expect(listedWorktrees().toSorted()).toEqual([repo, created.worktreePath].toSorted());
+  });
+
+  it('keeps a locked stale registration, and git then refuses the add', () => {
+    const first = createWorktree(repo, {
+      branch: 'feat/pinned',
+      install: false,
+      warmClaude: false,
+    });
+    gitIn(repo, 'worktree', 'lock', first.worktreePath);
+    fs.rmSync(first.worktreePath, { recursive: true, force: true });
+
+    const second = createWorktree(repo, {
+      branch: 'feat/pinned',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(second.ok).toBe(false);
+    expect(second.stages.at(-1)?.detail).toContain(
+      `kept the registration of ${first.worktreePath} (locked)`,
+    );
+    expect(listedWorktrees()).toContain(first.worktreePath);
+  });
+});
+
+/** A `@microsoft/rush` package folder with its launcher script. */
+function rushPackage(folder: string): string {
+  const bin = path.join(folder, 'bin', 'rush');
+  fs.mkdirSync(path.dirname(bin), { recursive: true });
+  fs.writeFileSync(bin, '');
+  fs.writeFileSync(path.join(folder, 'package.json'), '{"name":"@microsoft/rush"}');
+  return bin;
+}
+
+// Failure class: every create pays an npm install of the Rush engine that
+// the source checkout (or the running command) already has.
+describe('createWorktree (Rush engine reuse, recording runner)', () => {
+  const VERSION = '5.177.2';
+  beforeEach(() => {
+    fs.writeFileSync(
+      path.join(repo, 'rush.json'),
+      `{ "rushVersion": "${VERSION}", "projects": [] }`,
+    );
+    fs.mkdirSync(path.join(repo, 'common', 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'common', 'scripts', 'install-run-rush.js'), '// stub');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-qm', 'rush scripts');
+  });
+
+  function recordingRunner(): {
+    exec: ProcessRunner;
+    installs: Array<{ bin: string; args: string[]; env?: Record<string, string> }>;
+  } {
+    const installs: Array<{ bin: string; args: string[]; env?: Record<string, string> }> = [];
+    const exec: ProcessRunner = (bin, args, cwd, options) => {
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      installs.push({ bin, args, ...(options?.env ? { env: options.env } : {}) });
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    return { exec, installs };
+  }
+
+  it("runs the source checkout's installed engine in place of a bootstrap", () => {
+    const folder = path.join(repo, 'common', 'temp', 'install-run', `@microsoft+rush@${VERSION}`);
+    const engineBin = rushPackage(path.join(folder, 'node_modules', '@microsoft', 'rush'));
+    fs.writeFileSync(path.join(folder, 'installed.flag'), process.version);
+    const { exec, installs } = recordingRunner();
+
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/reuse', warmClaude: false, shareStore: false },
+      exec,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.engine?.kind).toBe('source-checkout');
+    expect(installs).toHaveLength(1);
+    expect(installs[0]!.bin).toBe(process.execPath);
+    expect(installs[0]!.args).toEqual([engineBin, 'install', '--bypass-policy']);
+    expect(installs[0]!.env?.PATH?.split(path.delimiter)[0]).toBe(
+      path.join(folder, 'node_modules', '.bin'),
+    );
+    expect(result.stages.at(-1)?.detail).toContain("engine: the source checkout's Rush");
+  });
+
+  it('runs the launcher of the Rush running this command when the versions match', () => {
+    const launcher = rushPackage(path.join(tmp, 'global', 'node_modules', '@microsoft', 'rush'));
+    const { exec, installs } = recordingRunner();
+
+    const result = createWorktree(
+      repo,
+      {
+        branch: 'feat/invoking',
+        warmClaude: false,
+        shareStore: false,
+        invokingRush: { entry: launcher, repoRoot: repo },
+      },
+      exec,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.engine?.kind).toBe('invoking-rush');
+    expect(installs[0]!.args).toEqual([launcher, 'install', '--bypass-policy']);
+  });
+
+  it('bootstraps with install-run-rush.js when no engine can be reused', () => {
+    const { exec, installs } = recordingRunner();
+
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/cold', warmClaude: false, shareStore: false },
+      exec,
+    );
+
+    expect(result.engine?.kind).toBe('bootstrap');
+    expect(installs[0]!.args[0]).toBe(
+      path.join(result.worktreePath, 'common', 'scripts', 'install-run-rush.js'),
+    );
+  });
+});

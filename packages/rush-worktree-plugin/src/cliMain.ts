@@ -5,6 +5,7 @@ import { formatRemoveReport, removeWorktree } from './remove.js';
 import { parseLayout, type Layout } from './pluginOptions.js';
 import { findRepoRoot } from './rushRepo.js';
 import { UsageError } from './stages.js';
+import type { InvokingRush } from './rushEngine.js';
 import { toSelectorError } from './toSelector.js';
 import { createWorktree, formatReport } from './worktree.js';
 
@@ -105,6 +106,10 @@ export interface RunContext {
    * command. A relative `--from` resolves against it, so a command typed in
    * a subfolder means what it means at the root. */
   repoRoot?: string;
+  /** The Rush launcher running the command, when Rush runs it. A create
+   * reuses it for the worktree's `rush install` when the worktree asks for
+   * the same Rush version. */
+  invokingRush?: InvokingRush;
   /** Default: process.stdout. */
   stdout?: Writable;
   /** Default: process.stderr. */
@@ -285,6 +290,7 @@ export function cliMain(argv: string[], context: RunContext): number {
       shareStore: !values['no-share-store'],
       warmClaude: !values['no-warm-claude'],
       layout,
+      ...(context.invokingRush === undefined ? {} : { invokingRush: context.invokingRush }),
     });
     if (values.json) {
       stdout.write(`${JSON.stringify(result, null, 2)}\n`);

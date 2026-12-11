@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import {
   expectOk,
   fixtureRoot,
+  fixtureRushVersion,
   gitStatusTestbed,
   run,
   rush,
@@ -65,6 +66,9 @@ interface Report {
   worktreePath: string;
   converged?: boolean;
   removalProof?: string;
+  engine?: { kind: string; detail: string };
+  recycled?: string;
+  stages: Array<{ name: string; ok: boolean; detail: string }>;
 }
 
 /** The --json report. With `--json` on the command line Rush prints no
@@ -282,6 +286,76 @@ describe('rush worktree-* run in-process', () => {
     expect(loadedFrom(commandLog, installedPackage)).toContain(
       path.join(fs.realpathSync(installedPackage), 'dist', 'plugin.cjs'),
     );
+  });
+
+  it('rush install in a new worktree reuses the running Rush; remove recycles the tree', () => {
+    // A Rush repo with no projects, pinned to the Rush the fixture runs, so
+    // the launcher running this command asks for the same version.
+    const rushSource = path.join(scratch, 'rush-source');
+    fs.rmSync(rushSource, { recursive: true, force: true });
+    const scripts = path.join(rushSource, 'common', 'scripts');
+    fs.mkdirSync(scripts, { recursive: true });
+    for (const name of ['install-run.js', 'install-run-rush.js', 'package.json']) {
+      fs.copyFileSync(path.join(fixtureRoot, 'common', 'scripts', name), path.join(scripts, name));
+    }
+    // useWorkspaces seals a Rush repo nested in this pnpm workspace (README).
+    const rushConfig = path.join(rushSource, 'common', 'config', 'rush');
+    fs.mkdirSync(rushConfig, { recursive: true });
+    fs.copyFileSync(
+      path.join(fixtureRoot, 'common', 'config', 'rush', 'pnpm-config.json'),
+      path.join(rushConfig, 'pnpm-config.json'),
+    );
+    fs.writeFileSync(
+      path.join(rushSource, 'rush.json'),
+      `${JSON.stringify(
+        {
+          rushVersion: fixtureRushVersion(),
+          pnpmVersion: '11.11.0',
+          nodeSupportedVersionRange: '>=22.0.0 <27.0.0',
+          projects: [],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    fs.writeFileSync(path.join(rushSource, '.gitignore'), 'common/temp/\n');
+    git(['init', '-q', '-b', 'main'], rushSource);
+    expectOk(rushIn(rushSource, ['update']), 'rush update in the scratch Rush repo');
+    git(['add', '-A'], rushSource);
+    git(['commit', '-qm', 'init'], rushSource);
+
+    const created = rushIn(fixtureRoot, [
+      'worktree-create',
+      '--branch',
+      'testbed-engine',
+      '--from',
+      rushSource,
+      '--json',
+    ]);
+    expectOk(created, 'rush worktree-create with install');
+    const report = jsonReport(created);
+    expect(report.stages.map((stage) => stage.name)).toContain('rush-install');
+    expect(report.engine?.kind).toBe('invoking-rush');
+    // No engine was installed into the worktree with npm.
+    expect(fs.existsSync(path.join(report.worktreePath, 'common', 'temp', 'install-run'))).toBe(
+      false,
+    );
+
+    const removed = rushIn(fixtureRoot, [
+      'worktree-remove',
+      '--branch',
+      'testbed-engine',
+      '--from',
+      rushSource,
+      '--json',
+    ]);
+    expectOk(removed, 'rush worktree-remove');
+    const removal = jsonReport(removed);
+    expect(removal.removalProof).toBe('ancestry');
+    expect(path.dirname(removal.recycled ?? '')).toBe(
+      path.join(fs.realpathSync(rushSource), '.git', 'rush-worktree-recycler'),
+    );
+    expect(fs.existsSync(report.worktreePath)).toBe(false);
   });
 
   it('leaves the repo clean (§0 no-mutation rule)', () => {
