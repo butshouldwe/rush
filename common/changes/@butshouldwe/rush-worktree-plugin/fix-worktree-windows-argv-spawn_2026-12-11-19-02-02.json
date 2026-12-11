@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Spawn with an argument array on Windows: when a checkout has no install-run-rush.js, resolve npm's `rush.cmd` on PATH to its node entry point (`node_modules/@microsoft/rush/bin/rush`, installed beside it) and start it with the running Node and an argument array, no shell; a `rush.com` or `rush.exe` starts as it is. A `rush.cmd` or `rush.bat` with no launcher beside it now stops the install with a message.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}

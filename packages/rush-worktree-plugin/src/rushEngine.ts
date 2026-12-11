@@ -23,7 +23,8 @@ import path from 'node:path';
  *     worktree's Rush version, installed for this Node.
  *  4. `bootstrap`: `install-run-rush.js` in the worktree, which installs the
  *     engine there with npm.
- *  5. `path`: no `install-run-rush.js` in the worktree; `rush` from PATH.
+ *  5. `path`: no `install-run-rush.js` in the worktree; `rush` from PATH
+ *     (see `rushOnPath`: on Windows, the launcher behind npm's `rush.cmd`).
  *
  * Rungs 2 and 3 leave the worktree's own install-run folder empty: the first
  * `node common/scripts/install-run-rush.js` typed inside the worktree still
@@ -38,13 +39,17 @@ export type RushEngineKind =
 
 export interface RushEngine {
   kind: RushEngineKind;
-  /** The executable: `process.execPath`, or `rush` for kind `path`. */
+  /** The executable: `process.execPath`, or for kind `path` the `rush` on
+   * PATH (on Windows, a `rush.com` or `rush.exe` by its full path). */
   bin: string;
   /** Arguments before Rush's own (the script that starts Rush). */
   prefixArgs: string[];
   /** Variables to set for the install, if any. */
   env?: Record<string, string>;
   detail: string;
+  /** Set when the Rush that was found would need a shell to start. It says
+   * why, and what to do instead; nothing is run. */
+  unavailable?: string;
 }
 
 /** The Rush launcher running the current command, when Rush runs it. */
@@ -114,6 +119,59 @@ export function rushLauncherScript(entry: string): string | undefined {
   }
 }
 
+function isFile(candidate: string): boolean {
+  return fs.statSync(candidate, { throwIfNoEntry: false })?.isFile() === true;
+}
+
+/**
+ * The `rush` command on PATH, as a process Node can start without a shell.
+ *
+ * Off Windows that is `rush` itself. On Windows, npm installs `rush` as a
+ * `rush.cmd` script in its global folder, with the package in
+ * `node_modules` beside it, and Node starts a `.cmd` or `.bat` file only
+ * through a shell (EINVAL otherwise). So each PATH folder is read in the
+ * order cmd.exe would read it: a `rush.com` or `rush.exe` starts as it is; a
+ * `rush.bat` or `rush.cmd` with `node_modules/@microsoft/rush/bin/rush`
+ * beside it runs that launcher with this Node instead. A script with no
+ * launcher beside it is reported as `unavailable`, never run through a shell.
+ */
+export function rushOnPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): RushEngine {
+  const fromPath = { kind: 'path' as const, prefixArgs: [] };
+  if (platform !== 'win32') return { ...fromPath, bin: 'rush', detail: 'rush from PATH' };
+  const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH');
+  const folders = (key === undefined ? '' : (env[key] ?? '')).split(';').filter(Boolean);
+  for (const folder of folders) {
+    for (const name of ['rush.com', 'rush.exe']) {
+      const executable = path.join(folder, name);
+      if (isFile(executable)) {
+        return { ...fromPath, bin: executable, detail: `${executable} from PATH` };
+      }
+    }
+    const script = ['rush.bat', 'rush.cmd'].map((name) => path.join(folder, name)).find(isFile);
+    if (script === undefined) continue;
+    const rushPackage = path.join(folder, 'node_modules', '@microsoft', 'rush');
+    const launcher = rushLauncherScript(path.join(rushPackage, 'bin', 'rush'));
+    if (launcher !== undefined) {
+      return {
+        ...fromPath,
+        bin: process.execPath,
+        prefixArgs: [launcher],
+        detail: `the Rush on PATH (${launcher})`,
+      };
+    }
+    return {
+      ...fromPath,
+      bin: script,
+      detail: `${script} from PATH`,
+      unavailable: `rush on PATH is ${script}, which Node starts only through a shell, and ${rushPackage} is not beside it to start instead; add common/scripts/install-run-rush.js to the repository, or install Rush with npm install -g @microsoft/rush`,
+    };
+  }
+  return { ...fromPath, bin: 'rush', detail: 'rush from PATH' };
+}
+
 /** PATH with `folder` first, under whatever spelling of the key the
  * environment already uses (Windows treats `Path` and `PATH` as one). */
 function prependToPath(folder: string, env: NodeJS.ProcessEnv): Record<string, string> {
@@ -127,12 +185,12 @@ export function resolveRushEngine(input: {
   sourceRoot: string;
   invokingRush?: InvokingRush;
   env?: NodeJS.ProcessEnv;
+  /** Default: `process.platform`. */
+  platform?: NodeJS.Platform;
 }): RushEngine {
   const env = input.env ?? process.env;
   const installRunRush = path.join(input.worktreePath, 'common', 'scripts', 'install-run-rush.js');
-  if (!fs.existsSync(installRunRush)) {
-    return { kind: 'path', bin: 'rush', prefixArgs: [], detail: 'rush from PATH' };
-  }
+  if (!fs.existsSync(installRunRush)) return rushOnPath(env, input.platform);
   const viaInstallRun = (kind: 'worktree' | 'bootstrap', detail: string): RushEngine => ({
     kind,
     bin: process.execPath,

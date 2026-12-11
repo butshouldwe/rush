@@ -670,8 +670,16 @@ Best-effort, honestly labeled:
 - Store/cache sharing tries a directory **junction** when symlinks are
   unavailable (symlinks need Developer Mode or elevation); if both fail,
   creation proceeds and installs run cold — a warning, never a failure.
-- The PATH fallback for `rush` (used only when a checkout has no
-  `install-run-rush.js`) goes through the shell so `.cmd` shims work.
+- Every process starts from an argument array, with no shell, so each value
+  reaches it exactly as given. Node will not start a `.cmd` file that way, so
+  the PATH fallback for `rush` (used only when a checkout has no
+  `install-run-rush.js`) reads the PATH folders in order: a `rush.com` or
+  `rush.exe` starts as it is, and npm's `rush.cmd` is resolved to its node
+  entry point, the launcher installed beside it
+  (`node_modules/@microsoft/rush/bin/rush`), started with the running Node.
+  A `rush.cmd` or `rush.bat` with no launcher beside it stops the install
+  with a message saying so. The Windows CI job runs these cases
+  (`src/windowsSpawn.test.ts`) natively.
 - The recycler's rename and its detached delete are not exercised on native
   Windows by the tests. A file held open in the worktree makes the rename
   fail; removal then falls back to `git worktree remove`, which meets the
