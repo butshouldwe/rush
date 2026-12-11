@@ -2,7 +2,7 @@
 
 Status: maintained
 
-Rush plugin monorepo: five publishable [Rush](https://rushjs.io) plugins and
+Rush plugin monorepo: six publishable [Rush](https://rushjs.io) plugins and
 the private testbed that integration-tests them against real Rush machinery.
 
 ## Packages
@@ -14,6 +14,7 @@ the private testbed that integration-tests them against real Rush machinery.
 | [`@butshouldwe/rush-fallow-plugin`](packages/rush-fallow-plugin/README.md) | `rush fallow-report` — Fallow codebase intelligence with per-project attribution; also exposes Fallow's bundled MCP server |
 | [`@butshouldwe/rush-worktree-plugin`](packages/rush-worktree-plugin/README.md) | `rush worktree-create` — fast, fully-inherited git worktrees (git worktree + dependency materialization + agent-state bootstrap) |
 | [`@butshouldwe/rush-oxfmt-plugin`](packages/rush-oxfmt-plugin/README.md) | `rush oxfmt` / `rush oxfmt-check` — oxfmt for the whole repo, staged files, or files changed since a base branch |
+| [`@butshouldwe/rush-operation-priority-plugin`](packages/rush-operation-priority-plugin/README.md) | Starts the longest operations of a phased command first, from a table of expected durations, without changing how many run at once |
 | [`rush-testbed`](packages/rush-testbed/README.md) | private — synthetic Rush monorepo fixture + spawn-based integration harness; invokes the plugins, never imports them |
 
 The packages follow Rush's `rush-*-plugin` naming. The first four were published as
@@ -22,9 +23,10 @@ command names are unchanged.
 
 ## Install
 
-All five published plugins install into a *consumer* Rush repo's
+All six published plugins install into a *consumer* Rush repo's
 autoinstaller, not via `npm install` at this repo's root — see each
-package's README for the `rush-plugins.json` + `command-line.json` wiring.
+package's README for the `rush-plugins.json` wiring (plus `command-line.json` for the
+plugins that add commands).
 
 ## Verify
 
