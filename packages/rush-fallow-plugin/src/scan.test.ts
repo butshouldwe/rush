@@ -49,7 +49,7 @@ const fakeExec: ProcessRunner = (bin, args, cwd) => {
       status: isWebApp ? 1 : 0,
       stdout: JSON.stringify({
         kind: 'dead-code',
-        schema_version: 11,
+        schema_version: 12,
         total_issues: isWebApp ? 1 : 0,
         summary: {},
         unused_files: [],
@@ -343,7 +343,7 @@ describe('scan fails closed on what fallow reports', () => {
         return { ...base, stdout: JSON.stringify(document) };
       }),
     );
-    expect(projectError.message).toMatch(/"dead-code" report at schema_version null .*reads 11/);
+    expect(projectError.message).toMatch(/"dead-code" report at schema_version null .*reads 12/);
   });
 
   it('a --changed-since ref fallow did not apply exits 2 with fallow’s reason', () => {
@@ -417,7 +417,7 @@ describe('scan fails closed on what fallow reports', () => {
           status: 1,
           stdout: JSON.stringify({
             kind: 'dead-code',
-            schema_version: 11,
+            schema_version: 12,
             total_issues: 2,
             unlisted_dependencies: [
               { package_name: 'kept', imported_from: [{ path: 'src/index.js', line: 1, col: 0 }] },
@@ -470,7 +470,7 @@ function auditDocument(
       dead_code_introduced: entries.filter((e) => e.introduced === true).length,
       dead_code_inherited: entries.filter((e) => e.introduced === false).length,
     },
-    ...(deadCode === null ? {} : { dead_code: { schema_version: 11, ...deadCode } }),
+    ...(deadCode === null ? {} : { dead_code: { schema_version: 12, ...deadCode } }),
     ...overrides,
   };
 }
@@ -689,9 +689,9 @@ describe('scan --base fails closed on what fallow audit reports', () => {
     const document = auditDocument(ROOT_DEAD_CODE);
     const error = failure({
       ...document,
-      dead_code: { ...(document.dead_code as object), schema_version: 12 },
+      dead_code: { ...(document.dead_code as object), schema_version: 13 },
     });
-    expect(error.message).toMatch(/dead-code section at schema_version 12; this build reads 11/);
+    expect(error.message).toMatch(/dead-code section at schema_version 13; this build reads 12/);
   });
 
   it('rejects an entry with no introduced flag instead of reading it as either', () => {

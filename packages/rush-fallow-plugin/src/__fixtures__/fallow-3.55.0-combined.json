@@ -1,8 +1,8 @@
 {
   "kind": "combined",
   "schema_version": 16,
-  "version": "3.54.0",
-  "elapsed_ms": 95,
+  "version": "3.55.0",
+  "elapsed_ms": 106,
   "gate_outcomes": {
     "error-severity-findings": {
       "status": "fail",
@@ -18,9 +18,9 @@
     }
   },
   "check": {
-    "schema_version": 11,
-    "version": "3.54.0",
-    "elapsed_ms": 10,
+    "schema_version": 12,
+    "version": "3.55.0",
+    "elapsed_ms": 27,
     "total_issues": 5,
     "entry_points": {
       "total": 1,
@@ -517,7 +517,7 @@
       "shallow_clone": false,
       "clock": {
         "source": "head_commit",
-        "epoch_secs": 1796742960,
+        "epoch_secs": 1796959527,
         "reproducible": true
       }
     },
@@ -637,7 +637,7 @@
   ],
   "_meta": {
     "telemetry": {
-      "analysis_run_id": "run_f9085107419f0a3b"
+      "analysis_run_id": "run_914ad703aead64c7"
     }
   }
 }

@@ -159,7 +159,7 @@ function isErrorDocument(
  */
 const SCHEMA_VERSIONS = {
   combined: 16 satisfies Fallow.CombinedSchemaVersion,
-  'dead-code': 11 satisfies Fallow.CheckSchemaVersion,
+  'dead-code': 12 satisfies Fallow.CheckSchemaVersion,
   audit: 15 satisfies Fallow.AuditSchemaVersion,
 } as const;
 

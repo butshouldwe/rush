@@ -168,7 +168,7 @@ export type BoundaryViolationEntry = Slice<
 
 /**
  * The slice of fallow's dead-code section the plugin consumes (check
- * schema_version 11 as of fallow 3.54.0): the `check` member of the combined
+ * schema_version 12 as of fallow 3.55.0): the `check` member of the combined
  * output, or the whole `fallow dead-code` document. Every other category is
  * still counted (see categories.ts), just not mapped into findings.
  */
@@ -200,11 +200,11 @@ export interface FallowEnvelope {
   request_outcomes?: Fallow.RequestOutcomes | null;
 }
 
-/** `fallow --format json` (kind "combined", schema_version 16 as of 3.54.0). */
+/** `fallow --format json` (kind "combined", schema_version 16 as of 3.55.0). */
 export interface FallowCombinedOutput extends FallowEnvelope {
   check?: FallowCheckSection | null;
-  /** Real shape through fallow 3.54.0: no `summary`; numbers live in `stats`
-   * (see __fixtures__/fallow-3.54.0-combined.json). */
+  /** Real shape through fallow 3.55.0: no `summary`; numbers live in `stats`
+   * (see __fixtures__/fallow-3.55.0-combined.json). */
   dupes?: {
     clone_groups?: unknown[];
     clone_families?: unknown[];
@@ -223,7 +223,7 @@ export type FallowDeadCodeOutput = FallowEnvelope & FallowCheckSection;
 
 /**
  * `fallow audit --format json` (kind "audit", schema_version 15 as of
- * 3.54.0): the slice an introduced-only run reads. Each entry in `dead_code`
+ * 3.55.0): the slice an introduced-only run reads. Each entry in `dead_code`
  * carries `introduced` (true when the base did not report it).
  */
 export interface FallowAuditOutput extends FallowEnvelope {
