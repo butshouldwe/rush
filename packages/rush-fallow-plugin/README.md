@@ -39,6 +39,7 @@ rush fallow-report                          # full two-pass scan, reports writte
 rush fallow-report --project web-app        # narrow to named project(s)
 rush fallow-report --changed-since main     # PR mode: only files changed since ref
 rush fallow-report --fail-on-findings       # CI gate: exit 3 when findings exist
+rush fallow-report --base origin/main --fail-on-findings  # CI gate on what the change introduces
 rush fallow-report --json                   # rollup JSON on stdout
 rush fallow-report --out reports/fallow     # override report dir (default common/temp/fallow-rush)
 rush fallow-report --concurrency 50%        # project passes at once (default: RUSH_PARALLELISM, else all cores)
@@ -126,11 +127,17 @@ Semantics worth knowing:
   `--changed-since` ref that Fallow could not apply (unknown ref, shallow
   clone) is `FALLOW_RUSH_REF_NOT_APPLIED`, exit 2: Fallow analysed the whole
   repository instead, so no report is written rather than one labelled with a
-  scope it does not have. Both hold with or without `--fail-on-findings`.
+  scope it does not have. A `--base` ref with no merge base with HEAD, or
+  an audit that skipped its base snapshot, is the same code and exit (see
+  [Introduced-only gate](#introduced-only-gate---base)). Both hold with or
+  without `--fail-on-findings`.
 - **Accounting**: every finding Fallow counts in a pass's `total_issues` is
   mapped to a finding, listed under `monorepo.unsupported`, or excluded with a
-  count. `monorepo.accounting` records the four numbers per pass, and a pass
-  whose categories do not add up to Fallow's total fails with
+  count; with `--base`, a finding the merge base already had is counted as
+  inherited. `monorepo.accounting` records the numbers per pass
+  (`mapped + unsupported + excluded + inherited = total`; `inherited` is 0
+  without `--base`), and a pass whose categories do not add up to Fallow's
+  total fails with
   `FALLOW_RUSH_ACCOUNTING_MISMATCH` (exit 1). The category list comes from the
   pinned Fallow's own `issue-registry.json`, so a category a later Fallow adds
   shows up as unsupported. Unused `devDependencies` and `optionalDependencies`
@@ -196,8 +203,8 @@ Shared with `@butshouldwe/rush-sbom-plugin` - both tools use one family vocabula
 |---|---|
 | `0` | ok |
 | `1` | runtime failure: Fallow failed or returned no usable result, a pass ran past `--pass-timeout`, a pass's findings do not add up to Fallow's total, or the scan or report write failed |
-| `2` | usage/config error (bad flags or `RUSH_PARALLELISM`, outside a Rush repo, `--out`+`--report` both given, scope-clobber refusal), or Fallow could not apply `--changed-since` |
-| `3` | gate tripped - `--fail-on-findings` found attributed findings or nonempty unsupported categories |
+| `2` | usage/config error (bad flags or `RUSH_PARALLELISM`, outside a Rush repo, `--out`+`--report` both given, `--base`+`--changed-since` both given, scope-clobber refusal), or Fallow could not apply `--changed-since` or `--base` |
+| `3` | gate tripped - `--fail-on-findings` found attributed findings (with `--base`: introduced ones) or nonempty unsupported categories |
 
 Scan failures print a stable code before the message
 (`fallow-rush: FALLOW_RUSH_ENGINE_ERROR: …`); library callers of `scan()` and `scanPooled()` get
@@ -206,7 +213,7 @@ a `FallowRushError` with `code` and `exitCode`:
 | Code | Exit | Meaning | Next step |
 |---|---|---|---|
 | `FALLOW_RUSH_ENGINE_ERROR` | 1 | Fallow's binary is missing or failed verification, or Fallow failed, printed no JSON, exited with a code other than 0 or 1, or returned the wrong kind of report or an unknown schema version | Read Fallow's message; fix the config it names, or reinstall so the installed Fallow is the pinned, verified one |
-| `FALLOW_RUSH_REF_NOT_APPLIED` | 2 | Fallow ignored `--changed-since` | Fetch the ref (CI: full history), or drop the flag |
+| `FALLOW_RUSH_REF_NOT_APPLIED` | 2 | Fallow ignored `--changed-since`; or `--base` has no merge base with HEAD, or Fallow skipped its base snapshot | Fetch the ref (CI: full history), or drop the flag |
 | `FALLOW_RUSH_ACCOUNTING_MISMATCH` | 1 | A pass's categories do not add up to Fallow's total | The installed Fallow does not match the pin; reinstall the autoinstaller |
 | `FALLOW_RUSH_TIMEOUT` | 1 | A Fallow run took longer than `--pass-timeout` and was killed | Raise `--pass-timeout`; the message names the run and directory |
 
@@ -258,6 +265,42 @@ adapter (Rush's changed-projects analysis feeding the scan set) is a
 documented seam with a stub in `src/changeDetection.ts`, deliberately not
 implemented against a synthetic fixture.
 
+## Introduced-only gate (`--base`)
+
+On a repository with a backlog of findings, `--fail-on-findings` is red on
+every change, so it cannot gate one. `--base <ref>` reports, and gates on,
+only the findings the change introduces:
+
+```bash
+rush fallow-report --base origin/main --fail-on-findings
+```
+
+- **Merge base, not the ref's tip.** The plugin runs
+  `git merge-base <ref> HEAD` and compares with that commit, so a fix that
+  lands on the base branch after this branch forked is not read as this
+  change's regression. Every pass is then
+  `fallow audit --base <merge-base> --gate new-only`: the root pass for dead
+  code and architecture, each project pass for dead code, of which only the
+  dependency categories are kept, as without `--base`.
+- **The change** is everything between the merge base and the working tree,
+  uncommitted and untracked files included.
+- **Inherited findings are counted, not listed**: per pass under
+  `monorepo.accounting.*.inherited`, and on the summary line, which names the
+  merge base. `--gate new-only` is passed explicitly, so a repository config
+  that sets `audit.gate: "all"` cannot turn the gate back into "every
+  finding".
+- **Fail closed**: exit 2 (`FALLOW_RUSH_REF_NOT_APPLIED`), with no report
+  written, when git finds no merge base (an unknown ref, or a shallow clone
+  without the fork point: fetch full history) or Fallow skipped its base
+  snapshot. Exit 1 when an audit compared against another commit, an entry
+  has no `introduced` flag, or Fallow's own introduced and inherited counts
+  disagree with its entries.
+- **Limits**: a dependency finding is reported only for a project whose
+  `package.json` the change touches, so a dependency that a source-only
+  change leaves unused is caught when its manifest next changes, or by a full
+  run. Duplication and health are not computed in this mode. `--base` cannot
+  be combined with `--changed-since`.
+
 ## MCP (agents get repo-truth nearly free)
 
 `fallow-rush mcp` (and `rush fallow-mcp` for interactive smoke tests) is a
@@ -281,7 +324,7 @@ with `commandKind must be equal to one of the allowed values`, so upgrade Rush
 before the plugin.
 
 Node ≥ 22 · a Rush repository (any package manager - the scan doesn't touch
-installs; git required for `--changed-since`).
+installs; git required for `--changed-since` and `--base`).
 
 ## License
 

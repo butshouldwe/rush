@@ -24,6 +24,7 @@ export type CommandName = keyof typeof VERB_ARGS;
 export const PARAMETERS: Readonly<Record<CommandName, readonly string[]>> = {
   'fallow-report': [
     '--changed-since',
+    '--base',
     '--project',
     '--out',
     '--report',

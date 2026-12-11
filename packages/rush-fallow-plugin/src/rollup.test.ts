@@ -9,6 +9,7 @@ import {
   UNATTRIBUTED,
 } from './rollup.js';
 import type { FallowCheckSection, RushProject } from './types.js';
+import type { BuildRollupInput } from './rollup.js';
 
 const projects: RushProject[] = [
   { packageName: 'lib-b', projectFolder: 'projects/lib-b' },
@@ -134,43 +135,6 @@ describe('findingsFromCheck', () => {
   });
 });
 
-describe('buildRollup ordering', () => {
-  // Each pair below sorts one way by code unit and the other way by localeCompare: "alpha" before
-  // "Zeta" and "b.js" before "B.js" in every locale, and "chat" after "h" under cs_CZ. A report
-  // ordered by locale would change from one machine to the next.
-  const named: RushProject[] = ['h', 'alpha', 'chat', 'Zeta'].map((name) => ({
-    packageName: name,
-    projectFolder: `projects/${name}`,
-  }));
-  const rollup = buildRollup({
-    fallowVersion: '3.54.0',
-    gitSha: 'a'.repeat(40),
-    changedSince: null,
-    projectsFilter: null,
-    projects: named,
-    rootPass: {
-      ...emptyCheck(),
-      total_issues: 8,
-      unused_exports: named.flatMap(({ projectFolder }) =>
-        ['b.js', 'B.js'].map((file) => ({
-          path: `${projectFolder}/src/${file}`,
-          export_name: 'x',
-          line: 1,
-        })),
-      ),
-    },
-    projectPasses: new Map(),
-  });
-
-  it('orders projects and findings by code unit, not by the process locale', () => {
-    expect(rollup.projects.map((p) => p.project)).toEqual(['Zeta', 'alpha', 'chat', 'h']);
-    expect(rollup.projects[0]!.findings.map((f) => f.path)).toEqual([
-      'projects/Zeta/src/B.js',
-      'projects/Zeta/src/b.js',
-    ]);
-  });
-});
-
 describe('buildRollup (the fixture acceptance shape)', () => {
   const rollup = buildRollup({
     fallowVersion: '3.3.0',
@@ -242,16 +206,16 @@ describe('buildRollup (the fixture acceptance shape)', () => {
   });
 
   it('orders findings deterministically', () => {
-    const keys = rollup.projects
-      .flatMap((p) => p.findings)
-      .map((f) => `${f.project}|${f.type}|${f.path}`);
-    expect(keys).toEqual([...keys].toSorted(compareOrdinal));
+    const keys = rollup.projects.flatMap((p) => p.findings).map((f) => [f.project, f.type, f.path]);
+    const byKey = (a: string[], b: string[]): number =>
+      compareOrdinal(a[0]!, b[0]!) || compareOrdinal(a[1]!, b[1]!) || compareOrdinal(a[2]!, b[2]!);
+    expect(keys).toEqual(keys.toSorted(byKey));
   });
 
   it('accounts for both passes: reachability entries of a project pass are excluded, counted', () => {
     expect(rollup.monorepo.accounting).toEqual({
-      rootPass: { total: 4, mapped: 4, unsupported: 0, excluded: 0 },
-      projectPasses: { total: 2, mapped: 1, unsupported: 0, excluded: 1 },
+      rootPass: { total: 4, mapped: 4, unsupported: 0, excluded: 0, inherited: 0 },
+      projectPasses: { total: 2, mapped: 1, unsupported: 0, excluded: 1, inherited: 0 },
     });
   });
 
@@ -278,6 +242,7 @@ describe('buildRollup (the fixture acceptance shape)', () => {
       mapped: 0,
       unsupported: 2,
       excluded: 0,
+      inherited: 0,
     });
   });
 
@@ -399,6 +364,146 @@ describe('buildRollup (the fixture acceptance shape)', () => {
       mapped: 2,
       unsupported: 0,
       excluded: 3,
+      inherited: 0,
     });
+  });
+});
+
+describe('buildRollup with a base (introduced findings only)', () => {
+  const base = { ref: 'origin/main', mergeBase: 'b'.repeat(40) };
+  const flagged = (introduced: boolean, export_name: string) => ({
+    path: 'projects/lib-b/src/index.js',
+    export_name,
+    introduced,
+  });
+  // Entries are written loosely (with or without `introduced`) and cast at
+  // the boundary, as fallow's JSON arrives.
+  const input = (rootUnused: unknown[], webAppDeps: unknown[]): BuildRollupInput => ({
+    fallowVersion: '3.54.0',
+    gitSha: 'a'.repeat(40),
+    changedSince: null,
+    projectsFilter: null,
+    projects,
+    base,
+    rootPass: {
+      kind: 'audit',
+      check: {
+        ...emptyCheck(),
+        total_issues: rootUnused.length,
+        unused_exports: rootUnused as FallowCheckSection['unused_exports'],
+      },
+      dupes: null,
+      health: null,
+    },
+    projectPasses: new Map([
+      [
+        'web-app',
+        {
+          ...emptyCheck(),
+          total_issues: webAppDeps.length,
+          unused_dependencies: webAppDeps as FallowCheckSection['unused_dependencies'],
+        },
+      ],
+    ]),
+  });
+
+  it('reports introduced entries and counts the rest as inherited', () => {
+    const rollup = buildRollup(
+      input(
+        [flagged(true, 'planted'), flagged(false, 'deadHelper')],
+        [
+          {
+            package_name: 'mri',
+            path: 'package.json',
+            location: 'dependencies',
+            introduced: false,
+          },
+        ],
+      ),
+    );
+    expect(rollup.base).toEqual(base);
+    expect(rollup.projects.flatMap((p) => p.findings).map((f) => f.detail)).toEqual([
+      expect.stringContaining('planted'),
+    ]);
+    expect(rollup.monorepo.totalFindings).toBe(1);
+    expect(rollup.monorepo.accounting).toEqual({
+      rootPass: { total: 2, mapped: 1, unsupported: 0, excluded: 0, inherited: 1 },
+      projectPasses: { total: 1, mapped: 0, unsupported: 0, excluded: 0, inherited: 1 },
+    });
+  });
+
+  it('only inherited findings make a report with nothing in it', () => {
+    const rollup = buildRollup(input([flagged(false, 'deadHelper')], []));
+    expect(rollup.monorepo.totalFindings).toBe(0);
+    expect(rollup.monorepo.accounting.rootPass.inherited).toBe(1);
+  });
+
+  it('refuses an entry with no introduced flag rather than counting it as inherited', () => {
+    expect(() =>
+      buildRollup(input([{ path: 'projects/lib-b/src/index.js', export_name: 'x' }], [])),
+    ).toThrow(/root pass: a "unused_exports" entry has no "introduced" flag/);
+    expect(() =>
+      buildRollup(
+        input([], [{ package_name: 'mri', path: 'package.json', location: 'dependencies' }]),
+      ),
+    ).toThrow(/has no "introduced" flag/);
+  });
+
+  it('reads no introduced flags without a base', () => {
+    const rollup = buildRollup({ ...input([flagged(false, 'deadHelper')], []), base: null });
+    expect(rollup.base).toBeNull();
+    expect(rollup.monorepo.totalFindings).toBe(1);
+    expect(rollup.monorepo.accounting.rootPass.inherited).toBe(0);
+  });
+});
+
+describe('ordering is ordinal, not locale-sensitive', () => {
+  it('compareOrdinal orders by UTF-16 code unit', () => {
+    // localeCompare puts lowercase first and folds case; ordinal order puts
+    // every uppercase ASCII letter before every lowercase one.
+    expect(['b', 'a', 'B', 'A', '_', '-'].toSorted(compareOrdinal)).toEqual([
+      '-',
+      'A',
+      'B',
+      '_',
+      'a',
+      'b',
+    ]);
+    expect(compareOrdinal('x', 'x')).toBe(0);
+  });
+
+  it('sorts projects, types and paths the same in every locale', () => {
+    const mixed: RushProject[] = [
+      { packageName: 'alpha', projectFolder: 'projects/alpha' },
+      { packageName: 'Zeta', projectFolder: 'projects/Zeta' },
+    ];
+    const rollup = buildRollup({
+      fallowVersion: '3.54.0',
+      gitSha: 'a'.repeat(40),
+      changedSince: null,
+      projectsFilter: null,
+      projects: mixed,
+      rootPass: {
+        kind: 'combined',
+        check: {
+          ...emptyCheck(),
+          total_issues: 3,
+          unused_exports: [
+            { path: 'projects/alpha/src/b.js', export_name: 'one' },
+            { path: 'projects/alpha/src/B.js', export_name: 'two' },
+            { path: 'projects/Zeta/src/index.js', export_name: 'three' },
+          ],
+        },
+        dupes: null,
+        health: null,
+      },
+      projectPasses: new Map(),
+    });
+    expect(rollup.projects.map((p) => p.project)).toEqual(['Zeta', 'alpha']);
+    const alpha = rollup.projects.find((p) => p.project === 'alpha')!;
+    expect(alpha.findings.map((f) => f.path)).toEqual([
+      'projects/alpha/src/B.js',
+      'projects/alpha/src/b.js',
+    ]);
   });
 });

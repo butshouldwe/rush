@@ -34,6 +34,7 @@ function rollupWith(
     generatedAt: '2026-07-18T00:00:00.000Z',
     gitSha: 'a'.repeat(40),
     changedSince: null,
+    base: null,
     projectsFilter: null,
     monorepo: {
       totalFindings: projects.reduce((n, p) => n + p.findings.length, 0),
@@ -44,8 +45,8 @@ function rollupWith(
       rushPlumbing: [],
       unattributed: [],
       accounting: {
-        rootPass: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
-        projectPasses: { total: 0, mapped: 0, unsupported: 0, excluded: 0 },
+        rootPass: { total: 0, mapped: 0, unsupported: 0, excluded: 0, inherited: 0 },
+        projectPasses: { total: 0, mapped: 0, unsupported: 0, excluded: 0, inherited: 0 },
       },
     },
     projects: projects.map((p) => ({
@@ -499,6 +500,26 @@ describe('markdown tables', () => {
     rollup.projectsFilter = ['util-lib'];
     const md = monorepoMarkdown(rollup);
     expect(md).toContain('Narrowed to project(s): `util-lib`');
+  });
+
+  it('labels an introduced-only rollup with its merge base and the inherited counts', () => {
+    const rollup = rollupWith([{ name: 'util-lib', folder: 'libs/util', findings: [finding()] }]);
+    rollup.base = { ref: 'origin/main', mergeBase: 'b'.repeat(40) };
+    rollup.monorepo.accounting.rootPass = {
+      total: 3,
+      mapped: 1,
+      unsupported: 0,
+      excluded: 0,
+      inherited: 2,
+    };
+    const md = monorepoMarkdown(rollup);
+    expect(md).toContain(
+      `**Introduced only**: findings the change adds since \`${'b'.repeat(40)}\`, the merge base of \`origin/main\` and HEAD.`,
+    );
+    expect(md).toContain('duplication and health are not computed');
+    expect(md).toContain('root pass counted 3 (1 mapped, 0 unsupported, 2 inherited)');
+    rollup.base = null;
+    expect(monorepoMarkdown(rollup)).not.toContain('Introduced only');
   });
 
   it('sanitizes poisoned filenames in table cells and circular-dependency details', () => {

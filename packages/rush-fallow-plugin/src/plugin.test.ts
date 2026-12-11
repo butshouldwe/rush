@@ -126,6 +126,12 @@ describe('RushFallowPlugin', () => {
     ]);
   });
 
+  it('passes --base to run as one argument, exactly as given', async () => {
+    const command = fakeCommand({ ...unset('fallow-report'), '--base': AWKWARD });
+    await applyPlugin().get('fallow-report')!(command);
+    expect(runSpy.mock.calls[0]![0]).toEqual(['--base', AWKWARD]);
+  });
+
   it('passes every fallow-report parameter, in command-line.json order', async () => {
     const values = Object.fromEntries(
       PARAMETERS['fallow-report'].map((longName) => [

@@ -6,8 +6,15 @@ import { PROJECT_PASS_FILTER_ARGS } from './categories.js';
 import { FallowRushError } from './errors.js';
 import { fallowBin, fallowVersion } from './fallowBin.js';
 import { parseConcurrency, resolveNativeEngine, type NativeEngine } from './engine.js';
-import { aggregateFindings, buildRollup, projectPassNeedsRootFiles } from './rollup.js';
+import {
+  aggregateFindings,
+  buildRollup,
+  introducedCounts,
+  projectPassNeedsRootFiles,
+} from './rollup.js';
 import type {
+  BaseComparison,
+  FallowAuditOutput,
   FallowCombinedOutput,
   FallowDeadCodeOutput,
   FallowEnvelope,
@@ -22,6 +29,13 @@ const MAX_BUFFER = 128 * 1024 * 1024;
 
 export interface ScanOptions {
   changedSince?: string;
+  /**
+   * Introduced-only run: report only the findings the working tree adds
+   * relative to the merge base of this ref and HEAD. Every pass becomes a
+   * `fallow audit` against that commit; findings the base already had are
+   * counted as inherited. Cannot be combined with `changedSince`.
+   */
+  base?: string;
   /** Narrow to these Rush package names. */
   projects?: string[];
 }
@@ -146,6 +160,7 @@ function isErrorDocument(
 const SCHEMA_VERSIONS = {
   combined: 16 satisfies Fallow.CombinedSchemaVersion,
   'dead-code': 11 satisfies Fallow.CheckSchemaVersion,
+  audit: 15 satisfies Fallow.AuditSchemaVersion,
 } as const;
 
 type ReportKind = keyof typeof SCHEMA_VERSIONS;
@@ -285,16 +300,122 @@ function assertRequestsApplied(
   }
 }
 
-function rootPassArgs(changedSince: string | undefined): string[] {
-  return changedSince ? ['--changed-since', changedSince] : [];
+/**
+ * What every pass of one scan asks fallow for: a report (optionally scoped
+ * with `--changed-since`), or for an introduced-only run, an audit of the
+ * change against `base.mergeBase`.
+ */
+interface PassPlan {
+  changedSince: string | undefined;
+  base: BaseComparison | undefined;
 }
 
-function checkRootPass(
+/**
+ * The audit arguments of an introduced-only pass. `--gate new-only` is
+ * passed even though it is fallow's default, because a repository config can
+ * set `audit.gate: "all"`, and fallow then compares nothing against the base.
+ */
+function auditArgs(mergeBase: string, only: string): string[] {
+  return ['audit', '--base', mergeBase, '--gate', 'new-only', '--only', only];
+}
+
+function rootPassArgs(plan: PassPlan): string[] {
+  if (plan.base) return auditArgs(plan.base.mergeBase, 'dead-code,architecture');
+  return plan.changedSince ? ['--changed-since', plan.changedSince] : [];
+}
+
+function rootPassKind(plan: PassPlan): ReportKind {
+  return plan.base ? 'audit' : 'combined';
+}
+
+/**
+ * Read an introduced-only pass's audit document and return its dead-code
+ * section (empty when no file changed). It must have compared against the
+ * merge base it was given, with the new-only gate and a base snapshot, and
+ * fallow's own introduced and inherited counts must match its entries.
+ */
+function checkAuditPass(
   document: Record<string, unknown>,
-  changedSince: string | undefined,
-): FallowCombinedOutput {
+  mergeBase: string,
+  where: string,
+): FallowDeadCodeOutput {
+  const audit = document as unknown as FallowAuditOutput;
+  if (audit.base_ref !== mergeBase) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `the ${where} compared against ${JSON.stringify(audit.base_ref ?? null)}, not the merge base ` +
+        `${mergeBase} it was given`,
+    );
+  }
+  if (audit.base_snapshot_skipped === true) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_REF_NOT_APPLIED',
+      `the ${where} skipped its base snapshot at ${mergeBase}, so it could not tell the findings this ` +
+        'change introduced from the ones the base already had. No report was written.',
+    );
+  }
+  const gate = audit.attribution?.gate;
+  if (gate !== 'new-only') {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `the ${where} gated ${JSON.stringify(gate ?? null)} instead of "new-only", so its findings ` +
+        'were not compared with the base',
+    );
+  }
+  if (audit.summary?.dead_code_skipped === true) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `the ${where} skipped the dead-code analysis, so it has nothing to attribute`,
+    );
+  }
+  const deadCode = audit.dead_code;
+  if (deadCode === undefined || deadCode === null) {
+    if (audit.changed_files_count === 0) return { total_issues: 0 };
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `the ${where} returned no dead-code section for ${String(audit.changed_files_count)} changed ` +
+        'file(s), so there is nothing to attribute',
+    );
+  }
+  if (typeof deadCode !== 'object' || deadCode.schema_version !== SCHEMA_VERSIONS['dead-code']) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `the ${where} returned a dead-code section at schema_version ` +
+        `${JSON.stringify((deadCode as { schema_version?: unknown }).schema_version ?? null)}; this ` +
+        `build reads ${SCHEMA_VERSIONS['dead-code']}. Check that the installed fallow matches the ` +
+        'version this plugin pins.',
+    );
+  }
+  const counted = introducedCounts(deadCode, `the ${where}`);
+  const attribution = audit.attribution;
+  if (
+    counted.introduced !== attribution.dead_code_introduced ||
+    counted.inherited !== attribution.dead_code_inherited
+  ) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ACCOUNTING_MISMATCH',
+      `the ${where}: fallow attributes ${String(attribution.dead_code_introduced)} introduced and ` +
+        `${String(attribution.dead_code_inherited)} inherited dead-code finding(s), but its entries ` +
+        `hold ${counted.introduced} and ${counted.inherited}. A report built from what is readable ` +
+        'would be incomplete, so none was written.',
+    );
+  }
+  return deadCode;
+}
+
+function checkRootPass(document: Record<string, unknown>, plan: PassPlan): FallowCombinedOutput {
+  if (plan.base) {
+    // An introduced-only root pass reads only the audit's dead-code section;
+    // dupes and health are not computed in this mode.
+    return {
+      kind: 'audit',
+      check: checkAuditPass(document, plan.base.mergeBase, 'root pass'),
+      dupes: null,
+      health: null,
+    };
+  }
   const combined = document as FallowCombinedOutput;
-  assertRequestsApplied(combined, changedSince, 'root pass');
+  assertRequestsApplied(combined, plan.changedSince, 'root pass');
   if (combined.check === null || typeof combined.check !== 'object') {
     throw new FallowRushError(
       'FALLOW_RUSH_ENGINE_ERROR',
@@ -304,32 +425,34 @@ function checkRootPass(
   return combined;
 }
 
-function runRootPass(
-  exec: ProcessRunner,
-  root: string,
-  changedSince: string | undefined,
-): FallowCombinedOutput {
-  return checkRootPass(
-    runFallowJson(exec, rootPassArgs(changedSince), root, 'combined'),
-    changedSince,
-  );
+function runRootPass(exec: ProcessRunner, root: string, plan: PassPlan): FallowCombinedOutput {
+  return checkRootPass(runFallowJson(exec, rootPassArgs(plan), root, rootPassKind(plan)), plan);
 }
 
-function projectPassArgs(changedSince: string | undefined): string[] {
+function projectPassArgs(plan: PassPlan): string[] {
+  // `fallow audit` takes no category filters; the categories the project
+  // pass does not own are excluded and counted in the rollup either way.
+  if (plan.base) return auditArgs(plan.base.mergeBase, 'dead-code');
   return [
     'dead-code',
     ...PROJECT_PASS_FILTER_ARGS,
-    ...(changedSince ? ['--changed-since', changedSince] : []),
+    ...(plan.changedSince ? ['--changed-since', plan.changedSince] : []),
   ];
+}
+
+function projectPassKind(plan: PassPlan): ReportKind {
+  return plan.base ? 'audit' : 'dead-code';
 }
 
 function checkProjectPass(
   document: Record<string, unknown>,
-  changedSince: string | undefined,
+  plan: PassPlan,
   packageName: string,
 ): FallowDeadCodeOutput {
+  const where = `project pass for "${packageName}"`;
+  if (plan.base) return checkAuditPass(document, plan.base.mergeBase, where);
   const deadCode = document as FallowDeadCodeOutput;
-  assertRequestsApplied(deadCode, changedSince, `project pass for "${packageName}"`);
+  assertRequestsApplied(deadCode, plan.changedSince, where);
   return deadCode;
 }
 
@@ -337,13 +460,53 @@ function runProjectPass(
   exec: ProcessRunner,
   projectDir: string,
   packageName: string,
-  changedSince: string | undefined,
+  plan: PassPlan,
 ): FallowDeadCodeOutput {
   return checkProjectPass(
-    runFallowJson(exec, projectPassArgs(changedSince), projectDir, 'dead-code'),
-    changedSince,
+    runFallowJson(exec, projectPassArgs(plan), projectDir, projectPassKind(plan)),
+    plan,
     packageName,
   );
+}
+
+/** A full commit id, as `git merge-base` prints it (SHA-1 or SHA-256). */
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * Resolve `--base` to the commit an introduced-only run compares against:
+ * `git merge-base <ref> HEAD`, so commits that landed on the base branch
+ * after this branch forked are not read as this change's. A ref git cannot
+ * resolve, or a history too shallow to hold the merge base, exits 2 before
+ * any pass runs.
+ */
+function resolveBase(exec: ProcessRunner, root: string, ref: string): BaseComparison {
+  const refuse = (why: string): never => {
+    throw new FallowRushError(
+      'FALLOW_RUSH_REF_NOT_APPLIED',
+      `--base ${JSON.stringify(ref)} ${why}, so there is nothing to compare the change with. ` +
+        'No report was written. Fetch the ref with enough history to reach the commit this branch ' +
+        'started from (a shallow clone needs full history), or pass a different --base.',
+    );
+  };
+  if (ref.trim() === '') refuse('is empty');
+  if (ref.startsWith('-')) refuse('is not a git ref (it starts with "-")');
+  const result = exec('git', ['merge-base', ref, 'HEAD'], root);
+  const mergeBase = result.stdout.trim();
+  if (result.error || result.status !== 0 || !COMMIT_ID.test(mergeBase)) {
+    const said = clip(result.stderr || result.error?.message || '');
+    refuse(`has no merge base with HEAD${said ? ` (git: ${said})` : ''}`);
+  }
+  return { ref, mergeBase };
+}
+
+function passPlan(exec: ProcessRunner, root: string, options: ScanOptions): PassPlan {
+  if (options.base !== undefined && options.changedSince !== undefined) {
+    throw new RangeError('--base and --changed-since cannot be combined');
+  }
+  return {
+    changedSince: options.changedSince,
+    base: options.base === undefined ? undefined : resolveBase(exec, root, options.base),
+  };
 }
 
 const LIST_FILES_ARGS = ['list', '--files'];
@@ -429,6 +592,7 @@ function finishRollup(
   narrowed: boolean,
   passes: {
     gitSha: string;
+    plan: PassPlan;
     rootPass: FallowCombinedOutput;
     projectPasses: Map<string, FallowDeadCodeOutput>;
     rootFiles: Set<string> | undefined;
@@ -438,6 +602,7 @@ function finishRollup(
     fallowVersion: fallowVersion(),
     gitSha: passes.gitSha,
     changedSince: options.changedSince ?? null,
+    base: passes.plan.base ?? null,
     projectsFilter: narrowed ? [...options.projects!].toSorted() : null,
     projects: repo.projects,
     rootPass: passes.rootPass,
@@ -488,15 +653,16 @@ export function scan(
   exec: ProcessRunner = runProcess,
 ): Rollup {
   const { narrowed, selected } = selectProjects(repo, options);
+  const plan = passPlan(exec, repo.rushJsonFolder, options);
 
-  const rootPass = runRootPass(exec, repo.rushJsonFolder, options.changedSince);
+  const rootPass = runRootPass(exec, repo.rushJsonFolder, plan);
 
   const projectPasses = new Map<string, FallowDeadCodeOutput>();
   for (const project of selected) {
     const projectDir = containedProjectDir(repo.rushJsonFolder, project);
     projectPasses.set(
       project.packageName,
-      runProjectPass(exec, projectDir, project.packageName, options.changedSince),
+      runProjectPass(exec, projectDir, project.packageName, plan),
     );
   }
   // Root-config fidelity needs the root's file set only when some project
@@ -507,6 +673,7 @@ export function scan(
 
   return finishRollup(repo, options, narrowed, {
     gitSha: gitSha(exec, repo.rushJsonFolder),
+    plan,
     rootPass,
     projectPasses,
     rootFiles,
@@ -587,6 +754,10 @@ export async function scanPooled(
 ): Promise<Rollup> {
   const { narrowed, selected } = selectProjects(repo, options);
   const projectDirs = selected.map((project) => containedProjectDir(repo.rushJsonFolder, project));
+  const gitExec = pool.gitExec ?? runProcess;
+  // A --base fallow could not compare with refuses before the engine is
+  // verified or any pass runs.
+  const plan = passPlan(gitExec, repo.rushJsonFolder, options);
   const engine = pool.engine ?? resolveNativeEngine();
   const exec = pool.exec ?? runProcessAsync;
   const timeoutMs = pool.passTimeoutMs ?? DEFAULT_PASS_TIMEOUT_MS;
@@ -604,21 +775,17 @@ export async function scanPooled(
     );
 
   const root = repo.rushJsonFolder;
-  const changedSince = options.changedSince;
-  const rootPass = checkRootPass(
-    await run(rootPassArgs(changedSince), root, 'combined'),
-    changedSince,
-  );
+  const rootPass = checkRootPass(await run(rootPassArgs(plan), root, rootPassKind(plan)), plan);
 
   const outputs = await runPool(selected, concurrency, async (project) => {
     const index = selected.indexOf(project);
     return checkProjectPass(
       await run(
-        [...projectPassArgs(changedSince), ...POOLED_PROJECT_ARGS],
+        [...projectPassArgs(plan), ...POOLED_PROJECT_ARGS],
         projectDirs[index]!,
-        'dead-code',
+        projectPassKind(plan),
       ),
-      changedSince,
+      plan,
       project.packageName,
     );
   });
@@ -631,7 +798,8 @@ export async function scanPooled(
     : undefined;
 
   return finishRollup(repo, options, narrowed, {
-    gitSha: gitSha(pool.gitExec ?? runProcess, root),
+    gitSha: gitSha(gitExec, root),
+    plan,
     rootPass,
     projectPasses,
     rootFiles,

@@ -99,14 +99,24 @@ beforeAll(() => {
   git(root, ['init', '-q']);
   git(root, ['add', '-A']);
   git(root, ['commit', '-qm', 'base']);
-  // A second commit, so --changed-since HEAD~1 has a non-empty scope.
+  // A second commit, so --changed-since HEAD~1 has a non-empty scope and
+  // --base HEAD~1 has findings to attribute in both passes: an orphan file
+  // (root pass) and a dependency p3 declares and never imports (project pass).
   for (const i of [3, 7]) {
     fs.appendFileSync(
       path.join(root, `projects/p${i}/src/index.js`),
       `export function later${i}() {\n  return ${i};\n}\n`,
     );
   }
-  git(root, ['commit', '-qam', 'change p3 and p7']);
+  write('projects/p7/src/orphan.js', 'export const orphan = 7;\n');
+  const p3Manifest = path.join(root, 'projects/p3/package.json');
+  const p3 = JSON.parse(fs.readFileSync(p3Manifest, 'utf8')) as {
+    dependencies: Record<string, string>;
+  };
+  p3.dependencies['is-even'] = '1.0.0';
+  write('projects/p3/package.json', p3);
+  git(root, ['add', '-A']);
+  git(root, ['commit', '-qm', 'change p3 and p7']);
   repo = findRushRepo(root);
 }, 60_000);
 
@@ -139,6 +149,7 @@ describe('pooled scan parity with the serial reference (real fallow)', () => {
   const cases: Array<[string, ScanOptions]> = [
     ['whole repository', {}],
     ['--changed-since HEAD~1', { changedSince: 'HEAD~1' }],
+    ['--base HEAD~1', { base: 'HEAD~1' }],
     ['--project p3 p7', { projects: ['p7', 'p3'] }],
   ];
 
@@ -163,7 +174,8 @@ describe('pooled scan parity with the serial reference (real fallow)', () => {
   it('the comparison is not vacuous: the whole-repository report exercises every path', async () => {
     const rollup = await scanPooled(repo, {}, { concurrency: 4 });
     expect(rollup.monorepo.byType).toMatchObject({
-      'unused-dependency': PROJECTS,
+      // One per project, and is-even, which the second commit adds to p3.
+      'unused-dependency': PROJECTS + 1,
       'unused-dev-dependency': PROJECTS / 2,
       'unused-optional-dependency': 4,
       'unlisted-dependency': 6,
@@ -172,5 +184,19 @@ describe('pooled scan parity with the serial reference (real fallow)', () => {
     expect(rollup.monorepo.accounting.projectPasses.excluded).toBeGreaterThanOrEqual(2);
     const p3 = rollup.projects.find((p) => p.project === 'p3')!;
     expect(p3.findings.map((f) => f.detail).join('\n')).not.toMatch(/lodash|leftpad-missing/);
+  }, 120_000);
+
+  it('the --base comparison is not vacuous: it reports what HEAD~1..HEAD adds, and only that', async () => {
+    const rollup = await scanPooled(repo, { base: 'HEAD~1' }, { concurrency: 4 });
+    const details = rollup.projects.flatMap((p) =>
+      p.findings.map((f) => `${p.project} ${f.type} ${f.path} ${f.detail}`),
+    );
+    expect(details.toSorted()).toEqual([
+      expect.stringMatching(/^p3 unused-dependency .*is-even/),
+      expect.stringMatching(/^p7 unused-file projects\/p7\/src\/orphan\.js/),
+    ]);
+    // p3's chalk-unlisted import and its other unused dependencies were there
+    // at HEAD~1: seen, counted, not reported.
+    expect(rollup.monorepo.accounting.projectPasses.inherited).toBeGreaterThan(0);
   }, 120_000);
 });
