@@ -3,9 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "dependencies": {
-    "@butshouldwe/rush-config-plugin": "file:../../../../tmp/butshouldwe-rush-config-plugin-0.3.0.tgz",
-    "@butshouldwe/rush-sbom-plugin": "file:../../../../tmp/butshouldwe-rush-sbom-plugin-0.2.0.tgz",
-    "@butshouldwe/rush-fallow-plugin": "file:../../../../tmp/butshouldwe-rush-fallow-plugin-0.3.0.tgz",
-    "@butshouldwe/rush-worktree-plugin": "file:../../../../tmp/butshouldwe-rush-worktree-plugin-0.4.0.tgz"
+    "@butshouldwe/rush-config-plugin": "file:../../../../tmp/butshouldwe-rush-config-plugin.tgz",
+    "@butshouldwe/rush-sbom-plugin": "file:../../../../tmp/butshouldwe-rush-sbom-plugin.tgz",
+    "@butshouldwe/rush-fallow-plugin": "file:../../../../tmp/butshouldwe-rush-fallow-plugin.tgz",
+    "@butshouldwe/rush-worktree-plugin": "file:../../../../tmp/butshouldwe-rush-worktree-plugin.tgz"
   }
 }

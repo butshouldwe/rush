@@ -38,6 +38,8 @@ jobs:
       - run: node common/scripts/install-run-rush.js install
       - name: Public npm release regression tests
         run: node --test scripts/release-npm.test.mjs
+      - name: Version bump script and workflow policy
+        run: node --test scripts/version-bump.test.mjs
       - name: Verify public exporter copies
         run: sha256sum --strict -c .public-export-source
       - name: Install gitleaks (pinned, checksum-verified)
