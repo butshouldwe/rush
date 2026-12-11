@@ -11,6 +11,7 @@ import {
   type EditEffects,
 } from './index.js';
 import { parseJson, readJson } from './json.js';
+import type { EvaluatedTarget, RushLibModule } from './types.js';
 import { Predicate } from 'effect';
 
 const authorCommands = [
@@ -129,6 +130,8 @@ export interface RunContext {
    * `rush.json` is used. An explicit `--root` overrides both.
    */
   readonly repoRoot?: string;
+  /** The Rush API that checks the built-in `rush:` domains: under `rush`, the running Rush. */
+  readonly rushLib?: RushLibModule;
 }
 function checkPlannedResult(file: string | undefined, plan: unknown): void {
   if (!file || !Predicate.isObject(plan)) return;
@@ -163,7 +166,7 @@ export async function run(argv: readonly string[], context: RunContext): Promise
   let diagnostics: readonly Diagnostic[] = [];
   let projects: string[] = [];
   let domains: string[] = [];
-  let evaluated: { project: string; domain: string }[] = [];
+  let evaluated: EvaluatedTarget[] = [];
   let repositoryWide = false;
   let effects: EditEffects = { applied: [], failed: [], unattempted: [], unknown: [] };
   try {
@@ -241,7 +244,10 @@ export async function run(argv: readonly string[], context: RunContext): Promise
     // its candidate destinations first; thrown preflight errors stay on stdio.
     if (!authorCommands.includes(operation) && operation !== 'apply')
       resultFile = requestedResultFile;
-    const client = createClient({ root: selectedRoot });
+    const client = createClient({
+      root: selectedRoot,
+      ...(context.rushLib ? { rushLib: context.rushLib } : {}),
+    });
 
     const authorOptionKeys = [
       'request-file',
@@ -347,8 +353,8 @@ export async function run(argv: readonly string[], context: RunContext): Promise
       diagnostics = result.diagnostics;
       status = result.status;
       evaluated = result.scope.evaluated;
-      projects = [...new Set(evaluated.map((item) => item.project))].toSorted();
-      domains = [...new Set(evaluated.map((item) => item.domain))].toSorted();
+      projects = [...new Set(result.scope.evaluated.map((item) => item.project))].toSorted();
+      domains = [...new Set(result.scope.evaluated.map((item) => item.domain))].toSorted();
       if (result.status !== 'success') exitCode = result.status === 'partial' ? 4 : 2;
     } else if (operation === 'status') {
       if (!parsed.values['operation-id']) throw new Error('status requires --operation-id');

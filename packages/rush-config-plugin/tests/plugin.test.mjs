@@ -161,6 +161,19 @@ test.each(commandLine.commands.map((c) => c.name))(
   },
 );
 
+test('the Rush that loaded the plugin checks the built-in domains', async () => {
+  // Rush stores its own rush-lib in this global before it requires a plugin (RushSdk).
+  const host = { Rush: { version: '5.182.1' } };
+  globalThis.___rush___rushLibModule = host;
+  try {
+    const { session, calls } = tapped();
+    await session.taps.get('config-validate').handler(fakeCommand('config-validate', {}));
+    expect(calls[0].context.rushLib).toBe(host);
+  } finally {
+    delete globalThis.___rush___rushLibModule;
+  }
+});
+
 test('parameters left unset add nothing to the argument array', async () => {
   const { session, calls } = tapped();
   await session.taps

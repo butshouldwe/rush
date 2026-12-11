@@ -5,6 +5,7 @@ import type {
   RushSession,
 } from '@rushstack/rush-sdk';
 import { AlreadyReportedError } from './alreadyReportedError.js';
+import { hostRushLib } from './rush-engine.js';
 import type { RunContext } from './run.js';
 
 export const PLUGIN_NAME = 'rush-config-plugin';
@@ -74,9 +75,11 @@ export function applyCommands(
         for (const longName of PARAMETERS[commandName] ?? [])
           command.getCustomParametersByLongName(longName).appendToArgList(argv);
         const run = await load();
+        const rushLib = hostRushLib();
         const exitCode = await run(argv, {
           repoRoot: rushConfiguration.rushJsonFolder,
           invokedFolder: process.cwd(),
+          ...(rushLib ? { rushLib } : {}),
         });
         if (exitCode !== 0) {
           // Rush resets the exit code when a hook returns. A thrown AlreadyReportedError keeps
