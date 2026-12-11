@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { runTreeBounded, TERM_GRACE_MS, type TreeRunResult } from './processTree.js';
 
 /** Usage/validation errors exit 2 (family contract); everything else is a
  * runtime failure (1). Same sentinel pattern as the sibling plugins. */
@@ -7,8 +8,11 @@ export class UsageError extends Error {}
 /** Per-call process settings. Both are optional, so a runner that ignores
  * them (most test doubles) stays valid. */
 export interface RunOptions {
-  /** Kill the process (SIGTERM, so git can release its lock files) after this
-   * many milliseconds; the result then carries an `ETIMEDOUT` error. */
+  /** Stop the process, together with every process it started, after this
+   * many milliseconds: SIGTERM first, so git can release its lock files, then
+   * SIGKILL for what is left {@link TERM_GRACE_MS} later. The result then
+   * carries an `ETIMEDOUT` error. On Windows only the process itself is
+   * killed. */
   timeoutMs?: number;
   /** Variables layered over the current environment for this call only. */
   env?: Record<string, string>;
@@ -36,12 +40,44 @@ export function windowsQuote(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
 }
 
+const MAX_BUFFER = 64 * 1024 * 1024;
+
+function fromTreeRun(result: TreeRunResult): ReturnType<ProcessRunner> {
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    ...(result.errorCode === undefined
+      ? {}
+      : {
+          error: Object.assign(new Error(result.errorMessage ?? result.errorCode), {
+            code: result.errorCode,
+          }),
+        }),
+  };
+}
+
 export function runProcess(
   bin: string,
   args: string[],
   cwd: string,
   options: RunOptions = {},
 ): ReturnType<ProcessRunner> {
+  // spawnSync's timeout signals the process alone; a timed-out `git fetch`
+  // can then leave its remote helper or ssh running. Off Windows, a run with
+  // a deadline goes through runTreeBounded, which stops the whole tree.
+  if (options.timeoutMs !== undefined && process.platform !== 'win32') {
+    const bounded = runTreeBounded({
+      bin,
+      args,
+      cwd,
+      env: { ...process.env, ...options.env },
+      timeoutMs: options.timeoutMs,
+      graceMs: TERM_GRACE_MS,
+      maxBuffer: MAX_BUFFER,
+    });
+    if (bounded !== undefined) return fromTreeRun(bounded);
+  }
   // On Windows, `rush` (and other npm bins) are .cmd shims that Node refuses
   // to spawn without a shell (EINVAL, since the .bat/.cmd hardening). git and
   // node are real executables and never need this. Args are pre-quoted
@@ -52,7 +88,7 @@ export function runProcess(
   const common = {
     cwd,
     encoding: 'utf8' as const,
-    maxBuffer: 64 * 1024 * 1024,
+    maxBuffer: MAX_BUFFER,
     ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
     ...(options.env === undefined ? {} : { env: { ...process.env, ...options.env } }),
   };

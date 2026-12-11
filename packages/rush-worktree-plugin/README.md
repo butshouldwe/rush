@@ -154,11 +154,14 @@ days therefore no longer seeds every worktree with stale code. The fetch
 names one branch (`git fetch origin refs/heads/main`), never prompts for
 credentials, is skipped when `FETCH_HEAD` shows that exact tip was fetched in
 the last `base.fetchMaxAgeSeconds`, and gives up after
-`base.fetchTimeoutSeconds`. A fetch that fails or times out falls back to the
-last-known `origin/main` with a warning in the report, never silently to the
-local `HEAD`. A repository with no remote uses its `HEAD`, and the report says
-so. `--base <ref>` or `base.ref` picks another base; `--base HEAD` restores the
-0.3 behaviour; `--offline` never fetches.
+`base.fetchTimeoutSeconds`. At that deadline git is stopped together with
+every process it started, such as its remote helper or `ssh`: SIGTERM first,
+so git can release its lock files, then SIGKILL for whatever is left 2 s
+later (on Windows, only git itself is stopped). A fetch that fails or times
+out falls back to the last-known `origin/main` with a warning in the report,
+never silently to the local `HEAD`. A repository with no remote uses its
+`HEAD`, and the report says so. `--base <ref>` or `base.ref` picks another
+base; `--base HEAD` restores the 0.3 behaviour; `--offline` never fetches.
 
 The new branch is created from the resolved commit ID, so it does **not**
 track the base, and pushing it never aims at the default branch. The base is
