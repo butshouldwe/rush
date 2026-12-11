@@ -9,7 +9,12 @@ import { UsageError } from './stages.js';
 // repo root, so this copy is intentionally the minimal subset.
 
 export interface RepoRoot {
+  /** The main checkout: a linked worktree's is the checkout it was added
+   * from. */
   root: string;
+  /** The checkout the start folder is in, before that mapping: a linked
+   * worktree's own folder, else the same path as `root`. */
+  checkout: string;
   /** True when rush.json sits at the root — gates the install and
    * store/cache-sharing stages; the git + agent-state stages work anywhere. */
   isRushWorkspace: boolean;
@@ -81,7 +86,12 @@ export function findRepoRoot(startDir: string): RepoRoot {
   });
   if (git.status === 0 && git.stdout.trim()) {
     const main = mainRootOf(git.stdout.trim());
-    return { root: main, isRushWorkspace: fs.existsSync(path.join(main, 'rush.json')) };
+    const checkout = canonicalSource(git.stdout.trim());
+    return {
+      root: main,
+      checkout,
+      isRushWorkspace: fs.existsSync(path.join(main, 'rush.json')),
+    };
   }
   throw new UsageError(
     `"${startDir}" is not inside a git repository's working tree — nothing to create a worktree of (worktrees are a git feature; a Rush workspace without git cannot hold them).`,

@@ -43,6 +43,7 @@ import {
   sweepRecycler,
   type BackgroundDelete,
 } from './recycler.js';
+import { describeOptionsSource, optionsSourceLines, type OptionsSource } from './optionsSource.js';
 import { canonicalSource, mainRootOf } from './rushRepo.js';
 import type { InvokingRush, RushEngineKind } from './rushEngine.js';
 import {
@@ -126,6 +127,9 @@ export interface CreateResult {
   /** True when the worktree already existed and this run repaired/completed
    * it instead of creating it (converge-by-default semantics). */
   converged: boolean;
+  /** The options file this create read: the main checkout's, from any
+   * worktree of the repository. */
+  options: OptionsSource;
   claudeSeed?: SeedResult;
   settingsCopy?: CopyResult;
   /** What a newly created branch was based on, and which input chose it.
@@ -228,7 +232,8 @@ export function createWorktree(
   // relative/trailing-slash/symlinked `--from` — or a `--from <a linked
   // worktree>` — cannot derive a wrong path or seed from a key that has no
   // entry. Idempotent on an already-canonical main checkout.
-  const from = mainRootOf(canonicalSource(options.from ?? sourceRoot));
+  const running = canonicalSource(options.from ?? sourceRoot);
+  const from = mainRootOf(running);
   // Read before any mutation: a malformed options file is a usage error, and
   // the layout decides the path everything else derives from.
   const pluginOptions = loadPluginOptions(from);
@@ -245,6 +250,7 @@ export function createWorktree(
     stages,
     ok: false,
     converged: false,
+    options: describeOptionsSource(running, from),
   };
 
   // A caller-supplied ref is always validated, even when convergence means it
@@ -539,5 +545,9 @@ export function createWorktree(
 
 export function formatReport(result: CreateResult): string {
   const verb = result.converged ? 'converged' : 'worktree';
-  return formatStageReport(`${verb} ${result.branch} → ${result.worktreePath}`, result);
+  return formatStageReport(
+    `${verb} ${result.branch} → ${result.worktreePath}`,
+    result,
+    optionsSourceLines(result.options),
+  );
 }

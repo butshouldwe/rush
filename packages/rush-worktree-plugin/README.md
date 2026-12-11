@@ -101,9 +101,12 @@ anything changes, so a misspelled opt-in never quietly means "on" or "off".
 must use the layout the worktree was created with, which the file
 guarantees and a one-off flag does not.
 
-Rush reads the same file, in the repo it runs in, when it loads the plugin:
-it is Rush's place for plugin options. Rush accepts comments in it, which
-worktree-rush then rejects with exit 2 as above. A file Rush cannot parse at
+Rush reads the same file, in the checkout it runs in, when it loads the
+plugin: it is Rush's place for plugin options. The plugin's own settings
+come from the main checkout's copy (see [Where the command
+runs](#use)), so in a linked worktree Rush checks one copy and create and
+remove apply the other; the report names the one that applied. Rush accepts
+comments in it, which worktree-rush then rejects with exit 2 as above. A file Rush cannot parse at
 all stops `rush worktree-create` and `rush worktree-remove` with Rush's own
 `Error reading` message and exit 1, before the plugin starts; the standalone
 bin reports that file with exit 2.
@@ -142,12 +145,25 @@ rush worktree-template                                     # status: commit, ver
 rush worktree-template --remove                            # delete it
 ```
 
-**Where the command runs.** Without `--from`, the source checkout is the git
-repository around the folder the command was typed in, so `rush
-worktree-create` behaves the same from any folder of the repo. Under `rush`, a
-relative `--from` resolves against the repo root (the folder holding
-`rush.json`) wherever it was typed; the standalone bin resolves it against
-its working directory.
+**Where the command runs.** Without `--from`, the command starts from the
+git repository around the folder it was typed in, so `rush worktree-create`
+behaves the same from any folder of the repo. Under `rush`, a relative
+`--from` resolves against the repo root (the folder holding `rush.json`)
+wherever it was typed; the standalone bin resolves it against its working
+directory.
+
+From a linked worktree, create and remove act from the repository's main
+checkout: new worktrees are laid out from it, and its options file applies,
+not the linked worktree's. One options file then governs every worktree, and
+create and remove always agree on the layout. The report's second line names
+the file that applied (`options: <file>`, or `options: defaults (no <file>)`
+when there is none), and `--json` carries it as `options.file` and
+`options.exists`. When the linked worktree holds an options file that the
+main checkout's does not match, or that the main checkout lacks, as on a
+branch that adopts the plugin, the report adds a `warning:` line naming both
+files (`options.warning` in `--json`). Pass the setting as a flag for that
+run (`--layout in-repo` on both create and remove), or bring the main
+checkout's file up to date.
 
 **The base.** A new branch starts from the upstream remote's default branch,
 fetched first: the current branch's upstream remote, else `origin`, else the
@@ -434,6 +450,7 @@ that reads it from there rather than from stdout. Every command that takes
 ```text
 $ worktree-rush create dogfood/json-file --offline --no-install --json-file out/create.json
 ✓ worktree dogfood/json-file → /work/.worktrees/rushstack/dogfood/json-file
+  options: defaults (no /work/rushstack/common/config/rush-plugins/rush-worktree-plugin.json)
   ✓ resolve-base                  94ms  origin/main @ d36c36bcdb… (offline: last-known ref, not fetched)
   ✓ git-worktree-add            1372ms  …
   ✓ claude-bootstrap               0ms  not opted in, nothing copied (…)
@@ -449,6 +466,8 @@ $ cat out/create.json      # trimmed
     "branch": "dogfood/json-file",
     "stages": [ { "name": "resolve-base", "ms": 93.85, "detail": "…", "ok": true }, … ],
     "ok": true,
+    "converged": false,
+    "options": { "file": "/work/rushstack/common/config/rush-plugins/rush-worktree-plugin.json", "exists": false },
     …
   }
 }
