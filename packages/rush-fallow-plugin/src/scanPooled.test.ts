@@ -1,3 +1,4 @@
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,9 @@ import {
 } from './engine.js';
 import { FallowRushError } from './errors.js';
 import {
+  descendantPids,
+  killProcessTree,
+  parseProcessTable,
   runPool,
   runProcessAsync,
   scan,
@@ -226,6 +230,95 @@ describe('runProcessAsync', () => {
     expect(result.error).toBeInstanceOf(Error);
     expect(result.stdout).toBe('');
   });
+});
+
+describe('the process tree of a killed pass', () => {
+  it('parses ps -A -o pid= -o ppid= and skips lines that are not two integers', () => {
+    expect(
+      parseProcessTable('    1     0\n  542     1\n\nPID PPID\n 43 x\n 7 1 9\n10\t542\n'),
+    ).toEqual([
+      { pid: 1, ppid: 0 },
+      { pid: 542, ppid: 1 },
+      { pid: 10, ppid: 542 },
+    ]);
+  });
+
+  it('finds every descendant, parents before children, and nothing outside the tree', () => {
+    const table = [
+      { pid: 1, ppid: 0 },
+      { pid: 100, ppid: 1 },
+      { pid: 103, ppid: 101 },
+      { pid: 101, ppid: 100 },
+      { pid: 102, ppid: 100 },
+      { pid: 104, ppid: 103 },
+      { pid: 200, ppid: 1 },
+      { pid: 201, ppid: 200 },
+    ];
+    expect(descendantPids(100, () => table)).toEqual([101, 102, 103, 104]);
+    expect(descendantPids(104, () => table)).toEqual([]);
+  });
+
+  it('stops at a pid it has already seen, and returns nothing when the table cannot be read', () => {
+    const loop = [
+      { pid: 101, ppid: 100 },
+      { pid: 100, ppid: 101 },
+    ];
+    expect(descendantPids(100, () => loop)).toEqual([101]);
+    expect(descendantPids(100, () => undefined)).toEqual([]);
+  });
+
+  it('still kills the child when the table cannot be read', async () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], {
+      stdio: 'ignore',
+    });
+    const closed = new Promise<NodeJS.Signals | null>((resolve) => {
+      child.on('close', (_status, signal) => resolve(signal));
+    });
+    killProcessTree(child, () => undefined);
+    expect(await closed).toBe('SIGKILL');
+  });
+
+  /** Whether `pid` still runs. A killed process its new parent has not reaped yet (a zombie) does
+   * not. */
+  function isRunning(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+    const stat = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {
+      encoding: 'utf8',
+    }).stdout.trim();
+    return stat !== '' && !stat.startsWith('Z');
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'at the deadline, runProcessAsync kills the processes its child started, not just the child',
+    async () => {
+      const dir = tmp('fallow-tree-');
+      const pidFile = path.join(dir, 'grandchild.pid');
+      // The child starts a grandchild that ends its own wait after 20 s, records the grandchild's
+      // pid, and then hangs. The grandchild's stdio is not the child's, as git's is not fallow's.
+      const grandchild = 'setTimeout(() => {}, 20000)';
+      const childScript = [
+        "const { spawn } = require('node:child_process');",
+        "const fs = require('node:fs');",
+        `const g = spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'ignore' });`,
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));`,
+        'setTimeout(() => {}, 20000);',
+      ].join('\n');
+      const result = await runProcessAsync(process.execPath, ['-e', childScript], dir, 2_000);
+      expect(result.timedOutAfterMs).toBe(2_000);
+      expect(fs.existsSync(pidFile), 'the child never started its grandchild').toBe(true);
+      const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+      const deadline = Date.now() + 2_000;
+      while (isRunning(pid) && Date.now() < deadline) {
+        // eslint-disable-next-line no-await-in-loop -- a poll: each check waits for the one before.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(isRunning(pid), `grandchild ${pid} outlived its killed parent`).toBe(false);
+    },
+  );
 });
 
 // Two tests here run fallow's real verifier over the whole native binary (about 50 MB). On a Node

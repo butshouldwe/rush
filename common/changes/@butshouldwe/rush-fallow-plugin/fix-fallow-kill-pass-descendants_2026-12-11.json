@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Kill a pass that runs past --pass-timeout, or past the output cap, together with the processes it started. Before, only fallow died, so a stalled `git worktree add` building a --base snapshot kept running after the scan reported FALLOW_RUSH_TIMEOUT.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

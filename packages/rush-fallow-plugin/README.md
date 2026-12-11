@@ -199,8 +199,9 @@ Semantics worth knowing:
   Windows), each with one thread and no incremental cache, so projects no
   longer get a `.fallow/` directory (the root pass still writes one at the
   repository root). Every Fallow run has a deadline (`--pass-timeout`,
-  default 600 s); a run past it is killed and the scan fails with
-  `FALLOW_RUSH_TIMEOUT`. Reports are byte-identical to the serial path: the
+  default 600 s); a run past it is killed together with the processes it
+  started, such as the `git worktree add` that builds a `--base` snapshot,
+  and the scan fails with `FALLOW_RUSH_TIMEOUT`. Reports are byte-identical to the serial path: the
   library's `scan()` is that serial reference, `scanPooled()` is what the CLI
   runs, and a test compares the two on real Fallow output.
   `bench/pooled-scan.mjs` reproduces the timing on a generated repo.

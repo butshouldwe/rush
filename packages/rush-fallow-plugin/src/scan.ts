@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type * as Fallow from 'fallow/types';
@@ -83,8 +83,107 @@ function runProcess(bin: string, args: string[], cwd: string): ProcessResult {
 /** Keep at most this much of a child's stderr; it only appears in error messages. */
 const MAX_STDERR = 1024 * 1024;
 
+/** One row of the process table. */
+export interface ProcessEntry {
+  pid: number;
+  ppid: number;
+}
+
+/** Reads the whole process table, or returns undefined when it cannot. */
+export type ProcessLister = () => ProcessEntry[] | undefined;
+
+/** Parse the output of `ps -A -o pid= -o ppid=`: one process per line, its pid
+ * and its parent's pid. A line that is not two integers is skipped. */
+export function parseProcessTable(text: string): ProcessEntry[] {
+  const entries: ProcessEntry[] = [];
+  for (const line of text.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (match) entries.push({ pid: Number(match[1]), ppid: Number(match[2]) });
+  }
+  return entries;
+}
+
+/** The default {@link ProcessLister} (POSIX). `-A` selects every process and
+ * `pid=` / `ppid=` empty the column headers, so `ps` prints no header line;
+ * macOS and procps-ng `ps` read these flags the same way. */
+function listProcesses(): ProcessEntry[] | undefined {
+  const result = spawnSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid='], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error || result.status !== 0) return undefined;
+  return parseProcessTable(result.stdout);
+}
+
+/** Every descendant of `rootPid` in one snapshot of the process table, parents
+ * before their children. Empty when the table cannot be read. */
+export function descendantPids(rootPid: number, list: ProcessLister = listProcesses): number[] {
+  const children = new Map<number, number[]>();
+  for (const { pid, ppid } of list() ?? []) {
+    const siblings = children.get(ppid);
+    if (siblings) siblings.push(pid);
+    else children.set(ppid, [pid]);
+  }
+  const found: number[] = [];
+  const seen = new Set([rootPid]);
+  let generation = [rootPid];
+  while (generation.length > 0) {
+    const next = generation
+      .flatMap((parent) => children.get(parent) ?? [])
+      .filter((pid) => !seen.has(pid));
+    for (const pid of next) seen.add(pid);
+    found.push(...next);
+    generation = next;
+  }
+  return found;
+}
+
+/**
+ * Kill `child` and every process it started. `child.kill()` alone stops only
+ * the child: fallow's own children, such as a `git worktree add` building a
+ * `--base` snapshot, would keep running after the scan has failed.
+ *
+ * The child stays in this process's group, so a Ctrl-C at the terminal still
+ * reaches the whole tree. The tree is therefore found from the process table:
+ * the child is stopped, so it cannot start another process; its descendants
+ * are listed while their parent links still lead to it; then the child and
+ * each descendant get SIGKILL. A descendant that exited after the listing is
+ * skipped. On Windows, `taskkill /T /F` walks the tree from the live child.
+ */
+export function killProcessTree(child: ChildProcess, list: ProcessLister = listProcesses): void {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  if (process.platform === 'win32') {
+    // taskkill ships in System32; start it from there by its full path.
+    const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+    const result = spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 10_000,
+    });
+    if (result.status !== 0) child.kill('SIGKILL');
+    return;
+  }
+  sendSignal(pid, 'SIGSTOP');
+  const descendants = descendantPids(pid, list);
+  child.kill('SIGKILL');
+  for (const descendant of descendants) sendSignal(descendant, 'SIGKILL');
+}
+
+/** Send `sig` to `pid`. A process that is gone (ESRCH), or that is no longer
+ * one of ours (EPERM), is left alone. */
+function sendSignal(pid: number, sig: NodeJS.Signals): void {
+  try {
+    process.kill(pid, sig);
+  } catch {
+    // Gone since the listing, or not ours: nothing to stop.
+  }
+}
+
 /** The default {@link AsyncProcessRunner}: spawn the binary directly, collect
- * stdout up to {@link MAX_BUFFER}, and SIGKILL the child at its deadline. */
+ * stdout up to {@link MAX_BUFFER}, and at its deadline kill the child and
+ * every process it started ({@link killProcessTree}). */
 export function runProcessAsync(
   command: string,
   args: string[],
@@ -104,15 +203,21 @@ export function runProcessAsync(
     let overflow = false;
     let timedOut = false;
     let spawnError: Error | undefined;
+    let killed = false;
+    const kill = (): void => {
+      if (killed) return;
+      killed = true;
+      killProcessTree(child);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGKILL');
+      kill();
     }, timeoutMs);
     child.stdout.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_BUFFER) {
         overflow = true;
-        child.kill('SIGKILL');
+        kill();
       } else {
         stdout.push(chunk);
       }
