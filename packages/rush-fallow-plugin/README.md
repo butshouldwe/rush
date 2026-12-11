@@ -185,6 +185,13 @@ Semantics worth knowing:
 - **Counting**: `monorepo.totalFindings`/`byType` count *distinct problems* -
   a cross-package cycle appears in every involved project's rollup but counts
   once at the monorepo level.
+- **Repository text in the Markdown reports**: project names, export and
+  package names, import specifiers and paths from the scanned code appear in
+  the `.md` reports as code spans; only the plugin's own words are text.
+  Escaping is not enough on its own: GitHub's file view turns a bare URL or
+  email address in text into a link even when every character is escaped, and
+  it leaves code spans alone. The JSON reports keep each value as Fallow gave
+  it.
 - **`--project` narrows** the project rollups, the aggregate counts, and the
   `--fail-on-findings` gate. The monorepo-wide sections (dupes, health,
   plumbing) and the root pass's cost are unaffected; the rollup records the
