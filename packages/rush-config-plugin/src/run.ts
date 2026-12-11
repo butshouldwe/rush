@@ -41,6 +41,7 @@ const help = `config-rush <discover|get|explain|validate|preview|apply|status|in
   --result-file <path>     New invocation-bound JSON artifact; never overwritten
   --invocation-id <id>     Caller identity to verify before consuming the artifact
   --json                  Emit one JSON envelope on stdout (direct binary only)
+  --json-file <file>      Write the JSON result to this new file; never overwritten
   --request-file <path|-> Complete multi-edit request for preview
   --plan-file <path>      Saved preview plan or successful preview envelope for apply
   --operation-id <uuid>   Read-only journal reconciliation for status
@@ -51,7 +52,8 @@ const help = `config-rush <discover|get|explain|validate|preview|apply|status|in
   --help                  Show help
 Rush commands use the config- prefix (for example config-preview, config-apply, config-status).
 init/set/unset/suppress/remove-suppression/set-version produce plans only; apply performs writes.
-Rush emits its own banners; use --result-file for CI instead of stripping stdout.
+Rush emits its own banners; use --json-file for CI instead of stripping stdout.
+--result-file <path> is a deprecated alias of --json-file, kept for one release.
 `;
 function findRoot(start: string): string {
   let current = path.resolve(start);
@@ -189,6 +191,7 @@ export async function run(argv: readonly string[], context: RunContext): Promise
         'result-file': { type: 'string' },
         'invocation-id': { type: 'string' },
         json: { type: 'boolean' },
+        'json-file': { type: 'string' },
         help: { type: 'boolean' },
       },
     });
@@ -204,9 +207,11 @@ export async function run(argv: readonly string[], context: RunContext): Promise
       throw new Error('Select exactly one supported operation; see --help');
     projects = parsed.values.project ?? [];
     domains = parsed.values.domain ?? [];
-    const requestedResultFile = parsed.values['result-file']
-      ? userPath(parsed.values['result-file'])
-      : undefined;
+    // --result-file is the deprecated name of --json-file: one output, so one of them at most.
+    if (parsed.values['json-file'] !== undefined && parsed.values['result-file'] !== undefined)
+      throw new Error('--result-file is a deprecated alias of --json-file; pass only --json-file');
+    const output = parsed.values['json-file'] ?? parsed.values['result-file'];
+    const requestedResultFile = output ? userPath(output) : undefined;
     if (requestedResultFile && fs.existsSync(requestedResultFile))
       throw new Error('Result path already exists; use a fresh invocation path');
     if (operation === 'discover' && (projects.length || domains.length || parsed.values.optional))
@@ -436,6 +441,7 @@ export async function run(argv: readonly string[], context: RunContext): Promise
     invocationId,
     operation,
     status,
+    exitCode,
     scope: { projects, domains, requested: { projects, domains }, evaluated, repositoryWide },
     data,
     diagnostics,
@@ -453,6 +459,7 @@ export async function run(argv: readonly string[], context: RunContext): Promise
       const failed = {
         ...envelope,
         status: partial ? 'partial' : 'failure',
+        exitCode: partial ? 4 : 1,
         diagnostics: [
           ...diagnostics,
           {

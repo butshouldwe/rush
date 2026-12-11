@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Add --json-file <file> to every config command: it writes the JSON result to a new file, never overwritten, and prints its path; the result now records exitCode. --result-file stays for one release as a deprecated alias of --json-file.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-config-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-config-plugin",
+  "email": "chief@butshouldwe.com"
+}

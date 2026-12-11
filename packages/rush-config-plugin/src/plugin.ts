@@ -27,7 +27,7 @@ export const VERB_ARGS: Readonly<Record<string, readonly string[]>> = {
   'config-set-version': ['set-version'],
 };
 
-const COMMON = ['--result-file', '--invocation-id', '--json'] as const;
+const COMMON = ['--result-file', '--json-file', '--invocation-id', '--json'] as const;
 const TARGET = ['--root', '--project', '--domain'] as const;
 
 /**

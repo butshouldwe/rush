@@ -328,6 +328,28 @@ describe('rush config-* run in-process through the globalPlugin API', () => {
       'DUPLICATE_KEY',
     ]);
   });
+
+  it('writes --json-file while Rush prints its banner, and the file parses alone', () => {
+    const jsonFile = file('discover-json-file.json');
+    // No --quiet: stdout carries Rush's banner as well as the plugin's own lines.
+    const result = rush([
+      'config-discover',
+      '--json-file',
+      jsonFile,
+      '--invocation-id',
+      'json-file',
+    ]);
+    expectOk(result, 'rush config-discover --json-file');
+    expect(result.stdout).toMatch(/Rush Multi-Project Build Tool/);
+    expect(result.stdout).toContain(`Result: ${jsonFile}\n`);
+    expect(readJson<ResultEnvelope & { exitCode: number }>(jsonFile)).toMatchObject({
+      invocationId: 'json-file',
+      operation: 'discover',
+      status: 'success',
+      exitCode: 0,
+      data: expect.objectContaining({ projects: expect.any(Array) }),
+    });
+  });
 });
 
 describe('plugin loading', () => {

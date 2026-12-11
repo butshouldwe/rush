@@ -33,14 +33,16 @@ Commands:
 
 ```text
 rush config-discover
-rush config-get --project @example/app --domain tool --result-file ./result.json --invocation-id ci-step-123
+rush config-get --project @example/app --domain tool --json-file ./result.json --invocation-id ci-step-123
 rush config-explain --project @example/app --domain tool
 rush config-validate --project @example/app
 ```
 
-Rush adds banners to stdout. CI must use a fresh `--result-file`, check the command exit, verify `resultVersion`, `invocationId`, `scope` and `status`, then consume `data`. The command refuses an existing output path. Parent directories must exist. No banner stripping or stale-success fallback.
+Rush adds banners to stdout. CI must use a fresh `--json-file <file>`, check the command exit, verify `resultVersion`, `invocationId`, `scope` and `status`, then consume `data`. The file also records `exitCode`, the code the command exits with. The command refuses an existing output path and prints `Result: <file>`. Parent directories must exist. No banner stripping or stale-success fallback. `--json` stays an on/off switch for JSON on stdout, as in Rush's own commands.
 
-The installed `config-rush` binary accepts the read commands `discover`, `get`, `explain`, `validate`, the authoring commands `preview`, `apply`, `status`, `init`, `set`, `unset`, `suppress`, `remove-suppression`, `set-version`, and `--json` for one clean JSON result envelope. It searches the invoking folder's ancestors for `rush.json` unless `--root` is explicit; user-supplied paths (`--root`, `--request-file`, `--plan-file`, `--document-file`, `--result-file`) resolve against `RUSH_INVOKED_FOLDER` when a Rush shell command sets it, else the process cwd. Through `rush config-*`, the repository comes from Rush and paths resolve against the folder where `rush` was typed. The exit codes below are the same either way: `rush config-*` exits with the code the command reports. `get` and `explain` require exactly one exact project name and domain; `validate` accepts repeated selections. No fuzzy identity or alias resolution. Exit 0 is success, 2 is usage/configuration failure, 3 is a retryable precondition failure before any write (`STALE_PREVIEW`, `WRITER_BUSY`, `INPUT_CHANGED`, `JOURNAL_LIMIT`), 4 is partial or uncertain application (including a precondition failure detected after the journal recorded intent), and 1 is an unexpected execution or result-publication failure before any known configuration write, including a system error other than absence (for example `EACCES`) while reading a request, plan or document file. Empty validation selections fail unless the caller explicitly sets `allowEmpty` / `--allow-empty`.
+`--result-file <path>` is a deprecated alias of `--json-file`, kept for one release: it writes the same file. Passing both is a usage error.
+
+The installed `config-rush` binary accepts the read commands `discover`, `get`, `explain`, `validate`, the authoring commands `preview`, `apply`, `status`, `init`, `set`, `unset`, `suppress`, `remove-suppression`, `set-version`, and `--json` for one clean JSON result envelope. It searches the invoking folder's ancestors for `rush.json` unless `--root` is explicit; user-supplied paths (`--root`, `--request-file`, `--plan-file`, `--document-file`, `--json-file`) resolve against `RUSH_INVOKED_FOLDER` when a Rush shell command sets it, else the process cwd. Through `rush config-*`, the repository comes from Rush and paths resolve against the folder where `rush` was typed. The exit codes below are the same either way: `rush config-*` exits with the code the command reports. `get` and `explain` require exactly one exact project name and domain; `validate` accepts repeated selections. No fuzzy identity or alias resolution. Exit 0 is success, 2 is usage/configuration failure, 3 is a retryable precondition failure before any write (`STALE_PREVIEW`, `WRITER_BUSY`, `INPUT_CHANGED`, `JOURNAL_LIMIT`), 4 is partial or uncertain application (including a precondition failure detected after the journal recorded intent), and 1 is an unexpected execution or result-publication failure before any known configuration write, including a system error other than absence (for example `EACCES`) while reading a request, plan or document file. Empty validation selections fail unless the caller explicitly sets `allowEmpty` / `--allow-empty`.
 
 ## Built-in domains: Rush's own configuration
 
@@ -309,8 +311,8 @@ Authoring is confined to registered project-local destinations. It refuses disco
 The direct binary supports the same verbs with `--json`. Rush contributes:
 
 ```text
-rush config-preview --request-file request.json --result-file preview.json --invocation-id edit-preview-1
-rush config-apply --plan-file preview.json --result-file applied.json --invocation-id edit-apply-1
+rush config-preview --request-file request.json --json-file preview.json --invocation-id edit-preview-1
+rush config-apply --plan-file preview.json --json-file applied.json --invocation-id edit-apply-1
 rush config-status --operation-id <operationId>
 ```
 
@@ -319,12 +321,12 @@ The request file contains the `EditRequest` JSON object above. `--request-file -
 Convenience verbs construct the same preview request:
 
 ```text
-rush config-init --project @example/app --domain tool --document-file complete-document.json --result-file init-plan.json
-rush config-set --project @example/app --domain tool --pointer /channel --value null --result-file set-plan.json
-rush config-unset --project @example/app --domain tool --pointer /channel --result-file unset-plan.json
-rush config-suppress --project @example/app --domain tool --pointer /addons --result-file suppress-plan.json
-rush config-remove-suppression --project @example/app --domain tool --pointer /addons --result-file unsuppress-plan.json
-rush config-set-version --project @example/app --domain tool --contract-version 2.0.0 --result-file version-plan.json
+rush config-init --project @example/app --domain tool --document-file complete-document.json --json-file init-plan.json
+rush config-set --project @example/app --domain tool --pointer /channel --value null --json-file set-plan.json
+rush config-unset --project @example/app --domain tool --pointer /channel --json-file unset-plan.json
+rush config-suppress --project @example/app --domain tool --pointer /addons --json-file suppress-plan.json
+rush config-remove-suppression --project @example/app --domain tool --pointer /addons --json-file unsuppress-plan.json
+rush config-set-version --project @example/app --domain tool --contract-version 2.0.0 --json-file version-plan.json
 ```
 
 The `--value` argument is a JSON literal (a string must include JSON quotes as well as any shell quoting). All plan/result paths must be fresh; caller-created parent directories must exist. Keep plans in an appropriate ignored/private directory: unlike journals, previews intentionally contain complete before/after configuration text. A result artifact cannot be a planned destination or occupy the writer-state directory.
@@ -337,7 +339,7 @@ The Effect writer owns its operation lifetime. Interruption aborts publication a
 
 Before the first file write, the implementation revalidates under a non-waiting cooperating-writer lock. It checks observed inputs and shared-source boundaries again before subsequent writes, advancing preconditions to the planned hash and the inode produced by its own successful writes, never adopting freshly reread destination bytes. An editor that does not honor the lock can still race the final filesystem check and publication. This is not a universal compare-and-swap guarantee.
 
-There is deliberately no repository-wide transaction. `effects` distinguishes `applied`, `failed`, `unattempted` and `unknown` targets with observed hashes. A late failure stops subsequent writes; it does not roll earlier files back. If result-file publication fails after a configuration write, the direct JSON response still carries the effects and exits 4. Human output also identifies the operation and journal.
+There is deliberately no repository-wide transaction. `effects` distinguishes `applied`, `failed`, `unattempted` and `unknown` targets with observed hashes. A late failure stops subsequent writes; it does not roll earlier files back. If publication of the `--json-file` result fails after a configuration write, the direct JSON response still carries the effects and exits 4. Human output also identifies the operation and journal.
 
 Owned file acquisition establishes descriptor cleanup immediately after open. A failed identity read triggers one bounded ownership read during cleanup, not a write retry. If identity still cannot be established, the descriptor is closed and the path is preserved with RESOURCE_CLEANUP_UNKNOWN for explicit reconciliation; an unverified replacement is never blindly deleted.
 
