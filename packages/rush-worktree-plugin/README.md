@@ -129,6 +129,7 @@ rush worktree-create --branch feat/pinned --start-point <commit>
 rush worktree-create --branch feat/big --to @my/app        # filtered install (repeatable; npm package names only, else exit 2)
 rush worktree-create --branch fix/x --no-install           # git + state bootstrap only
 rush worktree-create --branch feat/y --from /path/to/other-checkout
+rush worktree-create --branch feat/ci --json-file out/create.json   # the result as a JSON file (new path only)
 worktree-rush create feat/my-feature                       # standalone form (positional)
 
 rush worktree-remove --branch feat/my-feature              # proves against the fetched base, squash merges included
@@ -425,6 +426,52 @@ Rush prints no banner of its own when `--json` is on its command line, so
 gives the same report:
 `common/autoinstallers/<autoinstaller>/node_modules/.bin/worktree-rush create
 <branch> --json`.
+
+`--json-file <file>` writes the same result to a file instead, for a caller
+that reads it from there rather than from stdout. Every command that takes
+`--json` takes it, through `rush` and the bin alike:
+
+```text
+$ worktree-rush create dogfood/json-file --offline --no-install --json-file out/create.json
+✓ worktree dogfood/json-file → /work/.worktrees/rushstack/dogfood/json-file
+  ✓ resolve-base                  94ms  origin/main @ d36c36bcdb… (offline: last-known ref, not fetched)
+  ✓ git-worktree-add            1372ms  …
+  ✓ claude-bootstrap               0ms  not opted in, nothing copied (…)
+  total 1466ms
+Result: /work/out/create.json
+
+$ cat out/create.json      # trimmed
+{
+  "status": "success",
+  "exitCode": 0,
+  "data": {
+    "worktreePath": "/work/.worktrees/rushstack/dogfood/json-file",
+    "branch": "dogfood/json-file",
+    "stages": [ { "name": "resolve-base", "ms": 93.85, "detail": "…", "ok": true }, … ],
+    "ok": true,
+    …
+  }
+}
+```
+
+- `data` is what `--json` prints for the same run. `status` is `success` for
+  exit 0 and `failure` otherwise.
+- The file must not exist: an existing path, or one whose folder is missing,
+  is refused (exit 2) before the command does anything, and the file is never
+  overwritten. It is written whole, to a temporary file beside it that is
+  flushed and then linked into place, so a reader sees all of it or no file.
+  Its mode is what the umask gives a new file (0644 under the usual 022).
+- A relative path is from the folder the command was typed in. (Through
+  `rush`, a relative `--from` is from the repo root instead, as Rush resolved
+  it for shell commands.)
+- After the report, the command prints `Result: <file>`. With `--json` as
+  well, it prints nothing more, so stdout stays one JSON document.
+- An error in the command line itself (an unknown option, a missing branch
+  name, a refused path) writes no file. Every run past that writes one:
+  exit 0, exit 1, and exit 2 for a usage error found while running, with
+  `data: { "error": "…" }` when there is no report.
+- If the file cannot be written, the command says so on stderr and exits 1
+  (or keeps its own non-zero code).
 
 ### Non-Rush repositories
 
