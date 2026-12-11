@@ -32,12 +32,18 @@ jobs:
       - name: Scan new commits
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
           if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
-            # A new ref has no previous tip. Scan all commits reachable from it.
-            BASE=$(git hash-object -t tree -w --stdin </dev/null)
+            # A new ref has no previous tip. Scan the commits it adds to the
+            # default branch; each commit already on that branch was scanned
+            # when it was pushed there. A ref that shares no history with it
+            # gets every reachable commit scanned.
+            if ! BASE=$(git merge-base HEAD "origin/$DEFAULT_BRANCH" 2>/dev/null); then
+              BASE=$(git hash-object -t tree -w --stdin </dev/null)
+            fi
           else
             if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
               # A force-push can leave the old tip outside the fetched refs.
