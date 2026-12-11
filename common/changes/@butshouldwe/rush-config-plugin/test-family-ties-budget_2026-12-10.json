@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "",
+      "type": "none",
+      "packageName": "@butshouldwe/rush-config-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-config-plugin",
+  "email": "chief@butshouldwe.com"
+}

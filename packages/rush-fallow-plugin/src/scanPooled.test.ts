@@ -230,10 +230,9 @@ describe('runProcessAsync', () => {
 
 // Two tests here run fallow's real verifier over the whole native binary (about 50 MB). On a Node
 // without ML-DSA-65 in node:crypto (Node 22), fallow checks that signature with its bundled
-// pure-JS verifier, about four times slower; on a shared CI runner, with Rush running the other
-// suites at the same time, that has gone past vitest's 5 s default. The budget is for that path,
-// not for a hang: the verifier is synchronous, so no timeout can interrupt it.
-describe('resolveNativeEngine', { timeout: 30_000 }, () => {
+// pure-JS verifier, about four times slower: one of the reasons the family test budget in
+// vitest.config.ts is 30 s. The verifier is synchronous, so no timeout can interrupt it.
+describe('resolveNativeEngine', () => {
   it('returns the verified native binary of the pinned fallow', () => {
     const engine = resolveNativeEngine();
     expect(fs.existsSync(engine.command)).toBe(true);
