@@ -52,6 +52,8 @@ export interface PackSelection {
 }
 export interface PackResult {
   readonly evaluated: EvaluatedTarget[];
+  /** Targets in `evaluated` with no document to check: a project with no rush-project.json. */
+  readonly absent: EvaluatedTarget[];
   readonly diagnostics: Diagnostic[];
 }
 
@@ -238,7 +240,8 @@ async function checkRushProjects(
   for (const name of projects) {
     const project = rush.getProjectByName(name);
     if (!project) continue;
-    result.evaluated.push({ project: name, domain });
+    const target = { project: name, domain };
+    result.evaluated.push(target);
     const file = projectDocument(project);
     const base = { domain, project: name, ...(file ? { file } : {}) };
     const terminal = new CapturingTerminal();
@@ -277,7 +280,12 @@ async function checkRushProjects(
         severity: 'warning',
         message: warning,
       });
-    if (!configuration) continue;
+    // Rush's loader returns nothing when neither the project nor a rig has a rush-project.json.
+    // Rush treats the file as optional, so that is not a defect, but nothing was checked.
+    if (!configuration) {
+      result.absent.push(target);
+      continue;
+    }
     const conflicts = new Set<string>();
     for (const command of commands) {
       const phases = [...command.phases].filter((phase) => runs(phase, project));
@@ -452,7 +460,7 @@ export async function runRushPack(
   engine: AvailableEngine,
   selection: PackSelection,
 ): Promise<PackResult> {
-  const result: PackResult = { evaluated: [], diagnostics: [] };
+  const result: PackResult = { evaluated: [], absent: [], diagnostics: [] };
   // Rush's rush.json loader creates common/config/rush when it is missing. Validation writes
   // nothing, so it does not load a repository in which Rush has never run.
   const configFolder = path.join(root, 'common', 'config', 'rush');

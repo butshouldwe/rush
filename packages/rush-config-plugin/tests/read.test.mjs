@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { Effect, Exit, Cause } from 'effect';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cli, doc, fixture, registry, saveRegistry, scratch } from './support.mjs';
+import { cli, cliPath, doc, fixture, registry, saveRegistry, scratch } from './support.mjs';
 
 test.each([
   { allOf: [{ type: 'object', additionalProperties: true }] },
@@ -3224,6 +3224,127 @@ test('empty validation selections require explicit permission', async () => {
     valid: true,
     evaluated: [],
   });
+});
+
+/** The one-project fixture plus a project with no document and one with an invalid document. */
+function threeOutcomes() {
+  const f = fixture();
+  f.put('rush.json', {
+    rushVersion: '5.177.2',
+    pnpmVersion: '10.24.0',
+    projects: [
+      { packageName: '@example/app', projectFolder: 'apps/app' },
+      { packageName: '@example/bad', projectFolder: 'apps/bad' },
+      { packageName: '@example/lib', projectFolder: 'libs/lib' },
+    ],
+  });
+  f.put('apps/bad/package.json', { name: '@example/bad', version: '1.0.0' });
+  f.put('apps/bad/config/tool.json', doc({ channel: 7 }));
+  f.put('libs/lib/package.json', { name: '@example/lib', version: '1.0.0' });
+  return f;
+}
+
+test('validation counts every pair once: passed, failed or absent, and lists the absent ones', async () => {
+  const f = threeOutcomes();
+  const result = await f.client.validate();
+  expect(result.valid).toBe(false);
+  expect(result.counts).toEqual({ selected: 3, passed: 1, failed: 1, absent: 1 });
+  expect(result.absent).toEqual([{ project: '@example/lib', domain: 'tool' }]);
+  expect(result.diagnostics.map((d) => [d.code, d.project])).toEqual([
+    ['SCHEMA_INVALID', '@example/bad'],
+  ]);
+});
+
+test('a validation that found every document absent checked nothing, so it fails unless allowEmpty', async () => {
+  const f = fixture(),
+    reg = registry(f);
+  // A one-character typo in the registry: every project's document is now "absent".
+  reg.domains[0].projectFile = 'config/tools.json';
+  saveRegistry(f, reg);
+  const result = await f.client.validate();
+  expect(result).toMatchObject({
+    valid: false,
+    counts: { selected: 1, passed: 0, failed: 0, absent: 1 },
+    diagnostics: [
+      expect.objectContaining({
+        code: 'NOTHING_VALIDATED',
+        message: expect.stringContaining('(1 of 1)'),
+        nextAction: expect.stringContaining('projectFile'),
+      }),
+    ],
+  });
+  expect(await f.client.validate({ allowEmpty: true })).toMatchObject({
+    valid: true,
+    counts: { selected: 1, absent: 1 },
+    diagnostics: [],
+  });
+  // One present document is enough: the run checked something.
+  reg.domains[0].projectFile = 'config/tool.json';
+  saveRegistry(f, reg);
+  expect(await f.client.validate()).toMatchObject({ valid: true, counts: { passed: 1 } });
+});
+
+test('requirePresent reports each absent document as an error that names the file to create', async () => {
+  const f = threeOutcomes();
+  const result = await f.client.validate({ requirePresent: true, projects: ['@example/lib'] });
+  expect(result).toMatchObject({
+    valid: false,
+    absent: [],
+    counts: { selected: 1, passed: 0, failed: 1, absent: 0 },
+  });
+  expect(result.diagnostics).toEqual([
+    expect.objectContaining({
+      code: 'DOCUMENT_ABSENT',
+      project: '@example/lib',
+      domain: 'tool',
+      file: path.join(f.root, 'libs/lib/config/tool.json'),
+      nextAction: expect.stringContaining('config/tool.json in libs/lib'),
+    }),
+  ]);
+  // A present document is unaffected.
+  expect(
+    await f.client.validate({ requirePresent: true, projects: ['@example/app'] }),
+  ).toMatchObject({ valid: true, counts: { passed: 1 } });
+});
+
+test('a required domain whose document is absent is a failure, not an absence', async () => {
+  const f = threeOutcomes(),
+    reg = registry(f);
+  reg.domains[0].required = true;
+  saveRegistry(f, reg);
+  const result = await f.client.validate({ projects: ['@example/lib'] });
+  expect(result).toMatchObject({ valid: false, absent: [], counts: { failed: 1, absent: 0 } });
+  expect(result.diagnostics.map((d) => d.code)).toEqual(['REQUIRED_DOMAIN_MISSING']);
+});
+
+test('the CLI prints the counts, exits 2 when nothing was validated, and keeps --require-present to validate', () => {
+  const f = threeOutcomes();
+  const human = spawnSync(process.execPath, [cliPath, 'validate', '--project', '@example/lib'], {
+    cwd: f.root,
+    encoding: 'utf8',
+  });
+  expect(human.status).toBe(2);
+  expect(human.stdout).toContain('Checked 0 passed, 0 failed, 1 absent of 1 selected');
+  expect(human.stderr).toContain('NOTHING_VALIDATED');
+  const present = cli(f, ['validate', '--project', '@example/lib', '--require-present']);
+  expect(present.status).toBe(2);
+  expect(present.envelope.data.counts).toEqual({ selected: 1, passed: 0, failed: 1, absent: 0 });
+  expect(present.envelope.diagnostics.map((d) => d.code)).toEqual(['DOCUMENT_ABSENT']);
+  const allowed = cli(f, ['validate', '--project', '@example/lib', '--allow-empty']);
+  expect(allowed.status).toBe(0);
+  expect(allowed.envelope.data.absent).toEqual([{ project: '@example/lib', domain: 'tool' }]);
+  const misuse = cli(f, [
+    'get',
+    '--project',
+    '@example/app',
+    '--domain',
+    'tool',
+    '--require-present',
+  ]);
+  expect(misuse.status).toBe(2);
+  expect(misuse.envelope.diagnostics[0].message).toContain(
+    '--require-present is only valid for validate',
+  );
 });
 
 test('direct JSON mode returns a failure envelope for invalid command arguments', () => {

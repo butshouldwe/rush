@@ -80,10 +80,35 @@ export interface RushLibModule {
 export type EvaluatedTarget =
   | { project: string; domain: string }
   | { domain: string; file: string };
+/**
+ * How many selected targets reached each outcome. A target is a project/domain pair, or, for a
+ * repository-scope built-in domain, one repository file. Every target has exactly one outcome, so
+ * `selected` is `passed + failed + absent`: a run that checked nothing shows as `absent ===
+ * selected`, never as a pass with nothing behind it.
+ */
+export interface ValidationCounts {
+  /**
+   * Targets the selection named, plus one for each built-in domain that could not run at all
+   * (the running Rush lacks its loader, or refuses `rush.json`): nothing it covers was checked.
+   */
+  selected: number;
+  /** Present documents that resolved with no error and no skipped check. */
+  passed: number;
+  /**
+   * Targets with an error or a skipped check, including a required document that is absent, and
+   * built-in domains that could not run.
+   */
+  failed: number;
+  /** Documents that do not exist where the domain permits that; nothing in them was checked. */
+  absent: number;
+}
 export interface ValidationResult {
   valid: boolean;
   checks?: readonly ValidatorCheck[];
   evaluated: EvaluatedTarget[];
+  /** The targets counted in `counts.absent`. */
+  absent: EvaluatedTarget[];
+  counts: ValidationCounts;
   diagnostics: readonly Diagnostic[];
 }
 export type PathBase = 'project' | 'repository' | 'source';
