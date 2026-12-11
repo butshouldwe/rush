@@ -1294,7 +1294,8 @@ test('workflow: the token-holding job installs and builds nothing', () => {
   );
   assert.match(publish, /RELEASE_MANIFEST: \$\{\{ needs\.build\.outputs\.manifest \}\}/);
   // The dispatch input reaches the shell through env, never interpolated.
-  assert.match(publish, /^ {10}RELEASE_ACTION: \$\{\{ inputs\.action \}\}$/m);
+  // A push has no inputs and always stages.
+  assert.match(publish, /^ {10}RELEASE_ACTION: \$\{\{ inputs\.action \|\| 'stage' \}\}$/m);
   assert.doesNotMatch(code, /run:.*\$\{\{\s*inputs\./);
 });
 
@@ -1307,13 +1308,41 @@ test('workflow: stages by default, and verify runs without OIDC', () => {
   assert.doesNotMatch(build, /id-token|environment:/);
 });
 
-test('workflow: manual trigger only, dry run by default', () => {
-  assert.match(code, /^on:\n {2}workflow_dispatch:\n/m);
-  assert.doesNotMatch(
+test('workflow: triggers are dispatch and a push to main that touches a changelog; dry run by default', () => {
+  assert.match(
     code,
-    /^\s+(push|pull_request|pull_request_target|release|schedule|workflow_run):/m,
+    /^on:\n {2}push:\n {4}branches: \[main\]\n {4}paths: \['\*\*\/CHANGELOG\.json'\]\n {2}workflow_dispatch:\n/m,
   );
+  assert.doesNotMatch(code, /^\s+(pull_request|pull_request_target|release|schedule|workflow_run):/m);
   assert.match(code, /dry_run:\n(?: {8}.*\n)*? {8}default: true\n/);
+});
+
+test('workflow: a push takes its packages from `pending`, stages, and never dry-runs', () => {
+  const plan = jobBlock('plan');
+  assert.match(plan, /^ {4}permissions:\n {6}contents: read$/m);
+  assert.doesNotMatch(plan, /id-token|environment:/);
+  assert.match(plan, /node scripts\/release-npm\.mjs pending > /);
+  assert.match(plan, /^ {10}INPUT_PACKAGES: \$\{\{ inputs\.packages \}\}$/m);
+  // Nothing pending: build (and so publish) is skipped and the run is green.
+  const build = jobBlock('build');
+  assert.match(build, /^ {4}needs: plan$/m);
+  assert.match(build, /^ {4}if: \$\{\{ needs\.plan\.outputs\.packages != '' \}\}$/m);
+  assert.match(build, /^ {10}RELEASE_PACKAGES: \$\{\{ needs\.plan\.outputs\.packages \}\}$/m);
+  // inputs.dry_run is empty on a push, so the publish job's condition holds.
+  assert.match(jobBlock('publish'), /!inputs\.dry_run/);
+  assert.doesNotMatch(code, /--dry-run.*github\.event_name|github\.event_name.*--dry-run/);
+});
+
+test('workflow: a never-published name is named after the others are staged, and fails the run', () => {
+  const block = jobBlock('unpublished');
+  assert.match(block, /^ {4}needs: \[plan, build, publish\]$/m);
+  assert.match(block, /^ {4}if: \$\{\{ always\(\) && needs\.plan\.outputs\.unpublished != '' \}\}$/m);
+  assert.match(block, /^ {4}permissions: \{\}$/m);
+  assert.match(block, /scripts\/npm-new-package\.sh reserve \$UNPUBLISHED/);
+  assert.match(block, /scripts\/npm-new-package\.sh trust \$UNPUBLISHED/);
+  assert.doesNotMatch(block, /~\//);
+  assert.match(block, /^ {10}exit 1$/m);
+  assert.doesNotMatch(block, /id-token|environment:/);
 });
 
 test('workflow: no caches and every action pinned to a commit', () => {
@@ -1335,7 +1364,7 @@ test('workflow: packs the selected release packages, defaulting to order', () =>
   assert.ok(m, 'packages input not found');
   assert.deepEqual(m[1].trim().split(/\s+/), RELEASE_PACKAGES);
   const build = jobBlock('build');
-  assert.match(build, /^ {10}RELEASE_PACKAGES: \$\{\{ inputs\.packages \}\}$/m);
+  assert.match(build, /^ {10}RELEASE_PACKAGES: \$\{\{ needs\.plan\.outputs\.packages \}\}$/m);
   assert.match(build, /for p in \$RELEASE_PACKAGES/);
   assert.match(build, /invalid package path/);
   assert.match(
@@ -1364,4 +1393,68 @@ test('workflow: every release package passes its unit suite before anything is p
 
 test('workflow: the publish step leaves post-publish wait timing at its defaults', () => {
   assert.doesNotMatch(code, /RELEASE_VERIFY_(TIMEOUT|INTERVAL)_MS/);
+});
+
+// ------------------------------------------- version and verify workflows
+
+function readWorkflow(file) {
+  const text = readFileSync(join(root, '.github/workflows', file), 'utf8');
+  const stripped = text
+    .split('\n')
+    .map((l) => l.replace(/(^|\s)#.*$/, ''))
+    .join('\n');
+  return { text, code: stripped };
+}
+const versionWorkflow = readWorkflow('version.yml');
+const verifyWorkflow = readWorkflow('verify-release.yml');
+
+for (const [name, { code: wf }] of [
+  ['version.yml', versionWorkflow],
+  ['verify-release.yml', verifyWorkflow],
+  ['publish.yml', { code }],
+]) {
+  test(`${name}: top-level permissions are empty, every action is pinned, checkout keeps no credential`, () => {
+    assert.match(wf, /^permissions: \{\}$/m);
+    const uses = [...wf.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
+    assert.ok(uses.length > 0);
+    for (const u of uses) assert.match(u, /@[0-9a-f]{40}$/, `${u} is not pinned to a commit`);
+    for (const m of wf.matchAll(/uses: actions\/checkout@[0-9a-f]{40}\n((?: {8}.*\n)*)/g)) {
+      assert.match(m[1], /persist-credentials: false/);
+    }
+    assert.doesNotMatch(wf, /actions\/cache|^\s+cache:|pull_request_target/m);
+  });
+}
+
+test('verify-release.yml: daily, read-only, no OIDC, no environment, no npm credential', () => {
+  const wf = verifyWorkflow.code;
+  assert.match(wf, /^on:\n {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \*'\n {2}workflow_dispatch:\n/m);
+  assert.match(wf, /^ {4}permissions:\n {6}actions: read\n {6}contents: read\n/m);
+  assert.doesNotMatch(wf, /id-token|environment:|write|secrets\.|NPM_TOKEN|NODE_AUTH_TOKEN|registry-url:/);
+  assert.match(wf, /release-npm\.mjs verify "\$RUNNER_TEMP\/release" --staged-at "\$STAGED_AT"/);
+  assert.doesNotMatch(wf, /release-npm\.mjs (publish|pack)/);
+  assert.doesNotMatch(wf, /run:.*\$\{\{/);
+});
+
+// ------------------------------------------------- version-pr-body.mjs
+
+test('the version pull request body lists old -> new versions with their changelog lines', async () => {
+  const { renderBody } = await import('./version-pr-body.mjs');
+  assert.equal(renderBody([]), '');
+  const body = renderBody([
+    {
+      name: '@butshouldwe/alpha',
+      from: '0.1.0',
+      to: '0.2.0',
+      comments: {
+        minor: [{ comment: 'Adds a flag.' }, { comment: 'Second\nline.' }],
+        patch: [{ comment: 'Fixes a bug.' }, { comment: '' }],
+      },
+    },
+    { name: '@butshouldwe/beta', from: '0.0.0', to: '0.1.0', comments: {} },
+  ]);
+  assert.match(body, /^## @butshouldwe\/alpha: 0\.1\.0 -> 0\.2\.0$/m);
+  assert.match(body, /\*\*Minor changes\*\*\n\n- Adds a flag\.\n- Second\n {2}line\./);
+  assert.match(body, /\*\*Patches\*\*\n\n- Fixes a bug\.\n/);
+  assert.match(body, /^## @butshouldwe\/beta: 0\.0\.0 -> 0\.1\.0\n\n_No changelog lines\._$/m);
+  assert.ok(body.indexOf('Minor changes') < body.indexOf('Patches'));
 });

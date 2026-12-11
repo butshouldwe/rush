@@ -1,0 +1,79 @@
+name: Verify staged release
+
+# Daily and read-only: no OIDC, no environment, no npm credential. Takes the
+# newest Publish run whose publish job staged versions, downloads the bytes it
+# inspected, and checks the registry against them with
+# `release-npm.mjs verify --staged-at`. A version still awaiting approval is
+# fine for 48 hours; after that this goes red. Approved versions must be public
+# with the inspected bytes and provenance. Nothing staged: green.
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: verify-release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Find the latest staged release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          runs=$(gh api "repos/$GH_REPO/actions/workflows/publish.yml/runs?branch=main&status=completed&per_page=30" \
+            --jq '.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure") | .id')
+          for id in $runs; do
+            # The step that stages. A skipped publish job has no successful one.
+            at=$(gh api "repos/$GH_REPO/actions/runs/$id/jobs" --jq \
+              '[.jobs[] | select(.name == "publish") | .steps[] | select(.name == "Stage or publish inspected tarballs with OIDC" and .conclusion == "success") | .completed_at] | first // empty')
+            if [ -n "$at" ]; then
+              echo "run=$id" >> "$GITHUB_OUTPUT"
+              echo "staged_at=$at" >> "$GITHUB_OUTPUT"
+              echo "latest staged release: run $id at $at" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
+          echo "no staged release in the last 30 Publish runs on main; nothing to verify" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Download the inspected bytes
+        id: download
+        if: ${{ steps.latest.outputs.run != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ steps.latest.outputs.run }}
+        run: |
+          set -euo pipefail
+          # Artifacts expire after 7 days; a staged release that old is no longer checked.
+          if gh run download "$RUN_ID" --name npm-release --dir "$RUNNER_TEMP/release"; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the npm-release artifact of run $RUN_ID is gone (7-day retention); nothing to verify"
+          fi
+      - name: Verify against the registry
+        if: ${{ steps.download.outputs.found == 'true' }}
+        env:
+          STAGED_AT: ${{ steps.latest.outputs.staged_at }}
+        run: |
+          set -euo pipefail
+          # The manifest comes from the artifact of a run on main. A tampered
+          # one can only make this check fail, never pass.
+          RELEASE_MANIFEST="$(cat "$RUNNER_TEMP/release/manifest.json")" \
+            node scripts/release-npm.mjs verify "$RUNNER_TEMP/release" --staged-at "$STAGED_AT"
