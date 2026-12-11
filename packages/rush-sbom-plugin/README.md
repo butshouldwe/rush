@@ -306,6 +306,27 @@ output has no bound lockfile, so hashes and edges come from the current
 workspace lockfile. Two artifacts with the same `name@version` set but
 different bytes or edge topology cannot be told apart by this check.
 
+### When a default deploy is refused
+
+`rush deploy` does not copy the lockfile closure. Its extractor
+(`@rushstack/package-extractor`, read at Rush 5.182.1) starts at the deployed
+project and follows each package's own `package.json`: the keys of
+`dependencies`, `peerDependencies` and `optionalDependencies`. Unless the
+scenario sets `omitPnpmWorkaroundLinks`, it also copies, for every package it
+copies, the version pnpm hoisted under the same name. So the gate refuses a
+deploy made with a default scenario whenever hoisting replication or a package
+extension is in play, and the refusal lists each package under its class:
+
+| Class | What happens | What changes it |
+|---|---|---|
+| extension edge | The lockfile gives a package a dependency its `package.json` does not declare, as Rush's `globalPackageExtensions` adds. The deploy never copies that subtree. | No deploy scenario setting. `additionalDependenciesToInclude` applies to workspace projects only. microsoft/rushstack#6267, open, makes `rush deploy` apply `globalPackageExtensions` (it fixes microsoft/rushstack#3849); on a Rush that includes it, this class goes away. No Rush release includes it yet. |
+| optional peer | A package names a dependency only in `peerDependenciesMeta`. pnpm links it as an optional peer; the extractor does not read that field. The lockfile records the edge as optional, so the SBOM leaves the package out with a note, and the gate fails only if another edge requires it. | No deploy scenario setting. |
+| hoist replica | pnpm hoisted another version of a package's name to `common/temp/node_modules/.pnpm/node_modules`, and the extractor copied it with its dependencies, so the deploy holds versions nothing in the closure uses. | `"omitPnpmWorkaroundLinks": true` in the scenario. That also changes what ships: the deploy loses the links that let a package load a dependency it does not declare. |
+
+A package that fits no class is listed under "no known class". The usual cause
+is a deploy made from an older install: run `rush install` and `rush deploy`
+again.
+
 ## Requirements
 
 - Rush 5.172.0 or later. On older Rush, every `rush` command in the repo

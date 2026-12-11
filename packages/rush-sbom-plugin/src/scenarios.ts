@@ -74,6 +74,11 @@ const extractorMetadataSchema = z.object({
   // Every file the extractor copied, relative to the deploy folder. The
   // deployed package inventory is read from this list (generate.ts).
   files: z.array(z.string()).optional(),
+  // Every link the extractor recorded, relative to the deploy folder. A refused
+  // binding names the hoist replicas from these (unbound.ts).
+  links: z
+    .array(z.object({ kind: z.string(), linkPath: z.string(), targetPath: z.string() }))
+    .optional(),
 });
 
 function rushConfigFolder(repo: RushRepo): string {

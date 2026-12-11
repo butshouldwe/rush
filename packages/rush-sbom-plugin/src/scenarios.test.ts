@@ -254,6 +254,23 @@ describe('extractorMetadataSchema mainProjectName grammar (audit S6)', () => {
     expect(readExtractorMetadata(dir).mainProjectName).toBe('web-app');
   });
 
+  it('keeps the links rush deploy recorded, which name hoist replicas', () => {
+    const dir = path.join(tmp, 'deploy-links');
+    const links = [
+      {
+        kind: 'folderLink',
+        linkPath: 'common/temp/node_modules/.pnpm/node_modules/ms',
+        targetPath: 'common/temp/node_modules/.pnpm/ms@2.1.2/node_modules/ms',
+      },
+    ];
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'extractor-metadata.json'),
+      JSON.stringify({ mainProjectName: 'web-app', projects: [], links }),
+    );
+    expect(readExtractorMetadata(dir).links).toEqual(links);
+  });
+
   it('rejects a name containing a space, naming the value and the file', () => {
     const dir = writeMeta('web app');
     expect(() => readExtractorMetadata(dir)).toThrow(/mainProjectName.*"web app"/s);

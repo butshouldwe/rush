@@ -33,7 +33,10 @@ const INTEGRITY = `sha512-${'A'.repeat(86)}==`;
 
 /** Registry packages for {@link writeLockfile}, keyed `name@version`, with
  * their snapshot dependencies (name to version). */
-type Registry = Record<string, { dependencies?: Record<string, string> }>;
+type Registry = Record<
+  string,
+  { dependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }
+>;
 
 /** An importer section: each dependency pinned to its own version. */
 const section = (deps: Record<string, string> = {}) =>
@@ -860,5 +863,210 @@ describe('shippedProjectInfos (audit S5)', () => {
         projects: [{ projectName: 'web-app', path: 'web-app' }],
       }),
     ).toThrow(/deployed manifest.*web-app.*valid version/s);
+  });
+});
+
+/** The lines a refusal adds under its first line. */
+const lines = (message: string): string[] => message.split('\n').slice(1);
+
+/**
+ * A refused binding names why each package is on one side only. The three
+ * classes come from how rush deploy's extractor crawls (unbound.ts); each
+ * fixture plants one the way a real pnpm install and rush deploy lay it out.
+ */
+describe('generateSbom: classifying a refused binding', () => {
+  const PNPM = 'common/temp/node_modules/.pnpm';
+  const HOIST = `${PNPM}/node_modules`;
+  const storeRoot = (name: string, version: string): string =>
+    `${PNPM}/${name.replace('/', '+')}@${version}/node_modules/${name}`;
+
+  /** A registry package in the deploy, with its own package.json fields. */
+  function deployPackage(name: string, version: string, manifest: object = {}): string {
+    const root = storeRoot(name, version);
+    deployFile(`${root}/package.json`, JSON.stringify({ name, version, ...manifest }));
+    return root;
+  }
+
+  /** A link the extractor recorded, from `linkPath` to a package root. */
+  function link(linkPath: string, targetPath: string): void {
+    meta.links = [...(meta.links ?? []), { kind: 'folderLink', linkPath, targetPath }];
+  }
+
+  /** web-app depends on ms@2.1.3 and `dependencies`; the lockfile holds `registry` too. */
+  function install(dependencies: Record<string, string>, registry: Registry): void {
+    writeLockfile({
+      webDependencies: { ms: '2.1.3', ...dependencies },
+      registry: { 'ms@2.1.3': {}, ...registry },
+    });
+  }
+
+  it('extension edge: names the edge the lockfile has and package.json does not declare', () => {
+    install(
+      { logger: '6.0.0' },
+      {
+        'logger@6.0.0': { dependencies: { pretty: '4.0.0' } },
+        'pretty@4.0.0': { dependencies: { colors: '1.0.0' } },
+        'colors@1.0.0': {},
+      },
+    );
+    deployPackage('logger', '6.0.0', { dependencies: { 'fast-redact': '^3.0.0' } });
+    const message = failureOf(() => generateSbom(repo(), scenario, targetFolder, meta));
+    expect(message.split('\n')[0]).toBe(
+      'workspace dependency inventory is not bound to the selected deploy output: ' +
+        'colors@1.0.0, pretty@4.0.0 not materialized at the attested version in the selected ' +
+        'deploy output',
+    );
+    expect(lines(message)).toEqual([
+      "    extension edge, 2 not deployed: the lockfile gives a deployed package a dependency its package.json does not declare, as a package extension adds (Rush's globalPackageExtensions). rush deploy copies only what a package.json declares. No deploy scenario setting changes this.",
+      '      logger@6.0.0 -> "pretty": pretty@4.0.0, and 1 reached through it: colors@1.0.0',
+    ]);
+  });
+
+  it('optional peer: leaves it out with a note that names the class', () => {
+    install(
+      { client: '1.0.0' },
+      {
+        'client@1.0.0': { optionalDependencies: { debug: '4.0.0' } },
+        'debug@4.0.0': { dependencies: { tiny: '1.0.0' } },
+        'tiny@1.0.0': {},
+      },
+    );
+    deployPackage('client', '1.0.0', { peerDependenciesMeta: { debug: { optional: true } } });
+    const outcome = generateSbom(repo(), scenario, targetFolder, meta);
+    expect(componentRefs(outcome)).toEqual([
+      'pkg:npm/client@1.0.0',
+      'pkg:npm/lib-a@1.0.0',
+      'pkg:npm/ms@2.1.3',
+    ]);
+    expect(outcome.notes).toEqual([
+      'optional: 2 optional package(s) in the lockfile closure are not in the deploy output and ' +
+        'were left out: debug@4.0.0, tiny@1.0.0; optional peer (named only in ' +
+        'peerDependenciesMeta, which rush deploy does not read; no deploy scenario setting ' +
+        'changes this): client@1.0.0 -> "debug": debug@4.0.0, and 1 reached through it: ' +
+        'tiny@1.0.0',
+    ]);
+  });
+
+  it('optional peer: names the class when the lockfile records the edge as required', () => {
+    install(
+      { client: '1.0.0' },
+      { 'client@1.0.0': { dependencies: { debug: '4.0.0' } }, 'debug@4.0.0': {} },
+    );
+    deployPackage('client', '1.0.0', { peerDependenciesMeta: { debug: { optional: true } } });
+    const message = failureOf(() => generateSbom(repo(), scenario, targetFolder, meta));
+    expect(lines(message)).toEqual([
+      '    optional peer, 1 not deployed: a deployed package names the dependency only in peerDependenciesMeta, which rush deploy does not read. No deploy scenario setting changes this.',
+      '      client@1.0.0 -> "debug": debug@4.0.0',
+    ]);
+  });
+
+  it('hoist replica: names the hoisting folder, the dependencies copied with it and the setting', () => {
+    const axios = deployPackage('axios', '0.25.0');
+    const follow = deployPackage('follow', '1.0.0');
+    link(`${HOIST}/axios`, axios);
+    link(`${PNPM}/axios@0.25.0/node_modules/follow`, follow);
+    link(`${HOIST}/ms`, storeRoot('ms', '2.1.3'));
+    const deployWeb = path.join(tmp, 'common', 'config', 'rush', 'deploy-web.json');
+    const message = failureOf(() =>
+      generateSbom(repo(), { ...scenario, configPath: deployWeb }, targetFolder, meta),
+    );
+    expect(message.split('\n')[0]).toBe(
+      'selected deploy output contains axios@0.25.0, follow@1.0.0 that is not reported by the ' +
+        'workspace SBOM',
+    );
+    expect(lines(message)).toEqual([
+      '    hoist replica, 2 deployed outside the lockfile closure: for each package it copies, rush deploy also copies the version pnpm hoisted under that name, and its dependencies. Setting "omitPnpmWorkaroundLinks": true in common/config/rush/deploy-web.json stops these copies, and also changes what ships: the deploy loses the links that let a package load a dependency it does not declare.',
+      `      from ${HOIST}: axios@0.25.0`,
+      '      as their dependencies: follow@1.0.0 (of axios@0.25.0)',
+    ]);
+  });
+
+  it('names every class at once, each package under its own', () => {
+    install(
+      { logger: '6.0.0', client: '1.0.0' },
+      {
+        'logger@6.0.0': { dependencies: { pretty: '4.0.0' } },
+        'pretty@4.0.0': {},
+        'client@1.0.0': { optionalDependencies: { debug: '4.0.0' } },
+        'debug@4.0.0': {},
+      },
+    );
+    deployPackage('logger', '6.0.0');
+    deployPackage('client', '1.0.0', { peerDependenciesMeta: { debug: { optional: true } } });
+    link(`${HOIST}/ws`, deployPackage('ws', '8.0.0'));
+    deployPackage('stray', '1.0.0');
+    const message = failureOf(() => generateSbom(repo(), scenario, targetFolder, meta));
+    expect(message.split('\n')[0]).toBe(
+      'workspace dependency inventory is not bound to the selected deploy output: pretty@4.0.0 ' +
+        'not materialized at the attested version in the selected deploy output; selected ' +
+        'deploy output contains stray@1.0.0, ws@8.0.0 that is not reported by the workspace ' +
+        'SBOM [optional: 1 optional package(s) in the lockfile closure are not in the deploy ' +
+        'output and were left out: debug@4.0.0; optional peer (named only in ' +
+        'peerDependenciesMeta, which rush deploy does not read; no deploy scenario setting ' +
+        'changes this): client@1.0.0 -> "debug": debug@4.0.0]',
+    );
+    expect(lines(message).map((line) => line.split(':')[0])).toEqual([
+      '    extension edge, 1 not deployed',
+      '      logger@6.0.0 -> "pretty"',
+      '    hoist replica, 1 deployed outside the lockfile closure',
+      `      from ${HOIST}`,
+      '    no known class, 1',
+    ]);
+    expect(lines(message).at(-1)).toBe(
+      '    no known class, 1: stray@1.0.0. The deploy output may predate the install: run `rush install` and `rush deploy` again.',
+    );
+  });
+
+  it.each(['dependencies', 'peerDependencies', 'optionalDependencies'])(
+    'gives no class to a package whose deployed parent declares it in %s',
+    (field) => {
+      install(
+        { logger: '6.0.0' },
+        { 'logger@6.0.0': { dependencies: { pretty: '4.0.0' } }, 'pretty@4.0.0': {} },
+      );
+      deployPackage('logger', '6.0.0', { [field]: { pretty: '^4.0.0' } });
+      const message = failureOf(() => generateSbom(repo(), scenario, targetFolder, meta));
+      expect(lines(message)).toEqual([
+        '    no known class, 1: pretty@4.0.0. The deploy output may predate the install: run `rush install` and `rush deploy` again.',
+      ]);
+    },
+  );
+
+  it('gives no class to a stale deploy: a version the lockfile no longer names', () => {
+    writeLockfile({ webDependencies: { ms: '2.1.4' }, registry: { 'ms@2.1.4': {} } });
+    const message = failureOf(() => generateSbom(repo(), scenario, targetFolder, meta));
+    expect(lines(message)).toEqual([
+      '    no known class, 2: ms@2.1.4, ms@2.1.3. The deploy output may predate the install: run `rush install` and `rush deploy` again.',
+    ]);
+  });
+
+  it('control: a deploy that ships the whole closure still binds, hoist links and extension edges included', () => {
+    install(
+      { logger: '6.0.0' },
+      { 'logger@6.0.0': { dependencies: { pretty: '4.0.0' } }, 'pretty@4.0.0': {} },
+    );
+    deployPackage('logger', '6.0.0');
+    deployPackage('pretty', '4.0.0');
+    link(`${HOIST}/ms`, storeRoot('ms', '2.1.3'));
+    link(`${HOIST}/pretty`, storeRoot('pretty', '4.0.0'));
+    const outcome = generateSbom(repo(), scenario, targetFolder, meta);
+    expect(outcome.notes).toEqual([]);
+    expect(componentRefs(outcome)).toEqual([
+      'pkg:npm/lib-a@1.0.0',
+      'pkg:npm/logger@6.0.0',
+      'pkg:npm/ms@2.1.3',
+      'pkg:npm/pretty@4.0.0',
+    ]);
+  });
+
+  it('keeps the refusal when the classification itself fails', () => {
+    install({}, {});
+    const stray = deployPackage('stray', '1.0.0');
+    meta.links = [{ kind: 'folderLink', linkPath: 42 as unknown as string, targetPath: stray }];
+    const message = failureOf(() => generateSbom(repo(), scenario, targetFolder, meta));
+    expect(message.split('\n')[0]).toBe(
+      'selected deploy output contains stray@1.0.0 that is not reported by the workspace SBOM',
+    );
+    expect(lines(message)).toEqual([expect.stringMatching(/^    \(could not classify these: /)]);
   });
 });

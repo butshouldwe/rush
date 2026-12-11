@@ -13,6 +13,7 @@ import {
 import { assertDeployContained } from './scenarios.js';
 import { packageKey, packageNameOf } from './identity.js';
 import { compareOrdinal } from './order.js';
+import { optionalPeerClause, unboundReasons, type UnboundContext } from './unbound.js';
 
 export interface GenerateOutcome {
   bom: CdxBom;
@@ -347,6 +348,13 @@ function assertIdentityMatchesPath(root: string, name: string, version: string):
   }
 }
 
+interface DeployedInventory {
+  /** `name@version` of every shipped project and installed package root. */
+  keys: Set<string>;
+  /** The installed package roots of each registry `name@version`. */
+  rootsByKey: Map<string, string[]>;
+}
+
 /**
  * Build the package inventory that the selected deploy output can actually
  * evidence: the shipped workspace projects (already bound to their deployed
@@ -360,10 +368,11 @@ function deployedPackageInventory(
   targetFolder: string,
   roots: readonly string[],
   shippedProjects: WorkspaceProjectInfo[],
-): Set<string> {
+): DeployedInventory {
   const inventory = new Set(
     shippedProjects.map((project) => packageKey(project.name, project.version)),
   );
+  const rootsByKey = new Map<string, string[]>();
   for (const root of roots) {
     const relativeManifest = `${root}/package.json`;
     const manifest = assertDeployContained(
@@ -393,9 +402,44 @@ function deployedPackageInventory(
     assertIdentityMatchesPath(root, pkg.name, pkg.version);
     // Two roots may declare the same name@version: pnpm deploys one copy per
     // peer resolution (`name@version_peer...`). Each already matched its path.
-    inventory.add(packageKey(pkg.name, pkg.version));
+    const key = packageKey(pkg.name, pkg.version);
+    inventory.add(key);
+    rootsByKey.set(key, [...(rootsByKey.get(key) ?? []), root]);
   }
-  return inventory;
+  return { keys: inventory, rootsByKey };
+}
+
+/** The `name@version` of every component the SBOM attests, the root included. */
+function attestedKeys(bom: CdxBom): Set<string> {
+  const attested = new Set<string>();
+  for (const component of [bom.metadata?.component, ...(bom.components ?? [])]) {
+    if (component && typeof component.version === 'string')
+      attested.add(packageKey(packageNameOf(component), component.version));
+  }
+  return attested;
+}
+
+/** The deployed package.json of each registry `name@version`, read once. */
+function manifestReader(
+  targetFolder: string,
+  rootsByKey: ReadonlyMap<string, readonly string[]>,
+): UnboundContext['manifestOf'] {
+  const cache = new Map<string, Record<string, unknown>>();
+  return (key) => {
+    const root = rootsByKey.get(key)?.[0];
+    if (root === undefined) return {};
+    let manifest = cache.get(key);
+    if (!manifest) {
+      const file = assertDeployContained(
+        targetFolder,
+        `${root}/package.json`,
+        `the package root ${JSON.stringify(root)}`,
+      );
+      manifest = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+      cache.set(key, manifest);
+    }
+    return manifest;
+  };
 }
 
 /**
@@ -406,6 +450,7 @@ function verifyDeployedDependencyInventory(
   bom: CdxBom,
   deployed: ReadonlySet<string>,
   notes: readonly string[],
+  explain: (bound: Set<string>, missing: Set<string>, extra: Set<string>) => string[],
 ): void {
   const attested = new Set<string>();
   const unverifiable = new Set<string>();
@@ -436,7 +481,18 @@ function verifyDeployedDependencyInventory(
       `selected deploy output contains ${unreported.toSorted(compareOrdinal).join(', ')} ` +
         `that is not reported by the workspace SBOM`,
     );
-  if (problems.length > 0) throw new Error(problems.join('; ') + bracketed(notes));
+  if (problems.length === 0) return;
+  const bound = new Set([...attested].filter((key) => !unverifiable.has(key)));
+  let reasons: string[];
+  try {
+    reasons = explain(bound, unverifiable, new Set(unreported));
+  } catch (err) {
+    // The refusal stands either way; an explanation that fails must not hide it.
+    reasons = [`(could not classify these: ${err instanceof Error ? err.message : String(err)})`];
+  }
+  throw new Error(
+    problems.join('; ') + bracketed(notes) + reasons.map((line) => `\n    ${line}`).join(''),
+  );
 }
 
 /**
@@ -473,9 +529,9 @@ export function generateSbom(
   const packageRoots = deployedPackageRoots(targetFolder, meta);
   const rootNote = rootSourceNote(packageRoots);
   const notes = rootNote ? [rootNote] : [];
-  let deployed: Set<string>;
+  let inventory: DeployedInventory;
   try {
-    deployed = deployedPackageInventory(targetFolder, packageRoots.roots, projects);
+    inventory = deployedPackageInventory(targetFolder, packageRoots.roots, projects);
   } catch (err) {
     throw new Error(`${err instanceof Error ? err.message : String(err)}${bracketed(notes)}`, {
       cause: err,
@@ -487,21 +543,37 @@ export function generateSbom(
     mainProject,
     projects.map((project) => project.name),
   );
+  const deployed = inventory.keys;
+  const lockfile = readWorkspaceLockfile(repo, subspace);
   const { bom, skippedOptional } = buildLockfileBom({
-    lockfile: readWorkspaceLockfile(repo, subspace),
+    lockfile,
     mainProject,
     projects: shippedImporters(repo, projects, rushWorkspaceRoot(repo, subspace)),
     includeDevDependencies: scenario.includeDevDependencies,
     deployed,
   });
+  const unbound: UnboundContext = {
+    lockfile,
+    rootsByKey: inventory.rootsByKey,
+    links: meta.links,
+    manifestOf: manifestReader(targetFolder, inventory.rootsByKey),
+    scenarioFile: path.isAbsolute(scenario.configPath)
+      ? path.relative(repo.rushJsonFolder, scenario.configPath).split(path.sep).join('/')
+      : scenario.configPath,
+  };
   if (skippedOptional.length > 0) {
+    const bound = new Set([...attestedKeys(bom)].filter((key) => deployed.has(key)));
+    const peers = optionalPeerClause(unbound, bound, new Set(skippedOptional));
     notes.push(
       `optional: ${skippedOptional.length} optional package(s) in the lockfile closure are not ` +
-        `in the deploy output and were left out: ${listFirst(skippedOptional)}`,
+        `in the deploy output and were left out: ${listFirst(skippedOptional)}` +
+        (peers ? `; ${peers}` : ''),
     );
   }
 
-  verifyDeployedDependencyInventory(bom, deployed, notes);
+  verifyDeployedDependencyInventory(bom, deployed, notes, (bound, missing, extra) =>
+    unboundReasons(unbound, bound, missing, extra),
+  );
   const missing = missingShippedProjects(
     bom,
     mainProject,
