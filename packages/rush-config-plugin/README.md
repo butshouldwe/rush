@@ -38,7 +38,7 @@ rush config-explain --project @example/app --domain tool
 rush config-validate --project @example/app
 ```
 
-Rush adds banners to stdout. CI must use a fresh `--json-file <file>`, check the command exit, verify `resultVersion`, `invocationId`, `scope` and `status`, then consume `data`. The file also records `exitCode`, the code the command exits with. The command refuses an existing output path and prints `Result: <file>`. Parent directories must exist. No banner stripping or stale-success fallback. `--json` stays an on/off switch for JSON on stdout, as in Rush's own commands.
+Rush prints its startup banner on stdout unless `--json`, `-q` or `--quiet` is on its command line (rush-lib `RushCommandLineParser.shouldRestrictConsoleOutput()`, Rush 5.172.0 and later), so a run with `--json-file` and no `--json` shares stdout with the banner and the command's human lines. In CI, use a fresh `--json-file <file>`, check the command exit, verify `resultVersion`, `invocationId`, `scope` and `status`, then consume `data`. The file also records `exitCode`, the code the command exits with. The command refuses an existing output path and prints `Result: <file>`. Parent directories must exist. No stale-success fallback. `--json` stays an on/off switch for JSON on stdout, as in Rush's own commands.
 
 `--result-file <path>` is a deprecated alias of `--json-file`, kept for one release: it writes the same file. Passing both is a usage error.
 
