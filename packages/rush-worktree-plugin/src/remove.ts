@@ -26,6 +26,7 @@ import {
   sweepRecycler,
   type BackgroundDelete,
 } from './recycler.js';
+import { describeOptionsSource, optionsSourceLines, type OptionsSource } from './optionsSource.js';
 import { mainRootOf } from './rushRepo.js';
 import {
   formatStageReport,
@@ -211,6 +212,9 @@ export interface RemoveResult {
   layout: Layout;
   stages: Stage[];
   ok: boolean;
+  /** The options file this remove reads when it needs a setting: the main
+   * checkout's, from any worktree of the repository. */
+  options: OptionsSource;
   removalProof?: RemovalProof;
   resolvedTargetOid?: string;
   /** The resolved proof target. Absent when no proof needed one. */
@@ -253,7 +257,8 @@ export function removeWorktree(
   if (options.force && options.mergedInto !== undefined) {
     throw new UsageError('--merged-into and --force are mutually exclusive');
   }
-  const from = mainRootOf(canonicalSource(options.from ?? sourceRoot));
+  const running = canonicalSource(options.from ?? sourceRoot);
+  const from = mainRootOf(running);
   // Loaded only when needed, so an explicit --layout with --force never reads
   // the options file at all (as before).
   let pluginOptions: PluginOptions | undefined;
@@ -263,7 +268,14 @@ export function removeWorktree(
   const stages: Stage[] = [];
   const stage = makeStageRunner(stages);
 
-  const result: RemoveResult = { worktreePath, branch: options.branch, layout, stages, ok: false };
+  const result: RemoveResult = {
+    worktreePath,
+    branch: options.branch,
+    layout,
+    stages,
+    ok: false,
+    options: describeOptionsSource(running, from),
+  };
 
   // An explicit target is always resolved before even the read-only worktree
   // and branch probes. A ref that does not exist is a usage error and can
@@ -638,5 +650,9 @@ export function removeWorktree(
 }
 
 export function formatRemoveReport(result: RemoveResult): string {
-  return formatStageReport(`removed ${result.branch} (${result.worktreePath})`, result);
+  return formatStageReport(
+    `removed ${result.branch} (${result.worktreePath})`,
+    result,
+    optionsSourceLines(result.options),
+  );
 }

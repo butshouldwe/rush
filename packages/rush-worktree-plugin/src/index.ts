@@ -74,6 +74,7 @@ export {
   type ClaudeBootstrapOptions,
   type InstallOptions,
 } from './pluginOptions.js';
+export { describeOptionsSource, type OptionsSource } from './optionsSource.js';
 export { findRepoRoot, type RepoRoot } from './rushRepo.js';
 export { INSTALL_LOG, type InstallReport } from './install.js';
 export {

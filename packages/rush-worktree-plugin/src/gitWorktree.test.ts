@@ -153,6 +153,8 @@ describe('findRepoRoot from inside a linked worktree', () => {
       expect(mainRootOf(main)).toBe(main);
       const fromInside = findRepoRoot(path.join(wt));
       expect(fromInside.root).toBe(main);
+      expect(fromInside.checkout).toBe(fs.realpathSync(wt));
+      expect(findRepoRoot(main).checkout).toBe(fs.realpathSync(main));
       // deriving from inside a worktree must NOT nest .worktrees
       expect(worktreePathFor(fromInside.root, 'feat/y')).toBe(
         path.join(tmp, '.worktrees', 'repo', 'feat/y'),

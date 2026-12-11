@@ -424,7 +424,10 @@ export function cliMain(argv: string[], context: RunContext): number {
   }
 
   try {
-    const { root: sourceRoot } = findRepoRoot(from ?? context.invokedFolder);
+    // create and remove find the main checkout themselves; handing them the
+    // checkout the command runs in lets them say when its options file is not
+    // the one that applies.
+    const { checkout: sourceRoot } = findRepoRoot(from ?? context.invokedFolder);
     if (verb === 'remove') {
       const result = removeWorktree(sourceRoot, {
         branch,

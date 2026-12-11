@@ -160,9 +160,14 @@ export interface StageReport {
   ok: boolean;
 }
 
-export function formatStageReport(headline: string, result: StageReport): string {
+export function formatStageReport(
+  headline: string,
+  result: StageReport,
+  notes: readonly string[] = [],
+): string {
   const lines = [
     `${result.ok ? '✓' : '✗'} ${headline}`,
+    ...notes.map((note) => `  ${note}`),
     ...result.stages.map(
       (s) =>
         `  ${s.ok ? '✓' : '✗'} ${s.name.padEnd(24)} ${String(Math.round(s.ms)).padStart(7)}ms  ${s.detail}`,
