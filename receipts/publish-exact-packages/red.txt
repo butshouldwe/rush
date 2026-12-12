@@ -1,0 +1,7 @@
+$ PACKAGE_SELECTION_WORKFLOW=rev:dacbbc318df310f40268ed9453b531cd766acdad:.github/workflows/publish.yml python3 receipts/publish-exact-packages/dispatch-selection.py
+PASS subject: one exact package name reaches the packer alone (exit=0 packed=['packages/rush-sbom-plugin'])
+FAIL subject: the wildcard dispatch packed packages the operator did not name (exit=0 packed=packages/rush-config-plugin, packages/rush-fallow-plugin, packages/rush-operation-priority-plugin, packages/rush-oxfmt-plugin, packages/rush-sbom-plugin, packages/rush-testbed, packages/rush-worktree-plugin)
+FAIL subject: a wildcard list reaching the pack step packs nothing (exit=0 packed=packages/rush-config-plugin, packages/rush-fallow-plugin, packages/rush-operation-priority-plugin, packages/rush-oxfmt-plugin, packages/rush-sbom-plugin, packages/rush-testbed, packages/rush-worktree-plugin)
+FAILED: subject: the wildcard dispatch packed packages the operator did not name
+FAILED: subject: a wildcard list reaching the pack step packs nothing
+# exit: 1

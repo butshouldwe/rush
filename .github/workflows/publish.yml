@@ -29,7 +29,7 @@ on:
           - verify
         default: stage
       packages:
-        description: 'Space-separated package directories to release'
+        description: 'Space-separated exact package directories to release (no wildcards)'
         type: string
         default: >-
           packages/rush-config-plugin packages/rush-fallow-plugin packages/rush-sbom-plugin
@@ -66,11 +66,30 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = workflow_dispatch ]; then
+            # Exact directory names only. A glob is not an expansion here: it
+            # is refused, because expanding it would pack packages the
+            # operator did not name.
             # Word-split without globbing so the output is one clean line.
             set -f
             # shellcheck disable=SC2086
             set -- $INPUT_PACKAGES
             [ $# -gt 0 ] || { echo "no packages selected" >&2; exit 2; }
+            for p in "$@"; do
+              case "$p" in
+                packages/*) ;;
+                *) echo "invalid package path: $p" >&2; exit 2 ;;
+              esac
+              name=${p#packages/}
+              case "$name" in
+                ''|.|..|*[!A-Za-z0-9._-]*)
+                  echo "refused package selection: $p (name each directory exactly; no wildcards)" >&2
+                  exit 2 ;;
+              esac
+              if [ ! -f "$p/package.json" ]; then
+                echo "missing package: $p" >&2
+                exit 2
+              fi
+            done
             echo "packages=$*" >> "$GITHUB_OUTPUT"
             echo "unpublished=" >> "$GITHUB_OUTPUT"
             exit 0
@@ -124,10 +143,19 @@ jobs:
           RELEASE_PACKAGES: ${{ needs.plan.outputs.packages }}
         run: |
           set -euo pipefail
+          # No globbing: a wildcard that ever reaches this step must fail the
+          # exact-name check below, never expand into packages nobody named.
+          set -f
           for p in $RELEASE_PACKAGES; do
             case "$p" in
               packages/*) ;;
               *) echo "invalid package path: $p" >&2; exit 2 ;;
+            esac
+            name=${p#packages/}
+            case "$name" in
+              ''|.|..|*[!A-Za-z0-9._-]*)
+                echo "refused package selection: $p (name each directory exactly; no wildcards)" >&2
+                exit 2 ;;
             esac
             if [ ! -f "$p/package.json" ]; then
               echo "missing package: $p" >&2

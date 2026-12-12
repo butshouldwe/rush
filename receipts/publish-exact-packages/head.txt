@@ -1,0 +1,9 @@
+$ mkdir -p receipts/publish-exact-packages && git show ab7ebc524bdc42570005fd9dc016016a565c21b1:receipts/publish-exact-packages/dispatch-selection.py > receipts/publish-exact-packages/dispatch-selection.py && python3 receipts/publish-exact-packages/dispatch-selection.py
+PASS subject: one exact package name reaches the packer alone (exit=0 packed=['packages/rush-sbom-plugin'])
+PASS subject: the wildcard dispatch packed packages the operator did not name (exit=2 packed=nothing)
+PASS subject: a wildcard list reaching the pack step packs nothing (exit=2 packed=nothing)
+PASS control: one exact package name reaches the packer alone (exit=0 packed=['packages/rush-sbom-plugin'])
+FAIL control: the wildcard dispatch packed packages the operator did not name (exit=0 packed=packages/rush-config-plugin, packages/rush-fallow-plugin, packages/rush-operation-priority-plugin, packages/rush-oxfmt-plugin, packages/rush-sbom-plugin, packages/rush-testbed, packages/rush-worktree-plugin)
+FAIL control: a wildcard list reaching the pack step packs nothing (exit=0 packed=packages/rush-config-plugin, packages/rush-fallow-plugin, packages/rush-operation-priority-plugin, packages/rush-oxfmt-plugin, packages/rush-sbom-plugin, packages/rush-testbed, packages/rush-worktree-plugin)
+PASS control fails first on the marked claim: the wildcard dispatch packed packages the operator did not name
+# exit: 0
