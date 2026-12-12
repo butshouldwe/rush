@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { defaultRunner, runOxfmt, type RunRequest } from './run.js';
 import { MESSY_TS, OXFMT_INSTALLS, TIDY_TS, TestRepo, captureIo } from './testRepo.js';
-import { ExitCode, type ProcessRunner } from './types.js';
+import { ExitCode, type ProcessResult, type ProcessRunner } from './types.js';
 
 // Behaviour against real git and real oxfmt, at the supported floor and at
 // the current pin. Each test names the failure it prevents.
@@ -318,6 +318,168 @@ describe.each(OXFMT_INSTALLS)('with oxfmt $install.version ($label)', ({ install
     expect(code).toBe(ExitCode.Unformatted);
     expect(io.errLines).toContain('  apps/a.ts');
     expect(io.text()).not.toContain('outside.ts');
+  });
+});
+
+function result(status: number | null, stdout = '', stderr = ''): ProcessResult {
+  return { status, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
+}
+
+function checkStaged({ stdin, list }: { stdin?: ProcessResult; list?: ProcessResult }) {
+  return runStaged('check', { stdin, list });
+}
+
+// p.ts is partially staged and read from the index. a.ts is formatted by path.
+function runStaged(
+  mode: RunRequest['mode'],
+  { stdin, list, write }: { stdin?: ProcessResult; list?: ProcessResult; write?: ProcessResult },
+) {
+  const original = mode === 'write' ? MESSY_TS : TIDY_TS;
+  const gitWrites: (readonly string[])[] = [];
+  const exec: ProcessRunner = (bin, args, { input }) => {
+    if (bin === 'git') {
+      if (args[0] === 'rev-parse') return result(0, 'true');
+      if (args.includes('--name-only')) return result(0, stdin ? 'p.ts\0' : '');
+      if (args.includes('--cached')) {
+        const partial = stdin ? ':100644 100644 aaa bbb M\0p.ts\0' : '';
+        const full = list ? ':100644 100644 ccc ddd M\0a.ts\0' : '';
+        return result(0, partial + full);
+      }
+      if (args[0] === 'cat-file') return result(0, original);
+      if (mode === 'write' && args[0] === 'hash-object') {
+        expect(input).toEqual(stdin?.stdout);
+        gitWrites.push(args);
+        return result(0, 'eee\n');
+      }
+      if (mode === 'write' && (args[0] === 'update-index' || args.includes('add'))) {
+        gitWrites.push(args);
+        return result(0);
+      }
+    } else if (args.includes('--list-different')) {
+      return list && args.includes('a.ts') ? list : result(0); // preflight
+    } else if (stdin && args.includes('--stdin-filepath')) {
+      expect(input?.toString()).toBe(original);
+      return stdin;
+    } else if (write && args.includes('--write')) {
+      expect(args.slice(1)).toEqual(['--write', '--no-error-on-unmatched-pattern', 'a.ts']);
+      return write;
+    }
+    throw new Error('Unexpected process call: ' + args.join(' '));
+  };
+  const io = captureIo();
+  const code = runOxfmt({
+    repoRoot: '.',
+    mode,
+    scope: 'staged',
+    io,
+    exec,
+    oxfmt: { bin: 'oxfmt', version: 'test' },
+  });
+  return { code, io, gitWrites };
+}
+
+describe('staged formatter results', () => {
+  it('fails when oxfmt terminates without an exit code on a partially staged file', () => {
+    const { code, io } = checkStaged({ stdin: result(null) });
+    expect(code).toBe(ExitCode.FormatterError);
+    expect(io.text()).toContain('without an exit code');
+    expect(io.text()).not.toContain('all formatted');
+  });
+
+  it('accepts an empty staged set or unchanged stdin', () => {
+    expect(checkStaged({}).code).toBe(ExitCode.Ok);
+    expect(checkStaged({ stdin: result(0, TIDY_TS) }).code).toBe(ExitCode.Ok);
+  });
+
+  it('distinguishes an unsupported file type from a parse error on stdin', () => {
+    expect(checkStaged({ stdin: result(1) }).code).toBe(ExitCode.Ok);
+    expect(checkStaged({ stdin: result(2) }).code).toBe(ExitCode.FormatterError);
+  });
+
+  it('keeps a launch error with null status as a usage error', () => {
+    const stdin = { ...result(null), error: new Error('spawn failed') };
+    const { code, io } = checkStaged({ stdin });
+    expect(code).toBe(ExitCode.Usage);
+    expect(io.text()).toContain('spawn failed');
+  });
+
+  it('gives stdin termination precedence over a listed unformatted file', () => {
+    const list = result(1, 'a.ts\n');
+    expect(checkStaged({ list }).code).toBe(ExitCode.Unformatted);
+    const { code, io } = checkStaged({ list, stdin: result(null, 'partial file contents') });
+    expect(code).toBe(ExitCode.FormatterError);
+    expect(io.errLines.filter((line) => line.startsWith('  '))).toEqual(['  a.ts']);
+    expect(io.text()).not.toContain('partial file contents');
+  });
+
+  it('reports a path once if the batch terminates after listing it', () => {
+    const { code, io } = checkStaged({ list: result(null, './a.ts\nbatch detail\n', 'warning\n') });
+    expect(code).toBe(ExitCode.FormatterError);
+    expect(io.errLines).toContain('  a.ts');
+    expect(io.text().match(/a\.ts/g)).toHaveLength(1);
+    expect(io.text()).toContain('without an exit code');
+    expect(io.text()).toContain('batch detail');
+    expect(io.text()).toContain('warning');
+  });
+
+  it.each([null, 2])('avoids a clean write report for failed stdin (status %s)', (status) => {
+    const { code, io, gitWrites } = runStaged('write', {
+      stdin: result(status, 'partial output', 'stdin failed\n'),
+    });
+    expect(code).toBe(ExitCode.FormatterError);
+    expect(io.text()).toContain('stdin failed');
+    if (status === null) expect(io.text()).not.toContain('partial output');
+    expect(gitWrites).toEqual([]);
+    expect(io.outLines).toEqual([]);
+  });
+
+  it('leaves unsupported staged input alone in write mode', () => {
+    const { code, io, gitWrites } = runStaged('write', { stdin: result(1) });
+    expect(code).toBe(ExitCode.Ok);
+    expect(gitWrites).toEqual([]);
+    expect(io.text()).toContain('all formatted');
+  });
+
+  it.each([null, 1, 2])('does not re-stage or claim a failed write (status %s)', (status) => {
+    const { code, io, gitWrites } = runStaged('write', {
+      list: result(1, 'a.ts\n'),
+      write: result(status, 'write detail\n', 'write failed\n'),
+    });
+    expect(code).toBe(ExitCode.FormatterError);
+    expect(io.text()).toContain('write failed');
+    expect(io.text()).toContain('write detail');
+    if (status === null) expect(io.text()).toContain('without an exit code');
+    expect.soft(gitWrites).toEqual([]);
+    expect(io.outLines).toEqual([]);
+  });
+
+  it('updates only the index for a partial file when the worktree write fails', () => {
+    const { code, io, gitWrites } = runStaged('write', {
+      stdin: result(0, TIDY_TS),
+      list: result(1, 'a.ts\n'),
+      write: result(null),
+    });
+    expect(code).toBe(ExitCode.FormatterError);
+    expect(gitWrites).toEqual([
+      ['hash-object', '-w', '--stdin', '--no-filters'],
+      ['update-index', '--cacheinfo', '100644,eee,p.ts'],
+    ]);
+    expect(io.text()).toContain('formatted 1 of 2');
+    expect(io.outLines).toContain('  p.ts');
+    expect(io.text()).toContain('index only');
+    expect(io.outLines).not.toContain('  a.ts');
+  });
+
+  it('re-stages a successful worktree write even when stdin terminates', () => {
+    const { code, io, gitWrites } = runStaged('write', {
+      stdin: result(null),
+      list: result(1, 'a.ts\n'),
+      write: result(0),
+    });
+    expect(code).toBe(ExitCode.FormatterError);
+    expect(gitWrites).toEqual([['--literal-pathspecs', 'add', '--', 'a.ts']]);
+    expect(io.outLines).toEqual(['rush-oxfmt-plugin: formatted 1 of 2 file(s):', '  a.ts']);
+    expect(io.text()).toContain('without an exit code');
   });
 });
 

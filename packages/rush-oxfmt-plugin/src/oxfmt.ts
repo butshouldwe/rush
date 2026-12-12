@@ -39,7 +39,7 @@ export function resolveOxfmt(fromDir: string): OxfmtInstall {
 }
 
 export interface OxfmtResult {
-  status: number;
+  status: number | null;
   stdout: string;
   stderr: string;
 }
@@ -73,10 +73,12 @@ export class Oxfmt {
     if (result.error) {
       throw new OxfmtPluginError(`oxfmt could not run: ${result.error.message}`, ExitCode.Usage);
     }
+    // Keep termination distinct from the special cases for exit 1.
+    const stderr = result.stderr.toString('utf8');
     return {
-      status: result.status ?? 1,
+      status: result.status,
       stdout: result.stdout.toString('utf8'),
-      stderr: result.stderr.toString('utf8'),
+      stderr: result.status === null ? `oxfmt terminated without an exit code.\n${stderr}` : stderr,
       raw: result.stdout,
     };
   }
@@ -101,13 +103,16 @@ export class Oxfmt {
    * rules exclude, are skipped by oxfmt itself
    * (`--no-error-on-unmatched-pattern`), so an all-ignored batch succeeds.
    */
-  write(files: readonly string[]): { failures: OxfmtResult[] } {
+  write(files: readonly string[]): { written: string[]; failures: OxfmtResult[] } {
+    const written: string[] = [];
     const failures: OxfmtResult[] = [];
     for (const chunk of chunkArgs(files)) {
       const result = this.invoke(['--write', '--no-error-on-unmatched-pattern', ...asPaths(chunk)]);
-      if (result.status !== 0) failures.push(result);
+      // A failed batch gives no guarantee about which files were fully written.
+      if (result.status === 0) written.push(...chunk);
+      else failures.push(result);
     }
-    return { failures };
+    return { written, failures };
   }
 
   /** The files in `files` that are not formatted, plus any oxfmt failures. */
@@ -123,13 +128,17 @@ export class Oxfmt {
       // Only lines that name a file we passed count: when nothing matches,
       // oxfmt prints status lines ("No files found…", "Finished in…") on stdout.
       const requested = new Set(chunk);
-      const listed = result.stdout
-        .split(/\r?\n/)
-        .map(normalizeListedPath)
-        .filter((line) => requested.has(line));
+      const lines = result.stdout.split(/\r?\n/);
+      const listed = lines.map(normalizeListedPath).filter((line) => requested.has(line));
       unformatted.push(...listed);
       if (result.status === 0) continue;
       if (result.status === 1 && listed.length > 0) continue;
+      if (result.status === null && listed.length > 0) {
+        // Failure diagnostics echo stdout. The caller already reports the listed paths.
+        result.stdout = lines
+          .filter((line) => !requested.has(normalizeListedPath(line)))
+          .join('\n');
+      }
       failures.push(result);
     }
     return { unformatted, failures };
@@ -150,6 +159,8 @@ export class Oxfmt {
     const result = this.invoke(['--stdin-filepath', filePath], content);
     if (result.status === 0) return { kind: 'ok', output: result.raw };
     if (result.status === 1) return { kind: 'unsupported' };
+    // On termination stdout may contain a partial copy of the staged file.
+    if (result.status === null) result.stdout = '';
     return { kind: 'error', result };
   }
 }

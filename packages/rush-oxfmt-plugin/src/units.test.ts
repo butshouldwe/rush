@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { argBudget, chunkArgs } from './chunk.js';
 import { parseRawDiff } from './git.js';
 import { compileGlobs, globToRegExp } from './glob.js';
+import { Oxfmt } from './oxfmt.js';
+import type { ProcessRunner } from './types.js';
 
 describe('globToRegExp', () => {
   const cases: Array<[string, string, boolean]> = [
@@ -56,6 +58,22 @@ describe('chunkArgs', () => {
   it('uses a smaller budget on Windows, whose command line is capped at 32,767 characters', () => {
     expect(argBudget('win32')).toBeLessThan(32_767);
     expect(argBudget('linux')).toBeGreaterThan(argBudget('win32'));
+  });
+});
+
+describe('Oxfmt.write', () => {
+  it('keeps the original paths from successful batches on either side of a failed batch', () => {
+    // Force a separate middle batch without touching the filesystem.
+    const failed = 'x'.repeat(argBudget());
+    const exec: ProcessRunner = (_bin, args) => ({
+      status: args.includes(failed) ? null : 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
+    const oxfmt = new Oxfmt(exec, { bin: 'oxfmt', version: 'test' }, '.', undefined);
+    const { written, failures } = oxfmt.write(['before.ts', failed, '-after.ts']);
+    expect(failures.map((failure) => failure.status)).toEqual([null]);
+    expect(written).toEqual(['before.ts', '-after.ts']);
   });
 });
 
