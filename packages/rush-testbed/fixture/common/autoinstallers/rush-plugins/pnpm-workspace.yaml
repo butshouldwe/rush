@@ -1,16 +1,1 @@
 packages: []
-# Release-age exception for fallow 3.57.0 only, the same nine entries as
-# common/config/rush/pnpm-config.json at the repository root. Without them,
-# pnpm resolves this autoinstaller's fallow@3.57.0 while it is less than a
-# day old and writes these entries here itself, which leaves the testbed
-# dirty. Remove after 2026-12-12T15:20Z.
-minimumReleaseAgeExclude:
-  - '@fallow-cli/darwin-arm64@3.57.0'
-  - '@fallow-cli/darwin-x64@3.57.0'
-  - '@fallow-cli/linux-arm64-gnu@3.57.0'
-  - '@fallow-cli/linux-arm64-musl@3.57.0'
-  - '@fallow-cli/linux-x64-gnu@3.57.0'
-  - '@fallow-cli/linux-x64-musl@3.57.0'
-  - '@fallow-cli/win32-arm64-msvc@3.57.0'
-  - '@fallow-cli/win32-x64-msvc@3.57.0'
-  - fallow@3.57.0
