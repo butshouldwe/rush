@@ -1,0 +1,11 @@
+$ ( mkdir -p common/temp && cp -RP "$INSTALLED_TREE/common/temp/node_modules" common/temp/ && cp -RP "$INSTALLED_TREE/packages/rush-worktree-plugin/node_modules" packages/rush-worktree-plugin/ && git show b762640e570d52282c8cc084d4ac947910d85c8c:packages/rush-worktree-plugin/src/hydrate.test.ts > packages/rush-worktree-plugin/src/hydrate.test.ts ) && ( set -o pipefail; cd packages/rush-worktree-plugin && node_modules/.bin/vitest run src/hydrate.test.ts --maxWorkers=1 --no-cache --retry=0 --reporter=json | jq -er '[.numTotalTests,.numPassedTests,.numFailedTests],(.testResults[].assertionResults[]|select(.status=="failed")|.fullName)' )
+[
+  27,
+  23,
+  4
+]
+copyInstallState keeps a common node_modules created just before mkdir
+copyInstallState keeps a project node_modules created just before mkdir
+copyInstallState keeps a marker created after the caller checked for install state
+copyInstallState refuses a marker that names another checkout without deleting an existing marker
+# exit: 1
