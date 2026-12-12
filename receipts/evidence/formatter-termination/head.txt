@@ -1,0 +1,7 @@
+$ ( mkdir -p common/temp && cp -RP "$INSTALLED_TREE/common/temp/node_modules" common/temp/ && cp -RP "$INSTALLED_TREE/packages/rush-oxfmt-plugin/node_modules" packages/rush-oxfmt-plugin/ && git show 44640ab240853f789ef9a1c036efe60992124ccb:packages/rush-oxfmt-plugin/src/run.test.ts > packages/rush-oxfmt-plugin/src/run.test.ts && git show 44640ab240853f789ef9a1c036efe60992124ccb:packages/rush-oxfmt-plugin/src/units.test.ts > packages/rush-oxfmt-plugin/src/units.test.ts ) && ( set -o pipefail; cd packages/rush-oxfmt-plugin && node_modules/.bin/vitest run src/run.test.ts src/units.test.ts --maxWorkers=1 --no-cache --retry=0 --reporter=json | jq -er '[.numTotalTests,.numPassedTests,.numFailedTests],(.testResults[].assertionResults[]|select(.status=="failed")|.fullName)' )
+[
+  97,
+  97,
+  0
+]
+# exit: 0

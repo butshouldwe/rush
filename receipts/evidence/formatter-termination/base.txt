@@ -1,0 +1,18 @@
+$ ( mkdir -p common/temp && cp -RP "$INSTALLED_TREE/common/temp/node_modules" common/temp/ && cp -RP "$INSTALLED_TREE/packages/rush-oxfmt-plugin/node_modules" packages/rush-oxfmt-plugin/ && git show 44640ab240853f789ef9a1c036efe60992124ccb:packages/rush-oxfmt-plugin/src/run.test.ts > packages/rush-oxfmt-plugin/src/run.test.ts && git show 44640ab240853f789ef9a1c036efe60992124ccb:packages/rush-oxfmt-plugin/src/units.test.ts > packages/rush-oxfmt-plugin/src/units.test.ts ) && ( set -o pipefail; cd packages/rush-oxfmt-plugin && node_modules/.bin/vitest run src/run.test.ts src/units.test.ts --maxWorkers=1 --no-cache --retry=0 --reporter=json | jq -er '[.numTotalTests,.numPassedTests,.numFailedTests],(.testResults[].assertionResults[]|select(.status=="failed")|.fullName)' )
+[
+  97,
+  86,
+  11
+]
+staged formatter results fails when oxfmt terminates without an exit code on a partially staged file
+staged formatter results gives stdin termination precedence over a listed unformatted file
+staged formatter results reports a path once if the batch terminates after listing it
+staged formatter results avoids a clean write report for failed stdin (status null)
+staged formatter results avoids a clean write report for failed stdin (status 2)
+staged formatter results does not re-stage or claim a failed write (status null)
+staged formatter results does not re-stage or claim a failed write (status 1)
+staged formatter results does not re-stage or claim a failed write (status 2)
+staged formatter results updates only the index for a partial file when the worktree write fails
+staged formatter results re-stages a successful worktree write even when stdin terminates
+Oxfmt.write keeps the original paths from successful batches on either side of a failed batch
+# exit: 1
