@@ -286,7 +286,9 @@ function watchHold(): { stop: () => void; result: () => { release?: Release; hel
     const marker = log.findIndex((c) => c.pid === holder && c.phase === 'holder');
     if (marker < 0) return;
     const before = log.slice(0, marker).filter((c) => c.pid === holder).length;
-    const other = log.filter((c) => c.pid !== holder && (c.phase === 'armed' || c.phase === 'hold'));
+    const other = log.filter(
+      (c) => c.pid !== holder && (c.phase === 'armed' || c.phase === 'hold'),
+    );
     if (other.some((c) => c.add && c.phase === 'hold')) arrivedAt ??= now;
     else if (other.length >= before) waitingAt ??= now;
     let release: Release | undefined;
