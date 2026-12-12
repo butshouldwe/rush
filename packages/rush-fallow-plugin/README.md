@@ -71,6 +71,7 @@ rush fallow-report --changed-since main     # PR mode: only files changed since 
 rush fallow-report --fail-on-findings       # CI gate: exit 3 when findings exist
 rush fallow-report --base origin/main --fail-on-findings  # CI gate on what the change introduces
 rush fallow-report --json                   # rollup JSON on stdout
+rush fallow-report --fail-on-findings --json-file fallow-result.json  # the result as data, in a new file
 rush fallow-report --out reports/fallow     # override report dir (default common/temp/fallow-rush)
 rush fallow-report --concurrency 50%        # project passes at once (default: RUSH_PARALLELISM, else all cores)
 rush fallow-report --pass-timeout 120       # seconds per Fallow run before it is killed (default 600)
@@ -79,7 +80,38 @@ rush fallow-report --pass-timeout 120       # seconds per Fallow run before it i
 Run it from any folder in the repository: the scan, the default report
 directory and a relative `--out` all resolve from the repository root that
 Rush found, so a run from `projects/web-app` writes the same report to the
-same place as a run from the root.
+same place as a run from the root. A relative `--json-file` is the exception
+(see below).
+
+### The result file (`--json-file`)
+
+`--json-file <file>` writes the run result to a new file as one JSON document:
+
+```json
+{ "status": "failure", "exitCode": 3, "data": { "monorepo": { "totalFindings": 5 }, "projects": [] } }
+```
+
+`status` is `success` for exit 0 and `failure` otherwise, `exitCode` uses the
+codes below, and `data` is the rollup `--json` prints (the same document as
+`<report-dir>/monorepo.json`). When the run stops before it has a rollup (a
+usage error, a scan that fails with one of the codes below), `data` is `null`
+and `error` says why, with the code first. The command prints
+`Result: <file>`, except under `--json`, where stdout stays one JSON document.
+
+Use it for a CI step that keeps the human summary in its log. Rush reads
+`--json` as `--quiet`, so `rush fallow-report --json` prints the rollup alone;
+without it, Rush prints its startup banner on stdout and the plugin prints its
+summary there. The file holds the machine result on its own either way.
+
+- A relative path resolves from the folder you ran the command in, as
+  `rush sbom --json-file` does. `--out` resolves from the repository root
+  instead.
+- The file must be new. An existing path (a file, a folder, a link, even a
+  dangling link) is refused with exit 2 before anything runs. A file that
+  appears there while the scan works is kept, and the run exits 1 with
+  `RESULT_PUBLICATION_FAILED`.
+- It is written beside its final name, fsynced, and linked into place, so a
+  reader sees all of it or none of it. Its mode follows your umask.
 
 ### Command names (why not `rush fallow`)
 
@@ -234,10 +266,10 @@ Semantics worth knowing:
 - **Ordering**: projects, findings and unsupported categories are sorted by
   code unit (the default order of `Array.prototype.sort`), never by the
   process locale, so the same scan writes the same report on every machine.
-- **Machine consumption**: `rush fallow-report --json` is polluted by Rush's own
-  stdout banner. Pipe-friendly options: exec the autoinstaller bin directly
-  (`common/autoinstallers/rush-plugins/node_modules/.bin/fallow-rush --json`,
-  with your autoinstaller's name) or read `<report-dir>/monorepo.json`.
+- **Machine consumption**: `rush fallow-report --json` prints the rollup alone
+  on stdout, because Rush reads `--json` as `--quiet` and leaves out its
+  banner. `--json-file` (above) keeps the summary in the log and the result
+  in a file; `<report-dir>/monorepo.json` holds the same rollup.
 - **Scale**: Fallow's native binary is verified once per scan, with Fallow's
   own verifier (Ed25519, ML-DSA-65 and SHA-256, or a SHA-256 against its
   cached verdict), before any pass runs; a
@@ -265,8 +297,8 @@ Shared with `@butshouldwe/rush-sbom-plugin` - both tools use one family vocabula
 | Exit | Meaning |
 |---|---|
 | `0` | ok |
-| `1` | runtime failure: Fallow failed or returned no usable result, a pass ran past `--pass-timeout`, a pass's findings do not add up to Fallow's total, or the scan or report write failed |
-| `2` | usage/config error (bad flags or `RUSH_PARALLELISM`, outside a Rush repo, `--out`+`--report` both given, `--base`+`--changed-since` both given, scope-clobber refusal), or Fallow could not apply `--changed-since` or `--base` |
+| `1` | runtime failure: Fallow failed or returned no usable result, a pass ran past `--pass-timeout`, a pass's findings do not add up to Fallow's total, the scan or report write failed, or the `--json-file` result could not be written (`RESULT_PUBLICATION_FAILED`, whatever the run's own code was) |
+| `2` | usage/config error (bad flags or `RUSH_PARALLELISM`, outside a Rush repo, `--out`+`--report` both given, `--base`+`--changed-since` both given, scope-clobber refusal, a `--json-file` path that exists or whose folder does not), or Fallow could not apply `--changed-since` or `--base` |
 | `3` | gate tripped - `--fail-on-findings` found attributed findings (with `--base`: introduced ones) or nonempty unsupported categories |
 
 Scan failures print a stable code before the message

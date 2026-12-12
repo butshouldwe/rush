@@ -1,4 +1,4 @@
-export { run, type RunContext } from './cliMain.js';
+export { run, type RunContext, type ResultEnvelope } from './cliMain.js';
 export {
   scan,
   scanPooled,

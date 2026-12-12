@@ -39,6 +39,7 @@ const fallowRushBin = path.join(autoinstaller, 'node_modules', '.bin', 'fallow-r
 const reportDir = path.join(fixtureRoot, 'common', 'temp', 'fallow-rush');
 const subfolderOut = path.join(fixtureRoot, 'common', 'temp', 'fallow-rush-subfolder');
 const baseOut = path.join(fixtureRoot, 'common', 'temp', 'fallow-rush-base');
+const jsonFileOut = path.join(fixtureRoot, 'common', 'temp', 'fallow-rush-json-file');
 const subfolder = path.join(fixtureRoot, 'projects', 'lib-a');
 const goldenFile = path.join(testbedRoot, 'golden', 'fallow-monorepo.json');
 
@@ -62,6 +63,7 @@ beforeAll(() => {
   fs.rmSync(reportDir, { recursive: true, force: true });
   fs.rmSync(subfolderOut, { recursive: true, force: true });
   fs.rmSync(baseOut, { recursive: true, force: true });
+  fs.rmSync(jsonFileOut, { recursive: true, force: true });
   expectOk(rush(['update-autoinstaller', '--name', 'rush-plugins']), 'rush update-autoinstaller');
   expectOk(rushUpdate(), 'rush update');
 }, 600_000);
@@ -71,6 +73,7 @@ afterAll(() => {
   fs.rmSync(reportDir, { recursive: true, force: true });
   fs.rmSync(subfolderOut, { recursive: true, force: true });
   fs.rmSync(baseOut, { recursive: true, force: true });
+  fs.rmSync(jsonFileOut, { recursive: true, force: true });
 });
 
 describe('rush fallow-report through the globalPlugin API', () => {
@@ -130,6 +133,28 @@ describe('rush fallow-report through the globalPlugin API', () => {
     const result = rush(['fallow-report', '--fail-on-findings']);
     expect(result.status).toBe(3);
     expect(`${result.stdout}${result.stderr}`).not.toContain(SHELL_FAILURE);
+  });
+
+  it("with --json-file and Rush's banner on stdout, the file holds the rollup", () => {
+    const file = path.join(scratch, 'json-file-result.json');
+    const args = ['fallow-report', '--fail-on-findings', '--out', jsonFileOut, '--json-file', file];
+    const result = rush(args);
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(3);
+    expect(stripVTControlCharacters(result.stdout)).toContain('Rush Multi-Project Build Tool');
+    expect(result.stdout).toContain(`Result: ${file}\n`);
+    const envelope = readJson<{ status: string; exitCode: number; data: unknown }>(file);
+    expect(envelope).toMatchObject({ status: 'failure', exitCode: 3 });
+    expect(envelope.data).toEqual(readJson(path.join(jsonFileOut, 'monorepo.json')));
+
+    const before = fs.readFileSync(file);
+    const again = rush(args);
+    expect(again.status).toBe(2);
+    expect(again.stderr).toContain(`--json-file ${file} already exists`);
+    expect(`${again.stdout}${again.stderr}`).not.toContain(SHELL_FAILURE);
+    expect(
+      fs.readFileSync(file).equals(before),
+      'the refused run left the file byte-identical',
+    ).toBe(true);
   });
 
   it('a run from a project folder writes the same report to the same place', () => {

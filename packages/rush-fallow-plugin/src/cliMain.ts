@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import { findRushRepo } from './rushRepo.js';
@@ -8,6 +9,8 @@ import { parseConcurrency } from './engine.js';
 import { guardDefaultReportDir, ScopeConflictError, writeReports } from './report.js';
 import { FallowRushError } from './errors.js';
 import { fallowMcpBin, fallowVersion } from './fallowBin.js';
+import { publish } from './publish.js';
+import type { Rollup } from './types.js';
 
 const HELP = `fallow-rush: Fallow codebase intelligence across a Rush monorepo
 
@@ -57,10 +60,17 @@ Options:
   --pass-timeout <s>      Seconds each fallow run may take before it is
                           killed and the scan fails (exit 1,
                           FALLOW_RUSH_TIMEOUT). Default: ${DEFAULT_PASS_TIMEOUT_MS / 1000}.
-  --json                  Print the rollup JSON on stdout. Note:
-                          \`rush fallow-report --json\` is polluted by Rush's own banner - for
-                          machine consumption exec the autoinstaller bin
-                          directly or read <report-dir>/monorepo.json.
+  --json                  Print the rollup JSON on stdout. Rush reads --json
+                          as --quiet and prints no banner, so stdout holds
+                          the JSON alone.
+  --json-file <file>      Also write the run result to <file>, a new file, as
+                          one JSON document: {status, exitCode, data}, where
+                          data is what --json prints (null when the run
+                          stopped before it had a result). Prints
+                          "Result: <file>" (not with --json). An existing
+                          path is refused (exit 2) before anything runs.
+                          Relative paths resolve from the folder you ran the
+                          command in, not from the Rush root as --out does.
   -h, --help              Show this help.
 
 Subcommand:
@@ -84,8 +94,9 @@ Exit codes:
   0  ok
   1  fallow failed or returned no usable result (FALLOW_RUSH_ENGINE_ERROR),
      a pass ran past --pass-timeout (FALLOW_RUSH_TIMEOUT), a pass's findings
-     do not add up to fallow's total (FALLOW_RUSH_ACCOUNTING_MISMATCH), or
-     the scan/report failed
+     do not add up to fallow's total (FALLOW_RUSH_ACCOUNTING_MISMATCH), the
+     scan/report failed, or the --json-file result could not be written
+     (RESULT_PUBLICATION_FAILED, whatever the run's own code was)
   2  usage/config error, or fallow could not apply --changed-since or
      --base (FALLOW_RUSH_REF_NOT_APPLIED)
   3  findings with --fail-on-findings (with --base: introduced findings)
@@ -124,6 +135,100 @@ function terminalText(text: string): string {
         : character;
     })
     .join('');
+}
+
+/** What `--json-file` writes: the exit code, and the rollup `--json` prints as `data`. */
+export interface ResultEnvelope {
+  status: 'success' | 'failure';
+  exitCode: number;
+  /** The `--json` rollup, or `null` when the run stopped before it had one. */
+  data: Rollup | null;
+  /** Why the run stopped before it had a result; present only then. */
+  error?: string;
+}
+
+/**
+ * The file `--json-file` names, resolved from `folder`. Refuses, before any work, a path that
+ * already exists (a file, a folder, a link, a dangling link) or whose folder does not exist.
+ * `publish` refuses an existing path again at the moment it writes.
+ */
+function resolveJsonFile(value: string | undefined, folder: string): string | undefined {
+  if (value === undefined) return undefined;
+  const file = path.resolve(folder, value);
+  const parent = path.dirname(file);
+  let parentStat: fs.Stats | undefined;
+  try {
+    parentStat = fs.statSync(parent);
+  } catch {
+    parentStat = undefined;
+  }
+  if (!parentStat?.isDirectory()) {
+    throw new Error(
+      `--json-file ${file}: ${parent} is not an existing folder. Create it, or name a file in a folder that exists.`,
+    );
+  }
+  if (fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined) {
+    throw new Error(
+      `--json-file ${file} already exists. A result file is never overwritten: name a new file.`,
+    );
+  }
+  return file;
+}
+
+/**
+ * Publishes the `--json-file` result, when one was asked for, and returns the exit code to
+ * report. `Result: <file>` is left out under `--json`, so stdout stays one JSON document.
+ */
+function writeJsonFile(
+  file: string | undefined,
+  envelope: ResultEnvelope,
+  json: boolean | undefined,
+  stdout: Writable,
+  stderr: Writable,
+): number {
+  if (file === undefined) return envelope.exitCode;
+  try {
+    publish(file, `${JSON.stringify(envelope, null, 2)}\n`);
+  } catch (err) {
+    stderr.write(
+      `fallow-rush: RESULT_PUBLICATION_FAILED: cannot write the --json-file result ${terminalText(file)}: ` +
+        `${terminalText(err instanceof Error ? err.message : String(err))}\n`,
+    );
+    return 1;
+  }
+  if (!json) stdout.write(`Result: ${terminalText(file)}\n`);
+  return envelope.exitCode;
+}
+
+function envelopeOf({ exitCode, data, error }: Outcome): ResultEnvelope {
+  return {
+    status: exitCode === 0 ? 'success' : 'failure',
+    exitCode,
+    data,
+    ...(error === undefined ? {} : { error }),
+  };
+}
+
+/** The options `fallow-report` takes, as `parseArgs` returns them. */
+interface ReportOptions {
+  'changed-since'?: string;
+  base?: string;
+  project?: string[];
+  report?: string;
+  out?: string;
+  concurrency?: string;
+  'pass-timeout'?: string;
+  'fail-on-findings'?: boolean;
+  json?: boolean;
+  'json-file'?: string;
+  help?: boolean;
+}
+
+/** How a report run ended: its exit code, the rollup `--json` prints, and why it stopped early. */
+interface Outcome {
+  exitCode: number;
+  data: Rollup | null;
+  error?: string;
 }
 
 /**
@@ -195,18 +300,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
     });
   }
 
-  let values: {
-    'changed-since'?: string;
-    base?: string;
-    project?: string[];
-    report?: string;
-    out?: string;
-    concurrency?: string;
-    'pass-timeout'?: string;
-    'fail-on-findings'?: boolean;
-    json?: boolean;
-    help?: boolean;
-  };
+  let values: ReportOptions;
   try {
     ({ values } = parseArgs({
       args: argv,
@@ -220,6 +314,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
         'pass-timeout': { type: 'string' },
         'fail-on-findings': { type: 'boolean' },
         json: { type: 'boolean' },
+        'json-file': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -233,19 +328,48 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
     return 0;
   }
 
-  if (values.out !== undefined && values.report !== undefined) {
+  let jsonFile: string | undefined;
+  try {
+    jsonFile = resolveJsonFile(values['json-file'], context.invokedFolder);
+  } catch (err) {
     stderr.write(
-      `fallow-rush: --out and --report cannot both be given (--report is a deprecated alias of --out) - pick one.\n\n${HELP}`,
+      `fallow-rush: ${terminalText(err instanceof Error ? err.message : String(err))}\n`,
     );
     return 2;
   }
 
-  if (values.base !== undefined && values['changed-since'] !== undefined) {
-    stderr.write(
-      'fallow-rush: --base and --changed-since cannot both be given: --base already limits the ' +
-        `report to what the change introduces - pick one.\n\n${HELP}`,
+  const outcome = await report(values, context, stdout, stderr);
+  return writeJsonFile(jsonFile, envelopeOf(outcome), values.json, stdout, stderr);
+}
+
+/**
+ * Checks the options, scans, writes the reports and prints the result. Every failure is written
+ * to `stderr` and comes back as an {@link Outcome}, so `--json-file` can record it.
+ */
+async function report(
+  values: ReportOptions,
+  context: RunContext,
+  stdout: Writable,
+  stderr: Writable,
+): Promise<Outcome> {
+  const usageError = (message: string, withHelp: boolean): Outcome => {
+    stderr.write(`fallow-rush: ${message}\n${withHelp ? `\n${HELP}` : ''}`);
+    return { exitCode: 2, data: null, error: message };
+  };
+
+  if (values.out !== undefined && values.report !== undefined) {
+    return usageError(
+      '--out and --report cannot both be given (--report is a deprecated alias of --out) - pick one.',
+      true,
     );
-    return 2;
+  }
+
+  if (values.base !== undefined && values['changed-since'] !== undefined) {
+    return usageError(
+      '--base and --changed-since cannot both be given: --base already limits the ' +
+        'report to what the change introduces - pick one.',
+      true,
+    );
   }
 
   let concurrency: number;
@@ -254,8 +378,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
     concurrency = parseConcurrency(values.concurrency ?? context.parallelism);
     passTimeoutMs = parsePassTimeout(values['pass-timeout']);
   } catch (err) {
-    stderr.write(`fallow-rush: ${err instanceof Error ? err.message : String(err)}\n\n${HELP}`);
-    return 2;
+    return usageError(err instanceof Error ? err.message : String(err), true);
   }
 
   // findRushRepo + argv-shaped problems are usage/config errors (exit 2);
@@ -266,8 +389,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
   try {
     repo = findRushRepo(context.repoRoot ?? context.invokedFolder);
   } catch (err) {
-    stderr.write(`fallow-rush: ${err instanceof Error ? err.message : String(err)}\n`);
-    return 2;
+    return usageError(err instanceof Error ? err.message : String(err), false);
   }
 
   const output = values.out ?? values.report;
@@ -355,18 +477,17 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
       }
       stdout.write(`reports: ${terminalText(reportDir)}\n`);
     }
-    return values['fail-on-findings'] &&
-      (rollup.monorepo.totalFindings > 0 || rollup.monorepo.unsupported.length > 0)
-      ? 3
-      : 0;
+    const gated =
+      values['fail-on-findings'] &&
+      (rollup.monorepo.totalFindings > 0 || rollup.monorepo.unsupported.length > 0);
+    return { exitCode: gated ? 3 : 0, data: rollup };
   } catch (err) {
     if (err instanceof FallowRushError) {
       stderr.write(`fallow-rush: ${err.code}: ${terminalText(err.message)}\n`);
-      return err.exitCode;
+      return { exitCode: err.exitCode, data: null, error: `${err.code}: ${err.message}` };
     }
-    stderr.write(
-      `fallow-rush: ${terminalText(err instanceof Error ? err.message : String(err))}\n`,
-    );
-    return err instanceof ScopeConflictError ? 2 : 1;
+    const message = err instanceof Error ? err.message : String(err);
+    stderr.write(`fallow-rush: ${terminalText(message)}\n`);
+    return { exitCode: err instanceof ScopeConflictError ? 2 : 1, data: null, error: message };
   }
 }
