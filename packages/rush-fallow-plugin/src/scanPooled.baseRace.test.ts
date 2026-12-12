@@ -21,9 +21,10 @@ import { realTmpDir } from './testing/realTmpDir.js';
  * The `git` test double below keeps that moment open. The first `worktree add`
  * of a project pass writes the half-registered entry, waits, removes the entry,
  * and only then runs the real command. The other project pass runs at the same
- * time. fallow 3.55.0 serializes snapshot registration in one repository, so
- * the second pass waits for the first and the scan completes. fallow 3.54.0
- * does not, so the second pass reads the open entry and the scan fails.
+ * time. fallow 3.55.0 and later serialize snapshot registration in one
+ * repository, so the second pass waits for the first and the scan completes.
+ * fallow 3.54.0 does not, so the second pass reads the open entry and the scan
+ * fails.
  */
 
 const PROJECTS = 2;
@@ -87,8 +88,8 @@ function findRealGit(): string {
  * (the `armed` marker) takes the hold: it writes the half-registered entry,
  * marks it `planted`, and keeps it open until another process's `worktree
  * add` has run against it (then 2 s more, for fallow's fallback attempt), or
- * for 5 s when none comes (fallow 3.55.0 keeps that process waiting on its own
- * lock). Then it removes the entry, marks `released`, and runs the real
+ * for 5 s when none comes (fallow 3.55.0 and later keep that process waiting
+ * on its own lock). Then it removes the entry, marks `released`, and runs the real
  * command. A `worktree add` that loses the hold waits until the entry is in
  * place, so it cannot slip in ahead of it. Every call appends
  * `<fallow pid> <worktree add?> <phase>` to `calls`; the phase is `unarmed`,

@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Pin fallow 3.57.0. Under --base, a change that edits a project's package.json, a version bump included, no longer reports the project's existing unlisted binaries as introduced, so --base --fail-on-findings no longer fails on them; an unlisted binary the change adds is still reported. The plugin now reads the dead-code report at schema_version 13. README: under --base, categories the plugin does not map take Fallow's own introduced flag, and the shell builtin \":\" (reported as an unlisted binary) goes in ignoreBinaries until fallow-rs/fallow#6251 is fixed.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

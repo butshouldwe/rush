@@ -7,7 +7,7 @@ codebase intelligence across a Rush monorepo with **per-project attribution**.
 Adds the `rush fallow-report` and `rush fallow-mcp` custom commands.
 
 The plugin is integration, not analysis: Fallow is the engine (pinned as a
-dependency, currently 3.55.0 - its bins are resolved from the plugin's own
+dependency, currently 3.57.0 - its bins are resolved from the plugin's own
 node_modules, never PATH), Rush's `rush.json` is the source of truth for what
 a "project" is, and the plugin's job is making findings land on the right
 project.
@@ -135,7 +135,7 @@ as shown in [HERMES-WIRING.md](./HERMES-WIRING.md).
 The plugin's Fallow is resolved from the plugin's own `node_modules` in its
 autoinstaller, never from `PATH` or from a project. A repo
 whose projects pin `fallow@^2` keeps running 2.x in its own scripts, and
-`rush fallow-report` runs the plugin's 3.55.0. Nothing is shared and neither
+`rush fallow-report` runs the plugin's 3.57.0. Nothing is shared and neither
 install changes the other. The two engines do read the same repository
 config, and they don't read it the same way:
 
@@ -145,7 +145,7 @@ config, and they don't read it the same way:
 - **Globs.** From Fallow 3.34.0 a single `*` in a config glob stays within
   one path segment; before that (all of 2.x) it crosses `/`. A root
   `.fallowrc.json` written for 2.x can match fewer files under the plugin's
-  3.55.0: `scripts/*.mjs` no longer reaches `scripts/nested/run.mjs`. Writing
+  pinned version: `scripts/*.mjs` no longer reaches `scripts/nested/run.mjs`. Writing
   `**` wherever a glob must reach a subfolder is correct under every version.
   Earlier releases of this plugin pinned 3.6.0, which still had the 2.x
   behavior.
@@ -169,9 +169,9 @@ config, and they don't read it the same way:
   Every file in the synthetic repo is reachable, so any nonzero count is
   false. The threshold depends on how many plugin globs each workspace adds,
   so it can sit below 200.
-- **`--base` in parallel: why the pin is 3.55.0.** Each project pass of an
-  introduced-only run builds its base snapshot with `git worktree add`, and
-  the passes run in parallel. Git registers a worktree in steps and reads the
+- **`--base` in parallel: why the pin is 3.55.0 or later.** Each project pass
+  of an introduced-only run builds its base snapshot with `git worktree add`,
+  and the passes run in parallel. Git registers a worktree in steps and reads the
   other registrations without a lock. In Fallow before 3.55.0, a pass that
   read another pass's registration halfway through failed with "could not
   create a temporary worktree", and the run stopped with no report. 3.55.0
@@ -415,18 +415,15 @@ rush fallow-report --base origin/main --fail-on-findings
   be combined with `--changed-since`.
 - **Categories the plugin does not map take Fallow's own flag.** Each entry in
   `monorepo.unsupported` is counted as introduced or inherited by its
-  `introduced` field, as Fallow sets it. In Fallow 3.55.0, the version this
-  plugin pins, that field is wrong for unlisted binaries in a package below
-  the repository root, which every Rush project is: when the change edits the
-  project's `package.json` at all, a version bump included, the project's
-  existing unlisted-binary findings come back as introduced.
-  `--base --fail-on-findings` then exits 3 on findings the change did not
-  add, so with this pin it is not a safe gate for a change that touches a
-  `package.json`. Fallow 3.57.0 changes how `audit` keeps the base's
-  dead-code identity keys (fallow-rs/fallow#6113, #6120); the plugin moves to
-  it once it passes this repository's checks. Fallow also reports the shell
-  builtin `:` as an unlisted binary (fallow-rs/fallow#6251); until that is
-  fixed, add it to `ignoreBinaries` in the Fallow config.
+  `introduced` field, as Fallow sets it. That is one reason the pin is 3.57.0
+  or later: before it, the field was wrong for unlisted binaries in a package
+  below the repository root, which every Rush project is. A change that
+  edited a project's `package.json`, a version bump included, then failed
+  `--base --fail-on-findings` on unlisted binaries the project already had
+  ([fallow-rs/fallow#6113](https://github.com/fallow-rs/fallow/issues/6113)).
+  Fallow also reports the shell builtin `:` as an unlisted binary
+  ([fallow-rs/fallow#6251](https://github.com/fallow-rs/fallow/issues/6251));
+  until that is fixed, add it to `ignoreBinaries` in the Fallow config.
 
 ## MCP (agents get repo-truth nearly free)
 
