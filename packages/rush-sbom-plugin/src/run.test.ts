@@ -143,20 +143,20 @@ const readManifest = (repoDir: string) =>
   ) as { scenarios: Record<string, { file: string; sha256: string; generator: string | null }> };
 
 describe('runSbom end to end from the workspace lockfile', () => {
-  it('stamps generator lockfile-v9 and records it in the manifest', () => {
+  it('stamps generator deploy-lockfile-v9 and records it in the manifest', () => {
     const repoDir = writePnpmRepo();
     const target = writeDeployOutput(repoDir, 'deploy-x', 'app-a');
     const run = runSbom({ cwd: repoDir, targetFolder: target });
     expect(run.results[0]?.error).toBeUndefined();
     expect(run.exitCode).toBe(0);
-    expect(run.results[0]?.generator).toBe('lockfile-v9');
+    expect(run.results[0]?.generator).toBe('deploy-lockfile-v9');
     expect(run.results[0]?.valid).toBe(true);
     const props = Object.fromEntries(
       (run.results[0]?.bom?.metadata?.properties ?? []).map((p) => [p.name, p.value]),
     );
-    expect(props['sbom-rush:generator']).toBe('lockfile-v9');
+    expect(props['sbom-rush:generator']).toBe('deploy-lockfile-v9');
     expect(props).not.toHaveProperty('sbom-rush:ladder-rung');
-    expect(readManifest(repoDir).scenarios['app-a']?.generator).toBe('lockfile-v9');
+    expect(readManifest(repoDir).scenarios['app-a']?.generator).toBe('deploy-lockfile-v9');
   });
 });
 

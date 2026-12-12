@@ -4,10 +4,10 @@ export { DeployOutputMissingError } from './errors.js';
 export { generateSbom, shippedProjectInfos, type GenerateOutcome } from './generate.js';
 export {
   buildLockfileBom,
-  GENERATOR,
   missingShippedProjects,
   type WorkspaceProjectInfo,
 } from './lockfileBom.js';
+export { attestDeploy, DEPLOY_REACH_PROPERTY, GENERATOR } from './deployBom.js';
 export {
   deploymentSubspace,
   parseLockfile,

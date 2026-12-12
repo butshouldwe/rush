@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "The SBOM now attests what the deploy output holds rather than the lockfile closure. Its components are the shipped projects and every package root in the deploy folder, each described from the lockfile (hashes, tarball URL, patch pedigree); a deployed package outside the closure, such as a version rush deploy copied from pnpm's hidden hoisting folder, is listed and marked with `sbom-rush:deploy-reach` (`hoist-replica`, `hoist-replica-dependency` or `outside-closure`), and a closure package the deploy does not hold is left out. Both are named, by class, in a `deploy:` note, so a deploy made with a default scenario is no longer refused for them. Dependency edges are the links the deploy has on disk, plus bundled packages and edges between shipped projects; a listed link that is not on disk gives no edge and is noted. Licences come from each deployed package.json and carry `acknowledgement: declared`. `metadata.lifecycles` is `post-build`. A deployed package the lockfile does not list is refused, naming each one. Breaking: `sbom-rush:generator` and the manifest `generator` are now `deploy-lockfile-v9`, and so is the exported `GENERATOR`; lockfile edges the deploy has no link for are no longer listed. `attestDeploy` and `DEPLOY_REACH_PROPERTY` are exported.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-sbom-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-sbom-plugin",
+  "email": "chief@butshouldwe.com"
+}

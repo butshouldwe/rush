@@ -25,8 +25,8 @@ function copy(relative: string): void {
 
 /**
  * Lay down `common/deploy-<scenario>` as `rush deploy` left it: the recorded
- * extractor-metadata.json, the shipped projects' manifests, and the manifest
- * of every installed package root it recorded.
+ * extractor-metadata.json, the shipped projects' manifests, the manifest of
+ * every installed package root it recorded, and the links it recorded.
  */
 function deploy(scenario: string): ExtractorMetadata {
   const recorded = `deploy-${scenario}`;
@@ -51,6 +51,12 @@ function deploy(scenario: string): ExtractorMetadata {
   }
   for (const [relative, manifest] of Object.entries(packages)) {
     write(relative, JSON.stringify(manifest));
+  }
+  for (const { linkPath, targetPath } of meta.links ?? []) {
+    const at = path.join(target, ...linkPath.split('/'));
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    const linked = path.relative(path.dirname(at), path.join(target, ...targetPath.split('/')));
+    fs.symlinkSync(linked, at, process.platform === 'win32' ? 'junction' : 'dir');
   }
   return meta;
 }

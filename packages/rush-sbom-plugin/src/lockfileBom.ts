@@ -14,9 +14,6 @@ import { compareOrdinal } from './order.js';
 import { spdxLicenseIds } from './validate.js';
 import type { CdxBom, CdxComponent, CdxDependency } from './types.js';
 
-/** The `sbom-rush:generator` value and manifest `generator` of this reader. */
-export const GENERATOR = 'lockfile-v9';
-
 /** What the SBOM needs to know about one shipped workspace project, read
  * from its manifest in the deploy folder. */
 export interface WorkspaceProjectInfo {
@@ -85,14 +82,20 @@ export function integrityHashes(
   return hashes.length > 0 ? hashes : undefined;
 }
 
-/** A manifest `license` as CycloneDX: an SPDX id, an SPDX expression, or a
- * name. Same three-way rule as pnpm's serializer. */
-function licensesOf(license: string | undefined): Array<Record<string, unknown>> | undefined {
-  if (!license) return undefined;
+/**
+ * A manifest `license` as CycloneDX: an SPDX id, an SPDX expression, or a
+ * name. Same three-way rule as pnpm's serializer. The value is what the
+ * package's author wrote in package.json, so it is acknowledged as
+ * `declared`; nobody here concluded it. Anything but a non-empty string
+ * (the legacy `{ type, url }` object, say) gives no licence.
+ */
+export function licensesOf(license: unknown): Array<Record<string, unknown>> | undefined {
+  if (typeof license !== 'string' || license === '') return undefined;
+  const acknowledgement = 'declared';
   const id = spdxLicenseIds().get(license.toLowerCase());
-  if (id) return [{ license: { id } }];
-  if (/\b(?:AND|OR|WITH)\b/.test(license)) return [{ expression: license }];
-  return [{ license: { name: license } }];
+  if (id) return [{ license: { id, acknowledgement } }];
+  if (/\b(?:AND|OR|WITH)\b/.test(license)) return [{ expression: license, acknowledgement }];
+  return [{ license: { name: license, acknowledgement } }];
 }
 
 function workspaceComponent(project: WorkspaceProjectInfo, isMain: boolean): CdxComponent {
@@ -139,6 +142,102 @@ interface PackageNode {
 
 const IMPORTER_SECTIONS = ['dependencies', 'optionalDependencies', 'devDependencies'] as const;
 
+/** One registry `name@version` and the dependency paths it was installed under. */
+export interface RegistryPackage {
+  name: string;
+  version: string;
+  /** The package's purl, which is also its bom-ref. */
+  ref: string;
+  dependencyPaths: Iterable<string>;
+}
+
+/**
+ * Describe a registry package from its lockfile `packages` entry: the
+ * integrity as hashes, the tarball as the distribution, and a pnpm patch as
+ * pedigree. `context` says where the package came from, for messages.
+ *
+ * A package pnpm installed with a patch (`patch_hash` in its dependency path)
+ * is not the registry tarball, so the tarball's hashes and URL move to
+ * `pedigree.ancestors`, and `pedigree.patches` records the patch; the
+ * component keeps its purl. One `name@version` installed both patched and
+ * unpatched, or under two patches, is refused, as are a missing `packages`
+ * entry, a git, directory or local-tarball resolution, a missing integrity
+ * and a non-semver version.
+ */
+export function describeRegistryPackage(
+  lockfile: WorkspaceLockfile,
+  pkg: RegistryPackage,
+  context: string,
+): CdxComponent {
+  const dependencyPaths = [...pkg.dependencyPaths];
+  const lockKey = packageKeyOf(dependencyPaths[0]!);
+  const entry: LockfilePackage | undefined = Object.hasOwn(lockfile.packages, lockKey)
+    ? lockfile.packages[lockKey]
+    : undefined;
+  const refuse = (problem: string): never => {
+    throw new Error(`${lockfile.file}: "${lockKey}" (${context}) ${problem}`);
+  };
+  if (!entry) return refuse('has no packages entry');
+  const { resolution } = entry;
+  if (resolution.type !== undefined) {
+    return refuse(
+      `resolves from ${JSON.stringify(resolution.type)}, not a registry; sbom-rush reads ` +
+        `registry packages only`,
+    );
+  }
+  if (entry.version !== undefined || !SEMVER.test(pkg.version)) {
+    return refuse(`has the non-semver version ${JSON.stringify(entry.version ?? pkg.version)}`);
+  }
+  if (resolution.tarball !== undefined && !/^https?:\/\//.test(resolution.tarball)) {
+    return refuse(`resolves to the local tarball ${JSON.stringify(resolution.tarball)}`);
+  }
+  const hashes =
+    resolution.integrity === undefined ? undefined : integrityHashes(resolution.integrity);
+  if (!hashes) return refuse('records no usable integrity hash');
+
+  const patchHashes = new Set(dependencyPaths.map((dependencyPath) => patchHashOf(dependencyPath)));
+  if (patchHashes.size > 1) {
+    const variants = dependencyPaths.toSorted(compareOrdinal).join(', ');
+    return refuse(
+      `is installed under more than one patch state (${variants}); sbom-rush describes ` +
+        `one name@version as one component`,
+    );
+  }
+  const patchHash = [...patchHashes][0];
+
+  const { group, name } = splitPackageName(pkg.name);
+  const identity = { type: 'library', name, version: pkg.version, purl: pkg.ref };
+  const published = {
+    ...(group ? { group } : {}),
+    hashes,
+    ...(resolution.tarball
+      ? { externalReferences: [{ type: 'distribution', url: resolution.tarball }] }
+      : {}),
+  };
+  if (patchHash === undefined) return { ...identity, 'bom-ref': pkg.ref, ...published };
+  // The deployed copy is the registry tarball with a patch applied: the
+  // tarball is its ancestor, and its hashes describe the tarball only.
+  return {
+    ...identity,
+    'bom-ref': pkg.ref,
+    ...(group ? { group } : {}),
+    pedigree: { ancestors: [{ ...identity, ...published }], patches: [{ type: 'unofficial' }] },
+    properties: [{ name: PATCH_HASH_PROPERTY, value: patchHash }],
+  };
+}
+
+/** Every dependency path `snapshots` keys, by the `name@version` it installs. */
+export function dependencyPathsByKey(lockfile: WorkspaceLockfile): Map<string, string[]> {
+  const byKey = new Map<string, string[]>();
+  for (const dependencyPath of Object.keys(lockfile.snapshots)) {
+    const parts = splitPackageKey(packageKeyOf(dependencyPath));
+    if (!parts) continue;
+    const key = packageKey(parts.name, parts.version);
+    byKey.set(key, [...(byKey.get(key) ?? []), dependencyPath]);
+  }
+  return byKey;
+}
+
 /** Where the walk reached a dependency, for messages. */
 const where = (reach: Reach): string =>
   reach.parent === reach.importer
@@ -154,12 +253,13 @@ const where = (reach: Reach): string =>
  * dependencies. Each `name@version` is one component, its hashes taken from
  * the `packages` entry's integrity; the dependency graph lists every edge a
  * snapshot records. `link:` references connect shipped workspace projects.
+ * {@link describeRegistryPackage} describes each registry package, patches
+ * included.
  *
- * A package pnpm installed with a patch (`patch_hash` in its dependency path)
- * is not the registry tarball, so the tarball's hashes and URL move to
- * `pedigree.ancestors`, and `pedigree.patches` records the patch; the
- * component keeps its purl. One `name@version` installed both patched and
- * unpatched, or under two patches, is refused.
+ * This is the closure the lockfile describes, before anything is built:
+ * lifecycle `pre-build`. `rush sbom` describes the deploy instead
+ * (`attestDeploy` in deployBom.ts), using this closure for the hashes and to
+ * say how the deploy differs from it.
  *
  * A package reached only through optional edges is left out when the deploy
  * folder does not hold it, since pnpm skips optional packages that do not
@@ -315,68 +415,10 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
   );
   const included = [...nodes.values()].filter((node) => !skipped.has(node.key));
 
-  const describe = (node: PackageNode): CdxComponent => {
-    const from = node.firstReach;
-    const lockKey = packageKeyOf([...node.dependencyPaths][0]!);
-    const pkg: LockfilePackage | undefined = Object.hasOwn(lockfile.packages, lockKey)
-      ? lockfile.packages[lockKey]
-      : undefined;
-    const refuse = (problem: string): never => {
-      throw new Error(`${file}: "${lockKey}" (${where(from)}) ${problem}`);
-    };
-    if (!pkg) return refuse('has no packages entry');
-    const { resolution } = pkg;
-    if (resolution.type !== undefined) {
-      return refuse(
-        `resolves from ${JSON.stringify(resolution.type)}, not a registry; sbom-rush reads ` +
-          `registry packages only`,
-      );
-    }
-    if (pkg.version !== undefined || !SEMVER.test(node.version)) {
-      return refuse(`has the non-semver version ${JSON.stringify(pkg.version ?? node.version)}`);
-    }
-    if (resolution.tarball !== undefined && !/^https?:\/\//.test(resolution.tarball)) {
-      return refuse(`resolves to the local tarball ${JSON.stringify(resolution.tarball)}`);
-    }
-    const hashes =
-      resolution.integrity === undefined ? undefined : integrityHashes(resolution.integrity);
-    if (!hashes) return refuse('records no usable integrity hash');
-
-    const patchHashes = new Set(
-      [...node.dependencyPaths].map((dependencyPath) => patchHashOf(dependencyPath)),
-    );
-    if (patchHashes.size > 1) {
-      const variants = [...node.dependencyPaths].toSorted(compareOrdinal).join(', ');
-      return refuse(
-        `is installed under more than one patch state (${variants}); sbom-rush describes ` +
-          `one name@version as one component`,
-      );
-    }
-    const patchHash = [...patchHashes][0];
-
-    const { group, name } = splitPackageName(node.name);
-    const identity = { type: 'library', name, version: node.version, purl: node.ref };
-    const published = {
-      ...(group ? { group } : {}),
-      hashes,
-      ...(resolution.tarball
-        ? { externalReferences: [{ type: 'distribution', url: resolution.tarball }] }
-        : {}),
-    };
-    if (patchHash === undefined) return { ...identity, 'bom-ref': node.ref, ...published };
-    // The deployed copy is the registry tarball with a patch applied: the
-    // tarball is its ancestor, and its hashes describe the tarball only.
-    return {
-      ...identity,
-      'bom-ref': node.ref,
-      ...(group ? { group } : {}),
-      pedigree: { ancestors: [{ ...identity, ...published }], patches: [{ type: 'unofficial' }] },
-      properties: [{ name: PATCH_HASH_PROPERTY, value: patchHash }],
-    };
-  };
-
   const components = new Map<string, CdxComponent>();
-  for (const node of included) components.set(node.ref, describe(node));
+  for (const node of included) {
+    components.set(node.ref, describeRegistryPackage(lockfile, node, where(node.firstReach)));
+  }
   for (const project of projects) {
     if (project.name === main.name) continue;
     const component = workspaceComponent(project, false);

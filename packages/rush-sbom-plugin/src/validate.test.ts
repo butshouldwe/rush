@@ -48,7 +48,7 @@ describe('validateCycloneDx (ajv hard gate, official 1.6 schema)', () => {
       scenario: 'web',
       mainProject: 'web-app',
       gitSha: 'deadbeef',
-      generator: 'lockfile-v9',
+      generator: 'deploy-lockfile-v9',
       toolVersion: '0.1.0',
     });
     const { valid, errors } = validateCycloneDx(stamped);
@@ -195,7 +195,7 @@ describe('stamping legacy metadata.tools arrays (audit N2)', () => {
       scenario: 'web',
       mainProject: 'web-app',
       gitSha: 'a'.repeat(40),
-      generator: 'lockfile-v9',
+      generator: 'deploy-lockfile-v9',
       toolVersion: '0.1.0',
     });
     const { valid, errors } = validateCycloneDx(stamped);

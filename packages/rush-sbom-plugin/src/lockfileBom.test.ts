@@ -393,7 +393,7 @@ describe('buildLockfileBom on lockfiles pnpm 10, 11 and 12 wrote', () => {
     expect(pnpmEdges.get('pkg:npm/use-sync-external-store@1.2.0')).toEqual([]);
   });
 
-  it('marks workspace projects and takes their licences and descriptions from their manifests', () => {
+  it('marks workspace projects and takes their licences, as declared, and descriptions from their manifests', () => {
     const { bom } = collateralBom('pnpm-11.11.0');
     expect(bom.metadata?.component).toEqual({
       type: 'library',
@@ -402,18 +402,18 @@ describe('buildLockfileBom on lockfiles pnpm 10, 11 and 12 wrote', () => {
       purl: 'pkg:npm/%40example/web-app@1.0.0',
       'bom-ref': 'pkg:npm/%40example/web-app@1.0.0',
       group: '@example',
-      licenses: [{ license: { id: 'MIT' } }],
+      licenses: [{ license: { id: 'MIT', acknowledgement: 'declared' } }],
       description: 'Collateral deployable application',
     });
     const byRef = new Map((bom.components ?? []).map((c) => [c['bom-ref'], c]));
     expect(byRef.get('pkg:npm/%40example/lib-s@1.2.0')).toMatchObject({
       group: '@example',
       name: 'lib-s',
-      licenses: [{ license: { id: 'Apache-2.0' } }],
+      licenses: [{ license: { id: 'Apache-2.0', acknowledgement: 'declared' } }],
       properties: [{ name: 'sbom-rush:workspace-project', value: 'true' }],
     });
     expect(byRef.get('pkg:npm/lib-a@1.0.0')?.licenses).toEqual([
-      { expression: 'MIT OR Apache-2.0' },
+      { expression: 'MIT OR Apache-2.0', acknowledgement: 'declared' },
     ]);
     expect(byRef.get('pkg:npm/%40types/ms@2.1.0')).toMatchObject({ group: '@types', name: 'ms' });
   });
