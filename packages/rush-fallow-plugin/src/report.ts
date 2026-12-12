@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { splitDetail } from './detail.js';
 import type { Finding, PassAccounting, Rollup } from './types.js';
 
 /** Markdown only: fold each line break and replace NUL. JSON keeps the input. */
@@ -20,8 +21,14 @@ function markdownCode(text: string, tableCell = false): string {
   const display = displayText(text);
   if (display === '') return '';
   // GFM strips a backslash before a pipe during cell splitting, even inside
-  // a code span. Use literal text when the backslash is part of the value.
-  if (tableCell && display.includes('\\|')) return markdownText(display);
+  // a code span. Write each `\|` of the value as text between code spans, so
+  // the rest of the value stays in code.
+  if (tableCell && display.includes('\\|')) {
+    return display
+      .split('\\|')
+      .map((piece) => markdownCode(piece, true))
+      .join(markdownText('\\|'));
+  }
 
   let width = 1;
   for (const [run] of display.matchAll(/`+/g)) width = Math.max(width, run.length + 1);
@@ -52,11 +59,21 @@ export function projectFileBase(projectName: string): string {
   return base;
 }
 
+/** A detail's template prose as text and each repository value as a code
+ * span (see detail.ts). A detail no template matches is one code span. */
+function detailMarkdown(finding: Finding): string {
+  const parts = splitDetail(finding.type, finding.detail);
+  if (!parts) return markdownCode(finding.detail, true);
+  return parts
+    .map(({ kind, text }) => (kind === 'value' ? markdownCode(text, true) : markdownText(text)))
+    .join('');
+}
+
 function findingTable(findings: Finding[]): string {
   if (findings.length === 0) return '_No findings._\n';
   const rows = findings.map(
     (f) =>
-      `| ${markdownText(f.type)} | ${markdownCode(f.path, true)} | ${markdownText(f.detail)} | ${markdownText(f.source)} |`,
+      `| ${markdownText(f.type)} | ${markdownCode(f.path, true)} | ${detailMarkdown(f)} | ${markdownText(f.source)} |`,
   );
   return ['| Type | Where | Detail | Pass |', '|---|---|---|---|', ...rows, ''].join('\n');
 }
@@ -102,7 +119,7 @@ export function monorepoMarkdown(rollup: Rollup): string {
     '',
     '| Project | Findings |',
     '|---|---|',
-    ...rollup.projects.map((p) => `| ${markdownText(p.project)} | ${p.findings.length} |`),
+    ...rollup.projects.map((p) => `| ${markdownCode(p.project, true)} | ${p.findings.length} |`),
     '',
   ];
 
@@ -165,7 +182,7 @@ export function projectMarkdown(rollup: Rollup, projectName: string): string {
   const project = rollup.projects.find((p) => p.project === projectName);
   if (!project) throw new Error(`unknown project ${projectName}`);
   return [
-    `# Fallow rollup: ${markdownText(project.project)}`,
+    `# Fallow rollup: ${markdownCode(project.project)}`,
     '',
     `- Folder: ${markdownCode(project.projectFolder)}`,
     `- Findings: **${project.findings.length}**`,

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { checkCategories, PROJECT_PASS_CATEGORIES } from './categories.js';
+import { DETAIL_TEMPLATES as T, formatDetail } from './detail.js';
 import { FallowRushError } from './errors.js';
 import { compareOrdinal } from './order.js';
 import type {
@@ -105,7 +106,7 @@ export function findingsFromCheck(
       type: 'unused-file',
       project: attributePath(filePath, projects),
       path: filePath,
-      detail: 'file is never imported by any entry point',
+      detail: formatDetail(T['unused-file'][0], []),
       source,
     });
   }
@@ -115,7 +116,7 @@ export function findingsFromCheck(
       type: 'unused-export',
       project: attributePath(entry.path, projects),
       path: entry.path,
-      detail: `export \`${entry.export_name}\` is never imported anywhere in the monorepo`,
+      detail: formatDetail(T['unused-export'][0], [entry.export_name]),
       source,
     });
   }
@@ -125,7 +126,7 @@ export function findingsFromCheck(
       type: 'unused-type',
       project: attributePath(entry.path, projects),
       path: entry.path,
-      detail: `type export \`${entry.export_name ?? '?'}\` is never imported`,
+      detail: formatDetail(T['unused-type'][0], [entry.export_name ?? '?']),
       source,
     });
   }
@@ -135,7 +136,9 @@ export function findingsFromCheck(
       type: 'unused-class-member',
       project: attributePath(entry.path, projects),
       path: entry.path,
-      detail: `class member \`${entry.parent_name}.${entry.member_name}\` is never used`,
+      detail: formatDetail(T['unused-class-member'][0], [
+        `${entry.parent_name}.${entry.member_name}`,
+      ]),
       source,
     });
   }
@@ -145,7 +148,7 @@ export function findingsFromCheck(
       type: 'unresolved-import',
       project: attributePath(entry.path, projects),
       path: entry.path,
-      detail: `import \`${entry.specifier}\` cannot be resolved`,
+      detail: formatDetail(T['unresolved-import'][0], [entry.specifier]),
       source,
     });
   }
@@ -160,7 +163,7 @@ export function findingsFromCheck(
         type: 'duplicate-export',
         project,
         path: files.join(' ⇄ '),
-        detail: `export \`${entry.export_name}\` is declared in multiple files: ${files.join(', ')}`,
+        detail: formatDetail(T['duplicate-export'][0], [entry.export_name, files.join(', ')]),
         source,
         crossProject: involved.length > 1 ? involved : undefined,
       });
@@ -168,17 +171,17 @@ export function findingsFromCheck(
   }
 
   const declared = [
-    ['unused-dependency', 'dependency', check.unused_dependencies],
-    ['unused-dev-dependency', 'devDependency', check.unused_dev_dependencies],
-    ['unused-optional-dependency', 'optionalDependency', check.unused_optional_dependencies],
+    ['unused-dependency', check.unused_dependencies],
+    ['unused-dev-dependency', check.unused_dev_dependencies],
+    ['unused-optional-dependency', check.unused_optional_dependencies],
   ] as const;
-  for (const [type, field, entries] of declared) {
+  for (const [type, entries] of declared) {
     for (const entry of entries ?? []) {
       findings.push({
         type,
         project: attributePath(entry.path, projects),
         path: entry.path,
-        detail: `${field} \`${entry.package_name}\` is declared but never imported`,
+        detail: formatDetail(T[type][0], [entry.package_name]),
         source,
       });
     }
@@ -194,8 +197,9 @@ export function findingsFromCheck(
       project: attributePath(first, projects),
       path: first,
       detail:
-        `\`${entry.package_name}\` is imported but not declared in package.json` +
-        (sites.length > 1 ? ` (${sites.length} import sites)` : ''),
+        sites.length > 1
+          ? formatDetail(T['unlisted-dependency'][1], [entry.package_name, sites.length])
+          : formatDetail(T['unlisted-dependency'][0], [entry.package_name]),
       source,
     });
   }
@@ -205,7 +209,7 @@ export function findingsFromCheck(
       type: 'dev-dependency-in-production',
       project: attributePath(entry.path, projects),
       path: entry.path,
-      detail: `devDependency \`${entry.package_name}\` is used by production code`,
+      detail: formatDetail(T['dev-dependency-in-production'][0], [entry.package_name]),
       source,
     });
   }
@@ -220,9 +224,9 @@ export function findingsFromCheck(
         type: 'circular-dependency',
         project,
         path: files.join(' ⇄ '),
-        detail: cycle.is_cross_package
-          ? `cross-package import cycle: ${files.join(' → ')}`
-          : `import cycle: ${files.join(' → ')}`,
+        detail: formatDetail(T['circular-dependency'][cycle.is_cross_package ? 1 : 0], [
+          files.join(' → '),
+        ]),
         source,
         crossProject: involved.length > 1 ? involved : undefined,
       });
@@ -234,9 +238,12 @@ export function findingsFromCheck(
       type: 'boundary-violation',
       project: attributePath(entry.from_path, projects),
       path: entry.from_path,
-      detail:
-        `boundary violation: ${entry.from_zone} cannot import ${entry.to_zone} via ` +
-        `\`${entry.import_specifier}\` (${normalizePath(entry.to_path)})`,
+      detail: formatDetail(T['boundary-violation'][0], [
+        entry.from_zone,
+        entry.to_zone,
+        entry.import_specifier,
+        normalizePath(entry.to_path),
+      ]),
       source,
     });
   }

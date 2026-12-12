@@ -10,6 +10,7 @@ import {
   projectMarkdown,
   writeReports,
 } from './report.js';
+import { splitDetail, type DetailPart } from './detail.js';
 import { findingsFromCheck } from './rollup.js';
 import type { FallowCheckSection, Finding, Rollup } from './types.js';
 import { realTmpDir } from './testing/realTmpDir.js';
@@ -612,22 +613,37 @@ function reportRow(tokens: Token[]): Tokens.TableCell[] {
   return row;
 }
 
-function expectInline(tokens: Token[], display: string, kind: 'empty' | 'literal' | 'code'): void {
+type InlineKind = 'empty' | 'literal' | 'code' | 'split';
+
+/** `split`: code spans with only a literal `\|` between them, which is how a
+ * table cell writes a value containing `\|` (see markdownCode). */
+function expectInline(tokens: Token[], display: string, kind: InlineKind): void {
   if (kind === 'empty') expect(tokens).toEqual([]);
   if (kind === 'code') expect(tokens.map(({ type }) => type)).toEqual(['codespan']);
-  const text = tokens
-    .map((token) => {
-      if (
-        token.type === 'text' ||
-        token.type === 'escape' ||
-        (kind === 'code' && token.type === 'codespan')
-      ) {
-        return unescapeToken((token as Tokens.Text | Tokens.Escape | Tokens.Codespan).text);
-      }
+  const pieces = inlinePieces(tokens);
+  if (kind === 'literal') expect(pieces.every((piece) => piece.kind === 'text')).toBe(true);
+  if (kind === 'split') {
+    const literal = pieces.filter((piece) => piece.kind === 'text').map(({ text }) => text);
+    for (const text of literal) expect(text).toMatch(/^(?:\\\|)+$/);
+    expect(literal.join('')).toBe('\\|'.repeat(display.split('\\|').length - 1));
+  }
+  expect(pieces.map(({ text }) => text).join('')).toBe(display);
+}
+
+/** Inline tokens as code spans and runs of literal text, decoded once. */
+function inlinePieces(tokens: Token[]): Array<{ kind: 'text' | 'code'; text: string }> {
+  const pieces: Array<{ kind: 'text' | 'code'; text: string }> = [];
+  for (const token of tokens) {
+    if (token.type !== 'text' && token.type !== 'escape' && token.type !== 'codespan') {
       throw new Error(`unexpected ${token.type} token`);
-    })
-    .join('');
-  expect(text).toBe(display);
+    }
+    const kind = token.type === 'codespan' ? 'code' : 'text';
+    const text = unescapeToken((token as Tokens.Text | Tokens.Escape | Tokens.Codespan).text);
+    const previous = pieces.at(-1);
+    if (kind === 'text' && previous?.kind === 'text') previous.text += text;
+    else pieces.push({ kind, text });
+  }
+  return pieces;
 }
 
 function expectCircularPath(md: string): void {
@@ -642,11 +658,9 @@ function expectCircularPath(md: string): void {
   );
 }
 
-function expectLiteralReport(
-  raw: string,
-  display: string,
-  kind: 'empty' | 'literal' | 'code',
-): void {
+/** Repository text (a project name, a path, a detail no template matches) is
+ * code in every place the report shows it; `kind` is its form in a table cell. */
+function expectLiteralReport(raw: string, display: string, kind: 'empty' | 'code' | 'split'): void {
   const rollup = rollupWith([
     { name: raw, folder: raw, findings: [finding({ path: raw, detail: raw })] },
   ]);
@@ -655,7 +669,9 @@ function expectLiteralReport(
   // Definitions make both forms of a reference link active if escaping fails.
   const tokens = marked.lexer(`${report}\n[a]: /a\n[b]: /b\n`, gfm);
   const heading = one(tokens, (token) => token.type === 'heading') as Tokens.Heading;
-  expectInline(heading.tokens, display ? `Fallow rollup: ${display}` : 'Fallow rollup:', 'literal');
+  const [label, ...name] = heading.tokens;
+  expectInline(label ? [label] : [], display ? 'Fallow rollup: ' : 'Fallow rollup:', 'literal');
+  expectInline(name, display, display ? 'code' : 'empty');
   const projectList = one(tokens, (token) => token.type === 'list') as Tokens.List;
   expect(projectList.items).toHaveLength(2);
   const folder = projectList.items[0]!.tokens[0] as Tokens.Text;
@@ -664,14 +680,14 @@ function expectLiteralReport(
   expectInline(folderTokens, display, display ? 'code' : 'empty');
   const row = reportRow(tokens);
   expectInline(row[1]!.tokens, display, kind);
-  expectInline(row[2]!.tokens, display, 'literal');
+  expectInline(row[2]!.tokens, display, kind);
 
   rollup.monorepo.dupes = { [raw]: 1 };
   const mono = marked.lexer(`${monorepoMarkdown(rollup)}\n[a]: /a\n[b]: /b\n`, gfm);
   const projects = one(mono, (token) => token.type === 'table') as Tokens.Table;
   expect(projects.rows).toHaveLength(1);
   expect(projects.rows[0]).toHaveLength(2);
-  expectInline(projects.rows[0]![0]!.tokens, display, 'literal');
+  expectInline(projects.rows[0]![0]!.tokens, display, kind);
   const lists = mono.filter((token): token is Tokens.List => token.type === 'list');
   expect(lists).toHaveLength(2);
   expect(lists[1]!.items).toHaveLength(1);
@@ -684,7 +700,82 @@ function expectLiteralReport(
   );
 }
 
-describe('repository text does not become GFM syntax or change its displayed value', () => {
+describe('finding details: repository values are code spans, prose is text', () => {
+  // GitHub's file view links bare URLs and email addresses in text after it
+  // decodes entities, so escaping is not enough; it leaves code spans alone.
+  // detail.test.ts shows the prose parts are always the template's own words.
+  function rendered(parts: DetailPart[]): ReturnType<typeof inlinePieces> {
+    const pieces: ReturnType<typeof inlinePieces> = [];
+    const push = (kind: 'text' | 'code', text: string) => {
+      const previous = pieces.at(-1);
+      if (text === '') return;
+      if (kind === 'text' && previous?.kind === 'text') previous.text += text;
+      else pieces.push({ kind, text });
+    };
+    for (const { kind, text } of parts) {
+      if (kind !== 'value') push('text', text);
+      else {
+        for (const [i, piece] of text.split('\\|').entries()) {
+          if (i > 0) push('text', '\\|');
+          push('code', piece);
+        }
+      }
+    }
+    return pieces;
+  }
+
+  it.each([
+    ['image', '![alt](https://example.com/p.png)'],
+    ['bare URL', 'https://example.com/x'],
+    ['bare www URL', 'www.example.com'],
+    ['bare email', 'a\u0040example.com'],
+    ['HTML', '<img src="https://example.com/p.png">'],
+    ['a backtick that would close a span', 'a` ![x](https://example.com/p.png) `b'],
+    ['a backslash-pipe before a URL', 'x\\|https://example.com/y'],
+    ['template prose', '` cannot import ` via `` ('],
+  ])('keeps %s out of the text of every detail', (_label, value) => {
+    const check: FallowCheckSection = {
+      total_issues: 3,
+      unresolved_imports: [{ path: 'apps/web/src/a.ts', specifier: value }],
+      duplicate_exports: [
+        {
+          export_name: value,
+          locations: [{ path: 'apps/web/src/a.ts' }, { path: `apps/web/src/${value}` }],
+        },
+      ],
+      boundary_violations: [
+        {
+          from_path: 'apps/web/src/a.ts',
+          to_path: `apps/web/src/${value}`,
+          from_zone: value,
+          to_zone: value,
+          import_specifier: value,
+        },
+      ],
+    };
+    const findings = findingsFromCheck(
+      check,
+      [{ packageName: 'web', projectFolder: 'apps/web' }],
+      'root-pass',
+    );
+    const md = projectMarkdown(rollupWith([{ name: 'web', folder: 'apps/web', findings }]), 'web');
+    const table = one(
+      marked.lexer(`${md}\n[a]: /a\n[b]: /b\n`, gfm),
+      (token) => token.type === 'table',
+    ) as Tokens.Table;
+    expect(table.rows).toHaveLength(findings.length);
+    for (const [i, row] of table.rows.entries()) {
+      const { type, detail } = findings[i]!;
+      const pieces = inlinePieces(row[2]!.tokens);
+      expect(pieces).toEqual(rendered(splitDetail(type, detail)!));
+      for (const piece of pieces) {
+        if (piece.kind === 'text') expect(piece.text).not.toContain('example');
+      }
+    }
+  });
+});
+
+describe('repository text is code in the Markdown and keeps its displayed value', () => {
   it.each([
     ['image', '![alt](/p.png)'],
     ['inline link', '[label](/path)'],
@@ -716,7 +807,7 @@ describe('repository text does not become GFM syntax or change its displayed val
     ['non-ASCII', 'é → 日本語 🚀'],
     ['Unicode whitespace at edges', '\u00A0x\uFEFF'],
     ['tabs', '\tx\t'],
-  ])('preserves %s as literal text and one code span', (_label, raw) => {
+  ])('keeps %s as one code span', (_label, raw) => {
     expectLiteralReport(raw!, raw!, 'code');
   });
 
@@ -727,8 +818,10 @@ describe('repository text does not become GFM syntax or change its displayed val
     ['only line breaks', '\r\n\n\r', '   ', 'code'],
     ['NUL', 'a\0b', 'a\uFFFDb', 'code'],
     ['empty string', '', '', 'empty'],
-    ['odd backslash run before a pipe', 'x\\|y', 'x\\|y', 'literal'],
-    ['even backslash run before a pipe', 'x\\\\|y', 'x\\\\|y', 'literal'],
+    ['odd backslash run before a pipe', 'x\\|y', 'x\\|y', 'split'],
+    ['even backslash run before a pipe', 'x\\\\|y', 'x\\\\|y', 'split'],
+    ['backslash-pipe at both edges', '\\|x\\|', '\\|x\\|', 'split'],
+    ['only a backslash-pipe', '\\|', '\\|', 'split'],
     ['backslash and pipe separated by a space', 'x\\ |y', 'x\\ |y', 'code'],
   ] as const)(
     'keeps the display-text and code span contract for %s',
@@ -756,7 +849,7 @@ describe('repository text does not become GFM syntax or change its displayed val
       const raw = chars.map(([input]) => input).join('');
       const display = chars.map(([, output]) => output).join('');
       for (const [input] of chars) reached.add(input);
-      expectLiteralReport(raw, display, raw.includes('\\|') ? 'literal' : 'code');
+      expectLiteralReport(raw, display, display.includes('\\|') ? 'split' : 'code');
     }
     expect(reached.size).toBe(alphabet.length);
   });
