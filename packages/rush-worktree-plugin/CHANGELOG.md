@@ -1,6 +1,21 @@
 # Change Log - @butshouldwe/rush-worktree-plugin
 
-This log was last generated on Fri, 11 Dec 2026 16:09:00 GMT and should not be manually modified.
+This log was last generated on Sat, 12 Dec 2026 03:56:22 GMT and should not be manually modified.
+
+## 0.6.0
+Sat, 12 Dec 2026 03:56:22 GMT
+
+### Minor changes
+
+- A failed install says why: the stage detail names the failure (registry-auth, release-age, store-path, lockfile, network, timeout or unknown), quotes the line that proves it and says what to do, and the full output is kept in common/temp/rush-worktree-plugin/install.log (mode 0600). New options install.timeoutSeconds (default 1200), which stops a stalled install with every process it started, and install.hints, a repository's own sentence per failure class.
+- Add `--json-file <file>` to every command that takes `--json`: it writes the result as one JSON document, `{ status, exitCode, data }`, to a new file (never overwritten; an existing path is refused with exit 2 before anything runs) and prints `Result: <file>`. `--json` is unchanged.
+- Add `rush worktree-list` (standalone `worktree-rush list`, `--json`, `--json-file`): every worktree under the layout root with its branch, the base recorded at create, and the verdict `worktree-remove` would reach now, from remove's own preflight run as a dry run (`RemoveOptions.dryRun`). `worktree-remove` now refuses a locked worktree in its preflight, with git's reason and the unlock command, even with --force; before, it passed the preflight and failed at `git worktree remove`.
+- Create and remove name the options file that applied: the report's second line is `options: <file>`, or `options: defaults (no <file>)`, and `--json` carries `options.file` and `options.exists`. Run from a linked worktree, they read the main checkout's file, as before; when the linked worktree holds an options file the main checkout's does not match, or the main checkout lacks, the report adds a `warning:` line naming both files (`options.warning`).
+- Spawn with an argument array on Windows: when a checkout has no install-run-rush.js, resolve npm's `rush.cmd` on PATH to its node entry point (`node_modules/@microsoft/rush/bin/rush`, installed beside it) and start it with the running Node and an argument array, no shell; a `rush.com` or `rush.exe` starts as it is. A `rush.cmd` or `rush.bat` with no launcher beside it now stops the install with a message.
+
+### Patches
+
+- Document the recorded base (branch.<name>.worktreeBase and branch.<name>.worktreeBaseOid) as a stable interface: what each key holds, when create writes it and worktree-remove unsets it, and how to read it from a rebase or preflight script. `rush worktree-remove --help` no longer says it runs `git worktree prune`, which it has not done since 0.5.0.
 
 ## 0.5.1
 Fri, 11 Dec 2026 16:09:00 GMT

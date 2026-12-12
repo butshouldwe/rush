@@ -1,6 +1,6 @@
 {
   "name": "@butshouldwe/rush-worktree-plugin",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Rush plugin for fast, fully inherited git worktrees with creation, bootstrap, and proof-bearing cleanup commands.",
   "keywords": [
     "agents",

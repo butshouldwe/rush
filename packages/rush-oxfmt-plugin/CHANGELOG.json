@@ -2,6 +2,18 @@
   "name": "@butshouldwe/rush-oxfmt-plugin",
   "entries": [
     {
+      "version": "0.2.0",
+      "tag": "@butshouldwe/rush-oxfmt-plugin_v0.2.0",
+      "date": "Sat, 12 Dec 2026 03:56:22 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add a second plugin entry, `rush-oxfmt-plugin-alternate-names`, with the commands `rush oxfmt-plugin` and `rush oxfmt-plugin-check`, for a repo whose own command-line.json already defines `oxfmt` or `oxfmt-check`; document both paths for such a repo."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.0",
       "tag": "@butshouldwe/rush-oxfmt-plugin_v0.1.0",
       "date": "Fri, 11 Dec 2026 04:25:30 GMT",

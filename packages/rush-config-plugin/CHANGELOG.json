@@ -2,6 +2,32 @@
   "name": "@butshouldwe/rush-config-plugin",
   "entries": [
     {
+      "version": "0.4.0",
+      "tag": "@butshouldwe/rush-config-plugin_v0.4.0",
+      "date": "Sat, 12 Dec 2026 03:56:22 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "README: Rush prints no startup banner when --json, -q or --quiet is on its command line."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Validation results carry counts of passed, failed and absent targets, the built-in rush: ones included, and list the absent ones. A validation whose every selected document is absent now fails with NOTHING_VALIDATED (exit 2) unless --allow-empty is set. New --require-present reports each absent document of a registered domain as DOCUMENT_ABSENT."
+          },
+          {
+            "comment": "Add --json-file <file> to every config command: it writes the JSON result to a new file, never overwritten, and prints its path; the result now records exitCode. --result-file stays for one release as a deprecated alias of --json-file."
+          },
+          {
+            "comment": "Domains can govern a tool's own json or jsonc file directly: set format to json or jsonc, and the whole file is validated against the registered schema with no envelope. Native domains are read-only for authoring (NATIVE_READ_ONLY) and read a rig profile's copy only with resolution rig. discover reports each domain's format."
+          },
+          {
+            "comment": "Add built-in rush:rush-project and rush:deploy domains, which check Rush's own configuration with Rush's own loaders and need no registration. A missing registry is now an empty one. The plugin now depends on @rushstack/rush-sdk, which only config-validate and config-discover load, through Rush."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.3.2",
       "tag": "@butshouldwe/rush-config-plugin_v0.3.2",
       "date": "Fri, 11 Dec 2026 16:09:00 GMT",

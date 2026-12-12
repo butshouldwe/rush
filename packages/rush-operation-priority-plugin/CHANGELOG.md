@@ -1,6 +1,14 @@
 # Change Log - @butshouldwe/rush-operation-priority-plugin
 
-This log was last generated on Fri, 11 Dec 2026 04:25:30 GMT and should not be manually modified.
+This log was last generated on Sat, 12 Dec 2026 03:56:22 GMT and should not be manually modified.
+
+## 0.1.1
+Sat, 12 Dec 2026 03:56:22 GMT
+
+### Patches
+
+- Say why the plugin is off only in phased commands. rush install, rush list and other plugins' commands no longer print the Off warning.
+- Report "Longest first" only when Rush ordered the operations. On a Rush that does not carry a test's priority to its build, such as 5.180.0, the plugin now prints its "did not order" warning. On Rush 5.177.2 and older, which have no operation graph hooks, a phased command no longer fails: the plugin prints one "Off" warning instead.
 
 ## 0.1.0
 Fri, 11 Dec 2026 04:25:30 GMT

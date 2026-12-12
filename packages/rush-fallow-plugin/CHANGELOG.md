@@ -1,6 +1,22 @@
 # Change Log - @butshouldwe/rush-fallow-plugin
 
-This log was last generated on Fri, 11 Dec 2026 16:09:00 GMT and should not be manually modified.
+This log was last generated on Sat, 12 Dec 2026 03:56:22 GMT and should not be manually modified.
+
+## 0.5.0
+Sat, 12 Dec 2026 03:56:22 GMT
+
+### Minor changes
+
+- Add --json-file <file> to rush fallow-report. It writes the run result to a new file as one JSON document, {status, exitCode, data}, where data is the rollup --json prints, and prints "Result: <file>". An existing path or a missing folder is refused with exit 2 before the scan runs, the file is never overwritten, and a result that cannot be written exits 1 with RESULT_PUBLICATION_FAILED. A relative path resolves from the folder the command was typed in. The README no longer says --json output carries Rush's banner: Rush treats --json as --quiet.
+- Report a degraded analysis. When Fallow says a pass ran degraded (a workspace_diagnostics entry with degrades_analysis, such as a project with no node_modules or a package.json or tsconfig.json it could not parse), the scan now warns on stderr, adds a "Degraded analysis" section to monorepo.md, and lists the entries under monorepo.degraded in the rollup, with repo-relative paths. Before, these were ignored, so findings from an uninstalled checkout read as trustworthy. Left out: the Rush root, which never has a node_modules; projects that declare no dependencies, for which pnpm creates none; and a shallow clone, which leaves only churn and hotspots incomplete, neither of which the report carries. The field is absent when nothing is degraded, and the exit code is unchanged.
+- Treat test files as entry points of the root pass, so code that only tests import is no longer reported as unused. Fallow turns on a test runner's plugin only where a workspace's own package.json declares the runner; through a rig or a build tool such as Heft none does. The root pass now runs with a config the plugin writes under common/temp and removes afterwards: it extends the repository's fallow config and adds files named *.test.*, *.spec.*, *.e2e.*, *.e2e-spec.* or *.bench.*, and files under __tests__/, as entry points. Unused-file and unused-export counts change; on rushstack, unused-file findings fell from 1,700 to 664.
+
+### Patches
+
+- Pin fallow 3.57.0. Under --base, a change that edits a project's package.json, a version bump included, no longer reports the project's existing unlisted binaries as introduced, so --base --fail-on-findings no longer fails on them; an unlisted binary the change adds is still reported. The plugin now reads the dead-code report at schema_version 13. README: under --base, categories the plugin does not map take Fallow's own introduced flag, and the shell builtin ":" (reported as an unlisted binary) goes in ignoreBinaries until fallow-rs/fallow#6251 is fixed.
+- README: under --base, categories the plugin does not map are counted as introduced or inherited by Fallow's own flag. In Fallow 3.55.0 that flag marks a project's existing unlisted binaries as introduced whenever the change edits its package.json, so --base --fail-on-findings is not yet a safe gate for such a change. Also notes that Fallow 3.55.0 reports the shell builtin ":" as an unlisted binary.
+- On Linux, use the musl build of Fallow when the host's glibc is too old for the gnu build and the musl build is installed beside it. Before, the plugin took the first installed build, as Fallow's launcher does, and the scan failed on its first pass with "fallow produced no JSON". Each installed build is now verified and must answer `fallow --version` with the pinned version before any pass runs; a build that fails verification still stops the scan. When no build can run, FALLOW_RUSH_ENGINE_ERROR names each build, the glibc version the loader asked for, the host's glibc, and the musl package to install. The README's new "Old glibc" section says how to install it in a Rush autoinstaller.
+- Show repository text as code in the Markdown reports. Finding details, project names and table values from the scanned repository are now code spans in monorepo.md and projects/*.md, and only the plugin's own words are text. Before, the text was escaped character by character, which keeps it inert in Markdown parsers, but GitHub's file view still turned a bare URL or email address into a link. The JSON reports are unchanged.
 
 ## 0.4.1
 Fri, 11 Dec 2026 16:09:00 GMT
