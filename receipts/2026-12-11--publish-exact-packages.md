@@ -85,11 +85,15 @@ action, credential or permission changes, and no job is added or renamed.
 - A dispatch selection that is not one existing package directory is refused
   before the packer is called, and the refusal names wildcards.
   probe: `python3 receipts/publish-exact-packages/dispatch-selection.py`
+- A wildcard selection fails on the broken state, and names the packages the
+  operator did not ask for.
   red: `PACKAGE_SELECTION_WORKFLOW=rev:dacbbc318df310f40268ed9453b531cd766acdad:.github/workflows/publish.yml python3 receipts/publish-exact-packages/dispatch-selection.py`
   expect: "the wildcard dispatch packed packages the operator did not name"
 - One exact package name reaches the packer alone, and a wildcard list that
   reaches the pack step itself packs nothing and names wildcards.
   probe: `python3 receipts/publish-exact-packages/dispatch-selection.py`
+- A wildcard list handed straight to the pack step also fails on the broken
+  state, and names the packages the operator did not ask for.
   red: `PACKAGE_SELECTION_WORKFLOW=rev:dacbbc318df310f40268ed9453b531cd766acdad:.github/workflows/publish.yml python3 receipts/publish-exact-packages/dispatch-selection.py`
   expect: "the wildcard dispatch packed packages the operator did not name"
 
