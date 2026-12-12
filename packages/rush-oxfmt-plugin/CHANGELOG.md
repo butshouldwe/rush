@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-oxfmt-plugin
 
-This log was last generated on Fri, 11 Dec 2026 04:25:30 GMT and should not be manually modified.
+This log was last generated on Sat, 12 Dec 2026 03:56:22 GMT and should not be manually modified.
+
+## 0.2.0
+Sat, 12 Dec 2026 03:56:22 GMT
+
+### Minor changes
+
+- Add a second plugin entry, `rush-oxfmt-plugin-alternate-names`, with the commands `rush oxfmt-plugin` and `rush oxfmt-plugin-check`, for a repo whose own command-line.json already defines `oxfmt` or `oxfmt-check`; document both paths for such a repo.
 
 ## 0.1.0
 Fri, 11 Dec 2026 04:25:30 GMT

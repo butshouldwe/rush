@@ -1,6 +1,22 @@
 # Change Log - @butshouldwe/rush-sbom-plugin
 
-This log was last generated on Fri, 11 Dec 2026 16:09:00 GMT and should not be manually modified.
+This log was last generated on Sat, 12 Dec 2026 03:56:22 GMT and should not be manually modified.
+
+## 0.3.0
+Sat, 12 Dec 2026 03:56:22 GMT
+
+### Minor changes
+
+- The SBOM now attests what the deploy output holds rather than the lockfile closure. Its components are the shipped projects and every package root in the deploy folder, each described from the lockfile (hashes, tarball URL, patch pedigree); a deployed package outside the closure, such as a version rush deploy copied from pnpm's hidden hoisting folder, is listed and marked with `sbom-rush:deploy-reach` (`hoist-replica`, `hoist-replica-dependency` or `outside-closure`), and a closure package the deploy does not hold is left out. Both are named, by class, in a `deploy:` note, so a deploy made with a default scenario is no longer refused for them. Dependency edges are the links the deploy has on disk, plus bundled packages and edges between shipped projects; a listed link that is not on disk gives no edge and is noted. Licences come from each deployed package.json and carry `acknowledgement: declared`. `metadata.lifecycles` is `post-build`. A deployed package the lockfile does not list is refused, naming each one. Breaking: `sbom-rush:generator` and the manifest `generator` are now `deploy-lockfile-v9`, and so is the exported `GENERATOR`; lockfile edges the deploy has no link for are no longer listed. `attestDeploy` and `DEPLOY_REACH_PROPERTY` are exported.
+- A deploy scenario naming a project that rush.json does not list is reported as stale, instead of as missing deploy output. A bare `rush sbom` still fails for every scenario with no deploy output, and now ends by counting them and naming `rush sbom --scenario <name>` for a job that deploys one app. Those results carry `deployOutputMissing: true`, and the error is exported as `DeployOutputMissingError`.
+- `rush sbom --json-file <file>` (and `sbom-rush validate --json-file <file>`) writes the run result to a new file as one JSON document, `{status, exitCode, data}`, where `data` is what `--json` prints, and prints `Result: <file>`. The file is published once and never replaces anything: an existing path is refused with exit 2 before the run starts, and a file that appears during the run is kept (exit 1). `--json` still prints the result on stdout.
+- A package pnpm installs with a patch is described as patched: it keeps its purl, the registry tarball with its hashes moves to `pedigree.ancestors`, `pedigree.patches` records an `unofficial` patch, and `sbom-rush:pnpm-patch-hash` holds the lockfile patch hash. Before, a patched package carried the unpatched tarball hashes as its own. One name@version installed both patched and unpatched is refused.
+- Repos with Rush subspaces are supported. Each deployment is described from the lockfile of the subspace its projects belong to (`common/temp/<subspace>/pnpm-lock.yaml`), and the SBOM records it as `sbom-rush:subspace`. A deployment that ships projects from more than one subspace, or a project whose `subspaceName` is not declared in `subspaces.json`, is refused with the reason. Before, any repo with subspaces enabled was refused.
+
+### Patches
+
+- A refused binding now says why each package is on one side only. Under the existing message, each unbound package is listed under its class with what changes it: an extension edge (a lockfile dependency the package's own package.json does not declare, as Rush's globalPackageExtensions adds; no deploy scenario setting changes it), a hoist replica (a version rush deploy copied from pnpm's hidden hoisting folder, or a dependency of one; "omitPnpmWorkaroundLinks": true in the scenario stops it and also changes what ships), or no known class. The note on optional packages left out names those that are optional peers declared only in peerDependenciesMeta. The README explains when a default deploy scenario is refused.
+- The package now carries the notices Apache-2.0 asks of the vendored CycloneDX schemas. `schemas/NOTICE.md` repeats the source library's NOTICE, names the library release and commit the schemas came from, records each file's SHA-256, and says what changed; the JSF schema, whose comment no longer carries its author's contact address, now says so in the file. The README's License section names the Apache-2.0 files.
 
 ## 0.2.2
 Fri, 11 Dec 2026 16:09:00 GMT

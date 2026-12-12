@@ -1,6 +1,16 @@
 # Change Log - @butshouldwe/rush-config-plugin
 
-This log was last generated on Fri, 11 Dec 2026 16:09:00 GMT and should not be manually modified.
+This log was last generated on Sat, 12 Dec 2026 03:56:22 GMT and should not be manually modified.
+
+## 0.4.0
+Sat, 12 Dec 2026 03:56:22 GMT
+
+### Minor changes
+
+- Validation results carry counts of passed, failed and absent targets, the built-in rush: ones included, and list the absent ones. A validation whose every selected document is absent now fails with NOTHING_VALIDATED (exit 2) unless --allow-empty is set. New --require-present reports each absent document of a registered domain as DOCUMENT_ABSENT.
+- Add --json-file <file> to every config command: it writes the JSON result to a new file, never overwritten, and prints its path; the result now records exitCode. --result-file stays for one release as a deprecated alias of --json-file.
+- Domains can govern a tool's own json or jsonc file directly: set format to json or jsonc, and the whole file is validated against the registered schema with no envelope. Native domains are read-only for authoring (NATIVE_READ_ONLY) and read a rig profile's copy only with resolution rig. discover reports each domain's format.
+- Add built-in rush:rush-project and rush:deploy domains, which check Rush's own configuration with Rush's own loaders and need no registration. A missing registry is now an empty one. The plugin now depends on @rushstack/rush-sdk, which only config-validate and config-discover load, through Rush.
 
 ## 0.3.2
 Fri, 11 Dec 2026 16:09:00 GMT

@@ -1,6 +1,6 @@
 {
   "name": "@butshouldwe/rush-operation-priority-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Rush plugin that starts the longest operations first, from a table of expected durations, without changing how many run at once.",
   "keywords": [
     "monorepo",
