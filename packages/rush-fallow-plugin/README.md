@@ -374,6 +374,20 @@ rush fallow-report --base origin/main --fail-on-findings
   change leaves unused is caught when its manifest next changes, or by a full
   run. Duplication and health are not computed in this mode. `--base` cannot
   be combined with `--changed-since`.
+- **Categories the plugin does not map take Fallow's own flag.** Each entry in
+  `monorepo.unsupported` is counted as introduced or inherited by its
+  `introduced` field, as Fallow sets it. In Fallow 3.55.0, the version this
+  plugin pins, that field is wrong for unlisted binaries in a package below
+  the repository root, which every Rush project is: when the change edits the
+  project's `package.json` at all, a version bump included, the project's
+  existing unlisted-binary findings come back as introduced.
+  `--base --fail-on-findings` then exits 3 on findings the change did not
+  add, so with this pin it is not a safe gate for a change that touches a
+  `package.json`. Fallow 3.57.0 changes how `audit` keeps the base's
+  dead-code identity keys (fallow-rs/fallow#6113, #6120); the plugin moves to
+  it once it passes this repository's checks. Fallow also reports the shell
+  builtin `:` as an unlisted binary (fallow-rs/fallow#6251); until that is
+  fixed, add it to `ignoreBinaries` in the Fallow config.
 
 ## MCP (agents get repo-truth nearly free)
 
