@@ -165,16 +165,16 @@ function runUnsafe(request: RunRequest): ExitCode {
   }
 
   // write
-  const written = oxfmt.write(unformatted);
-  failures.push(...written.failures);
+  const { written, failures: writeFailures } = oxfmt.write(unformatted);
+  failures.push(...writeFailures);
   for (const { entry, output } of indexChanges) git.replaceIndexBlob(entry, output);
-  if (restage) git.add(unformatted);
+  if (restage) git.add(written);
 
-  const changed = [...unformatted, ...indexChanges.map(({ entry }) => entry.path)];
+  const changed = [...written, ...indexChanges.map(({ entry }) => entry.path)];
   if (changed.length > 0) {
     io.out(`rush-oxfmt-plugin: formatted ${changed.length} of ${total} file(s):`);
     reportPaths(io.out, changed);
-  } else {
+  } else if (failures.length === 0) {
     io.out(`rush-oxfmt-plugin: ${total} file(s) in scope, all formatted (oxfmt ${oxfmt.version}).`);
   }
   if (indexChanges.length > 0) {
