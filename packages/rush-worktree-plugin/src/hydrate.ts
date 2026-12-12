@@ -297,27 +297,37 @@ function copyTree(
   skip: string | undefined,
   map: Rerooter,
   stats: CopyStats,
+  created?: string[],
 ): void {
   const stack: Array<[string, string]> = [[source, dest]];
   while (stack.length > 0) {
     const [from, to] = stack.pop()!;
     if (from === skip) continue;
     const st = fs.lstatSync(from);
+    const trackRoot = created !== undefined && to === dest;
+    const directory = st.isDirectory();
     if (st.isSymbolicLink()) {
       fs.symlinkSync(linkText(from, to, fs.readlinkSync(from), map, stats), to);
       stats.links += 1;
-    } else if (st.isDirectory()) {
+    } else if (directory) {
       fs.mkdirSync(to);
       stats.dirs += 1;
-      for (const name of fs.readdirSync(from))
-        stack.push([path.join(from, name), path.join(to, name)]);
     } else if (st.isFile()) {
       // A copy-on-write clone where the file system has one (APFS clonefile,
       // btrfs and XFS reflinks), an ordinary copy elsewhere.
-      fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE);
+      const exclusive = trackRoot ? fs.constants.COPYFILE_EXCL : 0;
+      fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE | exclusive);
       stats.files += 1;
+    } else {
+      // sockets, FIFOs and devices are not install state
+      continue;
     }
-    // sockets, FIFOs and devices are not install state
+    // Only exclusive creation proves ownership. Even reading the first directory can fail.
+    if (trackRoot) created.push(to);
+    if (directory) {
+      for (const name of fs.readdirSync(from))
+        stack.push([path.join(from, name), path.join(to, name)]);
+    }
   }
 }
 
@@ -373,7 +383,13 @@ function rewriteModulesManifest(fromModules: string, toModules: string, map: Rer
 
 /** Writes the template's install marker into the worktree with its folders
  * re-rooted, dated `mtime`. */
-function writeInstallFlag(fromTemp: string, toTemp: string, map: Rerooter, mtime: Date): void {
+function writeInstallFlag(
+  fromTemp: string,
+  toTemp: string,
+  map: Rerooter,
+  mtime: Date,
+  created: string[],
+): void {
   const flag = readJsonObject(path.join(fromTemp, INSTALL_FLAG));
   const folder = flag.rushJsonFolder;
   if (typeof folder !== 'string' || physicalPath(folder) !== map.from) {
@@ -388,8 +404,14 @@ function writeInstallFlag(fromTemp: string, toTemp: string, map: Rerooter, mtime
     flag.storePath = map.absolute(flag.storePath);
   }
   const file = path.join(toTemp, INSTALL_FLAG);
-  fs.writeFileSync(file, `${JSON.stringify(flag, null, 2)}\n`);
-  fs.utimesSync(file, mtime, mtime);
+  const fd = fs.openSync(file, 'wx');
+  try {
+    created.push(file);
+    fs.writeFileSync(fd, `${JSON.stringify(flag, null, 2)}\n`);
+    fs.futimesSync(fd, mtime, mtime);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /** The folders a copy creates in the worktree, so a failed copy can be
@@ -425,8 +447,7 @@ export function copyInstallState(
     fs.mkdirSync(toTemp, { recursive: true });
     const fromModules = path.join(fromTemp, 'node_modules');
     const toModules = path.join(toTemp, 'node_modules');
-    created.push(toModules);
-    copyTree(fromModules, toModules, path.join(fromModules, HIDDEN_HOIST), map, stats);
+    copyTree(fromModules, toModules, path.join(fromModules, HIDDEN_HOIST), map, stats, created);
     for (const importer of importers) {
       const project = path.resolve(fromTemp, importer);
       // A listed folder outside the template is not a project to copy.
@@ -438,12 +459,10 @@ export function copyInstallState(
       if (!fs.existsSync(path.join(destProject, 'package.json'))) continue;
       const dest = path.join(destProject, 'node_modules');
       if (fs.existsSync(dest)) throw new Error(`${dest} already exists`);
-      created.push(dest);
-      copyTree(source, dest, undefined, map, stats);
+      copyTree(source, dest, undefined, map, stats, created);
     }
     rewriteModulesManifest(fromModules, toModules, map);
-    created.push(path.join(toTemp, INSTALL_FLAG));
-    writeInstallFlag(fromTemp, toTemp, map, new Date(startedAt - 2000));
+    writeInstallFlag(fromTemp, toTemp, map, new Date(startedAt - 2000), created);
   } catch (err) {
     removeInstallState(created);
     throw err;

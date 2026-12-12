@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   copyInstallState,
+  existingInstallState,
   findTemplateReferences,
   inspectInstallState,
   restoreHiddenHoist,
@@ -238,7 +239,96 @@ describe('copyInstallState', () => {
     );
   });
 
-  it('refuses a marker that names another checkout', () => {
+  it.each(['common', 'project'])('keeps a %s node_modules created just before mkdir', (kind) => {
+    const project = path.join('projects', 'a', 'node_modules');
+    fs.mkdirSync(path.join(template, project));
+    const dest = kind === 'common' ? modules(worktree) : path.join(worktree, project);
+    const sentinel = path.join(dest, 'sentinel');
+    // Let another creator win after the absence checks. The real mkdir must fail with EEXIST.
+    const mkdir = fs.mkdirSync;
+    const spy = vi.spyOn(fs, 'mkdirSync').mockImplementation((dir, options) => {
+      if (dir === dest) {
+        mkdir(dest);
+        fs.writeFileSync(sentinel, 'theirs');
+      }
+      return mkdir(dir, options);
+    });
+    try {
+      expect(() => copyInstallState(template, worktree, Date.now())).toThrow(
+        expect.objectContaining({ code: 'EEXIST', path: dest }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(sentinel, 'utf8')).toBe('theirs');
+    if (kind === 'project') expect(fs.existsSync(modules(worktree))).toBe(false);
+  });
+
+  it.each(['common', 'project'])('removes a partially copied %s node_modules', (kind) => {
+    const project = path.join('projects', 'a', 'node_modules');
+    const root = kind === 'common' ? modules(template) : path.join(template, project);
+    const source = path.join(root, 'nested', 'file');
+    write(source, 'contents');
+    const copy = fs.copyFileSync;
+    const spy = vi.spyOn(fs, 'copyFileSync').mockImplementation((from, to, flags) => {
+      copy(from, to, flags);
+      if (from === source) throw new Error('interrupted copy');
+    });
+    try {
+      expect(() => copyInstallState(template, worktree, Date.now())).toThrow(/interrupted copy/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(existingInstallState(worktree)).toBeUndefined();
+    expect(fs.existsSync(path.join(worktree, project))).toBe(false);
+  });
+
+  it('records a project root symlink and re-roots its target', () => {
+    const project = path.join('projects', 'a', 'node_modules');
+    fs.symlinkSync(modules(template), path.join(template, project), 'dir');
+    const copied = copyInstallState(template, worktree, Date.now());
+    const dest = path.join(worktree, project);
+    expect(fs.readlinkSync(dest)).toBe(modules(worktree));
+    expect(copied.created).toEqual([
+      modules(worktree),
+      dest,
+      path.join(worktree, 'common', 'temp', 'last-install.flag'),
+    ]);
+  });
+
+  it('keeps a marker created after the caller checked for install state', () => {
+    const flag = path.join(worktree, 'common', 'temp', 'last-install.flag');
+    expect(existingInstallState(worktree)).toBeUndefined();
+    write(flag, 'theirs');
+    expect(() => copyInstallState(template, worktree, Date.now())).toThrow(
+      expect.objectContaining({ code: 'EEXIST', path: flag }),
+    );
+    expect(fs.readFileSync(flag, 'utf8')).toBe('theirs');
+    expect(fs.existsSync(modules(worktree))).toBe(false);
+  });
+
+  it('removes its own partially written marker and copied modules', () => {
+    const writeFile = fs.writeFileSync;
+    const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+      if (typeof data === 'string' && data.includes('"rushJsonFolder"')) {
+        writeFile(file, '{', options);
+        throw new Error('interrupted marker write');
+      }
+      writeFile(file, data, options);
+    });
+    try {
+      expect(() => copyInstallState(template, worktree, Date.now())).toThrow(
+        /interrupted marker write/,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(existingInstallState(worktree)).toBeUndefined();
+  });
+
+  it('refuses a marker that names another checkout without deleting an existing marker', () => {
+    const flag = path.join(worktree, 'common', 'temp', 'last-install.flag');
+    write(flag, 'theirs');
     write(
       path.join(template, 'common', 'temp', 'last-install.flag'),
       JSON.stringify({ rushJsonFolder: '/elsewhere' }),
@@ -247,6 +337,7 @@ describe('copyInstallState', () => {
       /names \/elsewhere, not the template/,
     );
     expect(fs.existsSync(modules(worktree))).toBe(false);
+    expect(fs.readFileSync(flag, 'utf8')).toBe('theirs');
   });
 });
 

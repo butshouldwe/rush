@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "If worktree hydration fails, remove only the install directories that this attempt created. Keep existing directories and markers intact.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}
