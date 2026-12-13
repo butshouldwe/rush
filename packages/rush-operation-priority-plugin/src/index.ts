@@ -19,6 +19,7 @@ const OPTIONS_FILE = 'common/config/rush-plugins/rush-operation-priority-plugin.
 const STAGE = 1000;
 // The first Rush release that passes all of src/rushLibContract.test.ts (see the README).
 const FIRST_SUPPORTED_RUSH = '5.181.0';
+const UNKNOWN_VERSION = '(unknown)';
 
 // Structural views of the rush-sdk types this plugin touches. The package keeps zero runtime
 // dependencies, so it does not import @rushstack/rush-sdk; the contract test pins the shapes.
@@ -47,8 +48,19 @@ interface OperationGraph {
     readonly beforeExecuteIterationAsync?: AsyncHook<unknown[]>;
   };
 }
+interface CreateOperationsContext {
+  /** The phases the command runs: `rush build` selects `_phase:build`, `rush test` adds `_phase:test`. */
+  readonly phaseSelection?: ReadonlySet<{ readonly name: string }>;
+}
+type CreateOperationsHook = AsyncHook<[Set<unknown>, CreateOperationsContext | undefined]>;
 interface PhasedCommand {
-  readonly hooks: { readonly onGraphCreatedAsync?: AsyncHook<[OperationGraph, ...unknown[]]> };
+  readonly hooks: {
+    readonly onGraphCreatedAsync?: AsyncHook<[OperationGraph, ...unknown[]]>;
+    // The same hook under two names: `createOperations` up to Rush 5.177.2, then
+    // `createOperationsAsync`. Rush calls it after runAnyPhasedCommand, with the selected phases.
+    readonly createOperationsAsync?: CreateOperationsHook;
+    readonly createOperations?: CreateOperationsHook;
+  };
 }
 export interface RushSessionLike {
   getLogger(name: string): { terminal: Terminal };
@@ -59,7 +71,16 @@ export interface RushConfigurationLike {
 }
 
 type Decision =
-  | { readonly off: string; readonly priorities?: undefined }
+  | {
+      readonly off: string;
+      readonly priorities?: undefined;
+      /**
+       * Set when the options are valid and only the Rush version is not listed: the plugin is off
+       * on purpose, so it says so only in commands that run one of these phases. Unset for an
+       * options problem, which every phased command reports.
+       */
+      readonly onlyForPhases?: ReadonlySet<string>;
+    }
   | { readonly off?: undefined; readonly priorities: PrioritiesByPhase };
 
 /** Reads the options and the Rush version once, in apply(): either the priorities, or why it is off. */
@@ -71,14 +92,31 @@ function decide(rawOptions: unknown, rushVersion: string): Decision {
   }
   const { priorities = {}, supportedRushVersions = [] } = read.options;
   if (!supportedRushVersions.includes(rushVersion)) {
+    // An empty list, or a Rush version this plugin could not read, is a setup problem: loud.
+    const deliberate = supportedRushVersions.length > 0 && rushVersion !== UNKNOWN_VERSION;
     return {
       off:
         `verified for Rush ${supportedRushVersions.join(', ') || '(none)'}, ` +
         `this repo runs ${rushVersion}. Run this plugin's contract tests against the new version, ` +
         `then add it to supportedRushVersions in ${OPTIONS_FILE}.`,
+      onlyForPhases: deliberate ? new Set(Object.keys(priorities)) : undefined,
     };
   }
   return { priorities };
+}
+
+/**
+ * Whether the command runs a phase in `phases`. A context without a phase selection counts as
+ * yes, so a Rush release that changed the hook says the plugin is off rather than hiding it.
+ */
+function runsAnyPhase(
+  context: CreateOperationsContext | undefined,
+  phases: ReadonlySet<string>,
+): boolean {
+  const selection = context?.phaseSelection;
+  if (!selection) return true;
+  for (const phase of selection) if (phases.has(phase.name)) return true;
+  return false;
 }
 
 /**
@@ -97,14 +135,31 @@ export default class RushOperationPriorityPlugin {
   apply(rushSession: RushSessionLike, rushConfiguration: RushConfigurationLike): void {
     const { terminal } = rushSession.getLogger(this.pluginName);
     // rushVersion in rush.json is the version the checked-in installer runs.
-    const rushVersion = rushConfiguration.rushConfigurationJson?.rushVersion ?? '(unknown)';
+    const rushVersion = rushConfiguration.rushConfigurationJson?.rushVersion ?? UNKNOWN_VERSION;
     const decision = decide(this.#rawOptions, rushVersion);
     if (decision.off !== undefined) {
       // Rush loads this plugin for every command, but only phased commands are scheduled, so only
       // they say why it is off. `rush install`, `rush list` and other plugins' commands stay quiet.
       const warning = `${LOG_PREFIX} Off: ${decision.off}`;
-      rushSession.hooks.runAnyPhasedCommand.tapPromise(HOOK_NAME, async () => {
-        terminal.writeWarningLine(warning);
+      const { onlyForPhases } = decision;
+      rushSession.hooks.runAnyPhasedCommand.tapPromise(HOOK_NAME, async (command) => {
+        const createOperations =
+          command.hooks.createOperationsAsync ?? command.hooks.createOperations;
+        if (!onlyForPhases || !createOperations) {
+          terminal.writeWarningLine(warning);
+          return;
+        }
+        // Off on purpose: only a command that runs a prioritized phase (`rush test`, say) says so,
+        // once, and `rush build` stays quiet. In watch mode Rush 5.177.2 and older call this hook
+        // again for each change, so the warning is not repeated.
+        let warned = false;
+        createOperations.tapPromise(HOOK_NAME, async (operations, context) => {
+          if (!warned && runsAnyPhase(context, onlyForPhases)) {
+            warned = true;
+            terminal.writeWarningLine(warning);
+          }
+          return operations;
+        });
       });
       return;
     }
