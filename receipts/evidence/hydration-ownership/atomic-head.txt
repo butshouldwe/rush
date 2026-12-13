@@ -1,0 +1,7 @@
+$ ( mkdir -p common/temp && cp -RP "$INSTALLED_TREE/common/temp/node_modules" common/temp/ && cp -RP "$INSTALLED_TREE/packages/rush-worktree-plugin/node_modules" packages/rush-worktree-plugin/ && git restore --source=39ff71dcd32b8483e8f3b9096546a9a6334a1e35 -- packages/rush-worktree-plugin/src/hydrate.test.ts packages/rush-worktree-plugin/src/jsonFile.test.ts ) && ( set -o pipefail; cd packages/rush-worktree-plugin && node_modules/.bin/vitest run src/hydrate.test.ts src/jsonFile.test.ts --maxWorkers=1 --no-cache --retry=0 --reporter=json | jq -er '[.numTotalTests,.numPassedTests,.numFailedTests],(.testResults[].assertionResults[]|select(.status=="failed")|.fullName)' )
+[
+  43,
+  43,
+  0
+]
+# exit: 0
