@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-config-plugin
 
-This log was last generated on Sat, 12 Dec 2026 03:56:22 GMT and should not be manually modified.
+This log was last generated on Sun, 13 Dec 2026 06:16:12 GMT and should not be manually modified.
+
+## 0.4.1
+Sun, 13 Dec 2026 06:16:12 GMT
+
+### Patches
+
+- Avoid reparsing shared schemas when their paths and contents are unchanged within an operation.
 
 ## 0.4.0
 Sat, 12 Dec 2026 03:56:22 GMT

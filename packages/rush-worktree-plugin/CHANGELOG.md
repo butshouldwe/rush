@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-worktree-plugin
 
-This log was last generated on Sat, 12 Dec 2026 03:56:22 GMT and should not be manually modified.
+This log was last generated on Sun, 13 Dec 2026 06:16:12 GMT and should not be manually modified.
+
+## 0.6.1
+Sun, 13 Dec 2026 06:16:12 GMT
+
+### Patches
+
+- If worktree hydration fails, remove only the install directories that this attempt created. Keep existing directories and markers intact.
 
 ## 0.6.0
 Sat, 12 Dec 2026 03:56:22 GMT
