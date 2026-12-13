@@ -3053,6 +3053,75 @@ test('registration rejects an open schema even when this particular document has
   });
 });
 
+test('validate notices a shared schema resource changed between projects', async () => {
+  const f = fixture();
+  f.put('rush.json', {
+    projects: [
+      { packageName: '@example/app', projectFolder: 'apps/app' },
+      { packageName: '@example/second', projectFolder: 'apps/second' },
+    ],
+  });
+  f.put('apps/second/package.json', { name: '@example/second' });
+  f.put('apps/second/config/tool.json', doc({ channel: null }));
+  const reg = registry(f);
+  reg.domains[0].versions['1.0.0'] = {
+    schema: 'schemas/effective.json',
+    resources: ['schemas/channel.json'],
+  };
+  saveRegistry(f, reg);
+  f.put('schemas/effective.json', {
+    type: 'object',
+    properties: { channel: { $ref: 'channel.json' } },
+    additionalProperties: false,
+  });
+  f.put('schemas/channel.json', { type: 'null' });
+  const resource = path.join(f.root, 'schemas/channel.json');
+  admitCheck(
+    f,
+    `import fs from 'node:fs';
+     export function validate() {
+       fs.writeFileSync(${JSON.stringify(resource)}, '{"type":"string"}');
+       return [];
+     }`,
+  );
+  const result = await f.client.validate();
+  expect(result.counts).toMatchObject({ passed: 1, failed: 1 });
+  expect(result.diagnostics[0]).toMatchObject({
+    project: '@example/second',
+    code: 'SCHEMA_INVALID',
+    pointer: '/channel',
+  });
+});
+
+test('earlier schema errors take precedence over an unreadable fragment', async () => {
+  const f = fixture();
+  const reg = registry(f);
+  reg.domains[0].versions['1.0.0'].resources = ['schemas/fields.json'];
+  saveRegistry(f, reg);
+  const query = { project: '@example/app', domain: 'tool' };
+  const effective = path.join(f.root, 'schemas/effective.json');
+  const fragment = path.join(f.root, 'schemas/fragment.json');
+  fs.unlinkSync(fragment);
+  f.put('schemas/fields.json', false);
+  fs.writeFileSync(effective, '');
+  const diagnostics = async () => (await f.client.explain(query)).diagnostics;
+  expect(await diagnostics()).toMatchObject([
+    {
+      code: 'SCHEMA_INVALID',
+      message: 'Schema resource must be an object',
+      file: path.join(f.root, 'apps/app/config/tool.json'),
+    },
+  ]);
+  f.put('schemas/fields.json', {});
+  expect(await diagnostics()).toMatchObject([{ code: 'INVALID_JSONC', file: effective }]);
+  f.put('schemas/effective.json', null);
+  expect(await diagnostics()).toMatchObject([
+    { code: 'SCHEMA_INVALID', message: 'Expected a JSON Schema', file: effective },
+  ]);
+  f.put('schemas/effective.json', false);
+  expect(await diagnostics()).toMatchObject([{ code: 'FILE_MISSING', file: fragment }]);
+});
+
 test('conditional effective requirements are evaluated after explicit fragment composition', async () => {
   const f = fixture(),
     reg = registry(f);

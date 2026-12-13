@@ -309,26 +309,36 @@ export interface CompiledValidators {
 interface SchemaInput {
   file: string;
   data: unknown;
+}
+interface SchemaSource {
+  file: string;
+  source: string;
   sha256: string;
 }
-function schemaInput(
+function schemaSource(
   root: string,
   registry: Registry,
   ref: string,
   reads: ReadContext,
-): SchemaInput {
+): SchemaSource {
   const file = resource(root, registry, ref, root, root, reads).file;
   const source = readResourceText(file, reads);
-  return {
-    file,
-    data: parseJson(source, file),
-    sha256: createHash('sha256').update(source).digest('hex'),
-  };
+  return { file, source, sha256: createHash('sha256').update(source).digest('hex') };
+}
+function parseResource({ file, source }: SchemaSource): SchemaInput {
+  const data = parseJson(source, file);
+  if (!Predicate.isObject(data)) fail('SCHEMA_INVALID', 'Schema resource must be an object');
+  return { file, data };
+}
+function parseSchema({ file, source }: SchemaSource): SchemaInput {
+  const data = parseJson(source, file);
+  if (!Predicate.isObject(data) && typeof data !== 'boolean')
+    return fail('SCHEMA_INVALID', 'Expected a JSON Schema', file);
+  return { file, data };
 }
 /**
- * Compiled structural validators for a contract. Every schema file is read through `reads` on
- * every call, so what an operation observes does not depend on the cache; compilation, the
- * expensive part, happens once per distinct schema content in `cache` (one per invocation).
+ * Every schema file is read through `reads` on every call so observations do not depend on
+ * the cache. Only a miss needs to parse and compile the schemas for this invocation.
  */
 export function validators(
   root: string,
@@ -337,27 +347,32 @@ export function validators(
   reads: ReadContext = liveReads,
   cache?: Map<string, CompiledValidators>,
 ): CompiledValidators {
-  const resources = (contract.resources ?? []).map((ref) => {
-    const input = schemaInput(root, registry, ref, reads);
-    if (!Predicate.isObject(input.data))
-      fail('SCHEMA_INVALID', 'Schema resource must be an object');
-    return input;
-  });
-  const shaped = (ref: string): SchemaInput => {
-    const input = schemaInput(root, registry, ref, reads);
-    if (!Predicate.isObject(input.data) && typeof input.data !== 'boolean')
-      return fail('SCHEMA_INVALID', 'Expected a JSON Schema', input.file);
-    return input;
-  };
-  const effective = shaped(contract.schema);
-  const fragment = contract.fragmentSchema ? shaped(contract.fragmentSchema) : undefined;
+  const read = (ref: string) => schemaSource(root, registry, ref, reads);
+  const resources: SchemaSource[] = [];
+  let effective: SchemaSource | undefined;
+  let fragment: SchemaSource | undefined;
+  try {
+    for (const ref of contract.resources ?? []) resources.push(read(ref));
+    effective = read(contract.schema);
+    if (contract.fragmentSchema) fragment = read(contract.fragmentSchema);
+  } catch (error) {
+    // A later read failure must not mask an earlier parse or shape error. Check only the
+    // sources already read, in contract order, without rereading or compiling them.
+    for (const input of resources) parseResource(input);
+    if (effective) parseSchema(effective);
+    throw error;
+  }
   // File paths are part of the key: schemas are registered under their file URL.
   const key = JSON.stringify(
     [...resources, effective, fragment].map((input) => input && [input.file, input.sha256]),
   );
   const cached = cache?.get(key);
   if (cached) return cached;
-  const compiled = compileValidators(resources, effective, fragment);
+  const compiled = compileValidators(
+    resources.map(parseResource),
+    parseSchema(effective),
+    fragment && parseSchema(fragment),
+  );
   cache?.set(key, compiled);
   return compiled;
 }

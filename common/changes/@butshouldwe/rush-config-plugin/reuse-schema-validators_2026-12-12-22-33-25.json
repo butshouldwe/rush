@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Avoid reparsing shared schemas when their paths and contents are unchanged within an operation.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-config-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-config-plugin",
+  "email": "chief@butshouldwe.com"
+}
