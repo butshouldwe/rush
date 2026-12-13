@@ -2,9 +2,12 @@
 // read once per invocation, so every operation's filesystem work grows linearly with the number
 // of projects. These tests fail if any operation regresses to re-reading the workspace per
 // project/domain pair (O(P²·D)).
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import fs from 'node:fs';
+import path from 'node:path';
 import { createClient } from '../dist/index.js';
+import * as json from '../dist/json.js';
+import { ReadContext } from '../dist/read-context.js';
 import { doc, fixture, saveRegistry, registry, scratch } from './support.mjs';
 
 const counted = [
@@ -80,6 +83,52 @@ const edit = (value) => ({
   ],
 });
 const perManifest = (counts) => [...new Set(counts.manifestReads.values())];
+
+async function countSchemaWork(root, operation) {
+  const read = vi.spyOn(ReadContext.prototype, 'readText');
+  const parse = vi.spyOn(json, 'parseJson');
+  const files = (spy, index) =>
+    spy.mock.calls
+      .map((args) => args[index])
+      .filter((file) => path.dirname(file) === path.join(root, 'schemas'))
+      .map((file) => path.basename(file));
+  try {
+    await operation();
+    return { reads: files(read, 0), parses: files(parse, 1) };
+  } finally {
+    read.mockRestore();
+    parse.mockRestore();
+  }
+}
+
+test('validate reads shared schemas for every project but parses each only once', async () => {
+  const f = workspace(2, 1);
+  const work = await countSchemaWork(f.root, async () => {
+    expect(await f.client.validate()).toMatchObject({ valid: true, counts: { passed: 2 } });
+  });
+  const schemas = ['effective.json', 'fragment.json'];
+  expect(work.reads).toEqual([...schemas, ...schemas]);
+  expect(work.parses).toEqual(schemas);
+});
+
+test('identical resources at distinct paths parse separately in each invocation', async () => {
+  const f = workspace(2, 2);
+  const reg = registry(f);
+  for (const domain of reg.domains) {
+    const file = `schemas/${domain.name}.json`;
+    f.put(file, {});
+    domain.versions['1.0.0'].resources = [file];
+  }
+  saveRegistry(f, reg);
+  const work = await countSchemaWork(f.root, async () => {
+    expect((await f.client.validate()).valid).toBe(true);
+    expect((await f.client.validate()).valid).toBe(true);
+  });
+  const shared = ['effective.json', 'fragment.json'];
+  const schemas = ['tool0.json', ...shared, 'tool1.json', ...shared];
+  expect(work.reads).toEqual([...schemas, ...schemas, ...schemas, ...schemas]);
+  expect(work.parses).toEqual([...schemas, ...schemas]);
+});
 
 test.each([1, 3])(
   'validate reads each package.json exactly once with %i domain(s)',
