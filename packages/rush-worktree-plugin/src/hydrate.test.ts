@@ -307,6 +307,52 @@ describe('copyInstallState', () => {
     expect(fs.existsSync(modules(worktree))).toBe(false);
   });
 
+  it('keeps the complete marker hidden until backdating succeeds', () => {
+    const temp = path.join(worktree, 'common', 'temp');
+    let atInterruption: string[] = [];
+    const spy = vi.spyOn(fs, 'futimesSync').mockImplementation(() => {
+      // Observe what Rush could see before rollback gets a chance to run.
+      atInterruption = fs.readdirSync(temp).filter((name) => name !== 'node_modules');
+      expect(JSON.parse(fs.readFileSync(path.join(temp, atInterruption[0]!), 'utf8'))).toEqual({
+        rushJsonFolder: worktree,
+        storePath: '',
+      });
+      throw new Error('interrupted backdate');
+    });
+    try {
+      expect(() => copyInstallState(template, worktree, Date.now())).toThrow(
+        /interrupted backdate/,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(atInterruption).not.toContain('last-install.flag');
+    expect(fs.readdirSync(temp)).toEqual([]);
+  });
+
+  it('keeps a competing marker that wins just before publication', () => {
+    const temp = path.join(worktree, 'common', 'temp');
+    const flag = path.join(temp, 'last-install.flag');
+    const started = Date.UTC(2026, 0, 1);
+    const link = fs.linkSync;
+    const spy = vi.spyOn(fs, 'linkSync').mockImplementation((source, dest) => {
+      if (dest === flag) {
+        expect(fs.statSync(source).mtimeMs).toBe(started - 2000);
+        fs.writeFileSync(flag, 'theirs', { flag: 'wx' });
+      }
+      link(source, dest);
+    });
+    try {
+      expect(() => copyInstallState(template, worktree, started)).toThrow(
+        expect.objectContaining({ code: 'EEXIST', path: flag }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(flag, 'utf8')).toBe('theirs');
+    expect(fs.readdirSync(temp)).toEqual(['last-install.flag']);
+  });
+
   it('removes its own partially written marker and copied modules', () => {
     const writeFile = fs.writeFileSync;
     const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {

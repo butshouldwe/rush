@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { publishJsonFile } from './jsonFile.js';
 import { physicalPath } from './worktreeRegistration.js';
 
 /**
@@ -404,14 +405,16 @@ function writeInstallFlag(
     flag.storePath = map.absolute(flag.storePath);
   }
   const file = path.join(toTemp, INSTALL_FLAG);
-  const fd = fs.openSync(file, 'wx');
+  // Even a brief appearance with a fresh mtime could let Rush skip pnpm.
   try {
-    created.push(file);
-    fs.writeFileSync(fd, `${JSON.stringify(flag, null, 2)}\n`);
-    fs.futimesSync(fd, mtime, mtime);
-  } finally {
-    fs.closeSync(fd);
+    publishJsonFile(file, `${JSON.stringify(flag, null, 2)}\n`, mtime);
+  } catch (error) {
+    // link reports the temporary as path; keep reporting the conflicting marker.
+    const err = error as NodeJS.ErrnoException;
+    if (err?.code === 'EEXIST' && err.syscall === 'link') err.path = file;
+    throw error;
   }
+  created.push(file);
 }
 
 /** The folders a copy creates in the worktree, so a failed copy can be

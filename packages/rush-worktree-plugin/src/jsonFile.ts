@@ -58,14 +58,15 @@ function entry(target: string, stat: (p: string) => fs.Stats): fs.Stats | undefi
  * overwritten. The file takes the mode the umask gives a new file (0644
  * under the usual 022), like any other file the user's tools write.
  */
-export function publishJsonFile(file: string, text: string): void {
+export function publishJsonFile(file: string, text: string, mtime?: Date): void {
   const temporary = `${file}.${randomUUID()}.tmp`;
-  let fd: number | undefined;
+  // Only enter cleanup once exclusive creation proves the temporary is ours.
+  let fd: number | undefined = fs.openSync(temporary, 'wx', 0o666);
   let published = false;
   let primary: unknown;
   try {
-    fd = fs.openSync(temporary, 'wx', 0o666);
     fs.writeFileSync(fd, text);
+    if (mtime !== undefined) fs.futimesSync(fd, mtime, mtime);
     fs.fsyncSync(fd);
     const opened = fd;
     fd = undefined; // never closed twice, even if this close throws

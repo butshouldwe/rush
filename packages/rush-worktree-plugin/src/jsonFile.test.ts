@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Writable } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { jsonFileRefusal, publishJsonFile, writeResultFile } from './jsonFile.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 
@@ -83,6 +83,26 @@ describe('publishJsonFile', () => {
     expect((thrown as NodeJS.ErrnoException).code).toBe('EEXIST');
     expect(fs.readFileSync(file, 'utf8')).toBe('kept\n');
     expect(leftovers(['result.json'])).toEqual([]);
+  });
+
+  it('never unlinks a temporary file it could not create exclusively', () => {
+    const file = path.join(tmp, 'result.json');
+    const open = fs.openSync;
+    const spy = vi.spyOn(fs, 'openSync').mockImplementationOnce((temporary, flags, mode) => {
+      fs.writeFileSync(temporary, 'theirs', { flag: 'wx' });
+      return open(temporary, flags, mode);
+    });
+    try {
+      expect(() => publishJsonFile(file, '{}\n')).toThrow(
+        expect.objectContaining({ code: 'EEXIST' }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    const remaining = leftovers();
+    expect(remaining).toHaveLength(1);
+    expect(fs.readFileSync(path.join(tmp, remaining[0]!), 'utf8')).toBe('theirs');
+    expect(fs.existsSync(file)).toBe(false);
   });
 
   it('a folder that is gone fails with nothing written', () => {
