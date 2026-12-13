@@ -1,0 +1,5 @@
+$ (set -euo pipefail; p=packages/rush-config-plugin; d=$(mktemp -d "${TMPDIR:?}/schema.XXXXXXXX"); trap 'rm -rf -- "$d"' EXIT; git archive -- "${REV:?}" "$p" | tar -xC "$d" --exclude=scale.test.mjs; mkdir -p "$d/common/temp"; cp -RP common/temp/node_modules "$d/common/temp/"; cp -RP "$p/node_modules" "$d/$p/"; cp "$p/tests/scale.test.mjs" "$d/$p/tests/"; cd "$d/$p"; node node_modules/typescript/bin/tsc -p tsconfig.build.json; node node_modules/tsdown/dist/run.mjs --log-level error; NO_COLOR=1 node node_modules/vitest/vitest.mjs run tests/scale.test.mjs --maxWorkers=1 --no-cache --retry=0 --reporter=verbose --diff.expand 2>&1 | perl -ne 'print "$1\n" if / > ((?:validate reads shared|identical resources).*) \d+ms$/; $e=$r=0 if /^ FAIL /; if (/^([-+ ]) +"\w+\.json",/) { $e++ unless $1 eq "+"; $r++ unless $1 eq "-" } print "parses: expected $e, received $r\n" if /expect\(work\.parses\)/; if (/^ +Tests +\d/) {print; $ok=1} END {exit 2 unless $ok}')
+validate reads shared schemas for every project but parses each only once
+identical resources at distinct paths parse separately in each invocation
+      Tests  10 passed (10)
+# exit: 0
