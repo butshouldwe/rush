@@ -54,7 +54,6 @@ setup in a real checkout.
 
 - Failed hydration preserves competing common and project directories and existing markers while removing its own interrupted copies and marker writes.
   probe: `set -o pipefail; cd packages/rush-worktree-plugin && node_modules/.bin/vitest run src/hydrate.test.ts src/jsonFile.test.ts --maxWorkers=1 --no-cache --retry=0 --reporter=json | jq -er '[.numTotalTests,.numPassedTests,.numFailedTests],(.testResults[].assertionResults[]|select(.status=="failed")|.fullName)'`
-- Repeat only in the prepared disposable base.
   red: `set -o pipefail; cd "${DISPOSABLE_BASE:?disposable base required}/packages/rush-worktree-plugin" && node_modules/.bin/vitest run src/hydrate.test.ts src/jsonFile.test.ts --maxWorkers=1 --no-cache --retry=0 --reporter=json | jq -er '[.numTotalTests,.numPassedTests,.numFailedTests],(.testResults[].assertionResults[]|select(.status=="failed")|.fullName)'`
   expect: "copyInstallState keeps the complete marker hidden until backdating succeeds"
 
@@ -78,6 +77,7 @@ competing marker and cleanup of a temporary file the publisher did not create.
 ## Accepted risks
 
 - Owner: plugin maintainers. Coverage in `packages/rush-worktree-plugin/src/hydrate.test.ts` includes competing creation, interrupted copies and writes, a project root symlink and an invalid template marker. The tests inject specific races, not replacement of an owned path before cleanup.
+- In `packages/rush-worktree-plugin/src/jsonFile.test.ts` and `packages/rush-worktree-plugin/src/hydrate.test.ts`, the changed lines containing `expect` add `vi` to the Vitest imports. No assertion was removed. The publisher test checks that a competing temporary file survives with its contents intact.
 
 ## Confidence
 
