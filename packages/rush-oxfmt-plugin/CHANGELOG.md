@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-oxfmt-plugin
 
-This log was last generated on Sat, 12 Dec 2026 03:56:22 GMT and should not be manually modified.
+This log was last generated on Sun, 13 Dec 2026 06:16:12 GMT and should not be manually modified.
+
+## 0.2.1
+Sun, 13 Dec 2026 06:16:12 GMT
+
+### Patches
+
+- Report interrupted formatter runs as failures and restage only successful write batches.
 
 ## 0.2.0
 Sat, 12 Dec 2026 03:56:22 GMT
