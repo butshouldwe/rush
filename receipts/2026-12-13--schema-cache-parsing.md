@@ -1,7 +1,7 @@
 ---
 slice: schema-cache-parsing
 repository: butshouldwe/rush
-pr: 0
+pr: 82
 created: "2026-12-13"
 kind: fix
 risk_surface:
@@ -31,7 +31,7 @@ probes:
 
 ## Interpretation
 
-This GitHub draft for `butshouldwe/rush` addresses repeated schema parsing in
+`butshouldwe/rush#82` addresses repeated schema parsing in
 `rush-config-plugin`. Projects sharing a contract reused compiled validators,
 but each project still parsed the same JSON before looking up the validators.
 
@@ -62,9 +62,10 @@ candidate's test and dependencies into a new directory, then builds there.
 ## Verification
 
 On 2026-12-13 the contributor ran the same control offline against both Git
-archives. The scale tests count calls to `readText` and `parseJson` through the
-built client. The filter counts filenames in Vitest's expanded parse diffs on
-failure. On success the tests assert the exact ordered lists directly.
+archives (Linux x86_64, Node 26.12.1). The scale tests count calls to
+`readText` and `parseJson` through the built client. The filter counts
+filenames in Vitest's expanded parse diffs on failure. On success the tests
+assert the exact ordered lists directly.
 
 - `receipts/evidence/schema-cache-parsing/base.txt`: exit 1, 8 passed and 2
   failed. The shared pair parsed 4 times instead of 2. The distinct-path case
