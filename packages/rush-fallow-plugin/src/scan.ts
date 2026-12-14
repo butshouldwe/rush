@@ -59,6 +59,9 @@ export interface ProcessResult {
   signal?: NodeJS.Signals | null;
   /** Set when the runner killed the child at its deadline. */
   timedOutAfterMs?: number;
+  /** Set when the runner killed the child because its process tree stopped making progress
+   * for this long ({@link RunWatch}). */
+  stalledAfterMs?: number;
 }
 
 export type ProcessRunner = (bin: string, args: string[], cwd: string) => ProcessResult;
@@ -70,7 +73,88 @@ export type AsyncProcessRunner = (
   args: string[],
   cwd: string,
   timeoutMs: number,
+  watch?: RunWatch,
 ) => Promise<ProcessResult>;
+
+/**
+ * Kill a run whose process tree stops making progress, instead of waiting out its deadline.
+ *
+ * A mitigation, not a fix: a fallow pass can deadlock on macOS with its worker blocked in a read
+ * that no process will ever answer, beside an idle `git cat-file --batch` child. It then sits at
+ * zero CPU until the pass timeout. The tree counts as stalled only when, for all of `stallMs`, no
+ * process in it (fallow and every process it started) gained CPU time, none started or exited,
+ * and none was running or waiting on a device. A pass that is slow but alive does one of those.
+ *
+ * One idle wait is not a stall: fallow holds {@link FALLOW_WORKTREE_LOCK} with a blocking lock
+ * while it adds or removes a `--base` worktree, so a pass can sit at zero CPU behind the passes
+ * that hold it. A tree with that file open is never judged stalled; the deadline still bounds it.
+ * When the process table or the tree's open files cannot be read, nothing is killed.
+ */
+export interface RunWatch {
+  stallMs: number;
+  /** How often to look. Default: a tenth of `stallMs`, between 250 ms and 10 s. */
+  pollMs?: number;
+  /** Reads the process table. Default: `ps`. */
+  usage?: UsageLister;
+  /** Reads the files a tree has open. Default: `/proc` on Linux, `lsof` elsewhere. */
+  openFiles?: OpenFileLister;
+}
+
+/**
+ * The lock file, in the repository's git common directory, that fallow opens and then locks,
+ * waiting, around each `git worktree add` and `remove` of a `--base` run. It stays open until the
+ * lock is released, so a process with it open is waiting for the lock or holding it.
+ */
+export const FALLOW_WORKTREE_LOCK = 'fallow-worktrees.lock';
+
+/** The paths of the files that `pids` have open, or undefined when they cannot be read. */
+export type OpenFileLister = (pids: number[]) => string[] | undefined;
+
+/** {@link OpenFileLister} from `/proc` on Linux, and from `lsof` elsewhere. A process that has
+ * exited by the time it is read has no open files. */
+export function listOpenFiles(pids: number[]): string[] | undefined {
+  if (process.platform === 'linux') {
+    const files: string[] = [];
+    for (const pid of pids) {
+      let fds: string[];
+      try {
+        fds = fs.readdirSync(`/proc/${pid}/fd`);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        return undefined;
+      }
+      for (const fd of fds) {
+        try {
+          files.push(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
+        } catch {
+          // The descriptor closed between the listing and the read.
+        }
+      }
+    }
+    return files;
+  }
+  // -F n prints each file's name on a line of its own, after an `n`. lsof exits 1 when one of the
+  // pids has gone, and still lists the others.
+  const result = spawnSync('lsof', ['-n', '-P', '-w', '-F', 'n', '-p', pids.join(',')], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error || (result.status !== 0 && result.status !== 1)) return undefined;
+  return result.stdout
+    .split('\n')
+    .filter((line) => line.startsWith('n'))
+    .map((line) => line.slice(1));
+}
+
+/** Whether any of `pids` has {@link FALLOW_WORKTREE_LOCK} open; undefined when that cannot be read. */
+export function waitsOnFallowLock(
+  pids: number[],
+  list: OpenFileLister = listOpenFiles,
+): boolean | undefined {
+  const files = list(pids);
+  return files?.some((file) => path.basename(file) === FALLOW_WORKTREE_LOCK);
+}
 
 function runProcess(bin: string, args: string[], cwd: string): ProcessResult {
   const result = spawnSync(bin, args, {
@@ -147,6 +231,107 @@ export function descendantPids(rootPid: number, list: ProcessLister = listProces
   return found;
 }
 
+/** One process's state and CPU time, from `ps`. */
+export interface ProcessUsage extends ProcessEntry {
+  /** `ps`'s state. Its first letter is R (running), S or I (sleeping), D or U (waiting on a
+   * device), T (stopped) or Z (exited, not yet reaped). */
+  state: string;
+  /** CPU time used so far, user and system, in seconds. */
+  cpuSeconds: number;
+}
+
+/** Reads every process's state and CPU time, or returns undefined when it cannot. */
+export type UsageLister = () => ProcessUsage[] | undefined;
+
+/** `ps`'s CPU time in seconds: `[DD-]HH:MM:SS` from procps-ng, `MMM:SS.cc` from macOS. */
+export function parseCpuTime(text: string): number | undefined {
+  const match = /^(?:(\d+)-)?(\d+(?::\d+)*(?:\.\d+)?)$/.exec(text.trim());
+  if (!match) return undefined;
+  const days = match[1] === undefined ? 0 : Number(match[1]);
+  const clock = match[2]!.split(':').reduce((total, field) => total * 60 + Number(field), 0);
+  return days * 86_400 + clock;
+}
+
+/** Parse the output of `ps -A -o pid= -o ppid= -o state= -o time=`. A line that does not have
+ * those four columns is skipped. */
+export function parseProcessUsage(text: string): ProcessUsage[] {
+  const entries: ProcessUsage[] = [];
+  for (const line of text.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s*$/.exec(line);
+    const cpuSeconds = match ? parseCpuTime(match[4]!) : undefined;
+    if (match && cpuSeconds !== undefined) {
+      entries.push({ pid: Number(match[1]), ppid: Number(match[2]), state: match[3]!, cpuSeconds });
+    }
+  }
+  return entries;
+}
+
+/** The default {@link UsageLister} (POSIX). macOS and procps-ng `ps` both read `state` (procps
+ * prints one letter, macOS more) and `time` (user and system CPU time). */
+function listUsage(): ProcessUsage[] | undefined {
+  const result = spawnSync(
+    'ps',
+    ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'state=', '-o', 'time='],
+    {
+      encoding: 'utf8',
+      timeout: 5_000,
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  );
+  if (result.error || result.status !== 0) return undefined;
+  return parseProcessUsage(result.stdout);
+}
+
+/** What a process tree is doing at one moment. */
+export interface TreeActivity {
+  /** Its live processes. */
+  pids: number[];
+  /** Its live processes and their CPU time: equal fingerprints mean no process started, exited
+   * or used CPU in between, to `ps`'s precision. */
+  fingerprint: string;
+  /** Whether any of them is running or waiting on a device. */
+  busy: boolean;
+}
+
+/** The activity of `rootPid` and every process it started, from one snapshot of the process
+ * table. Exited processes not yet reaped are left out. Undefined when the table cannot be read or
+ * has no `rootPid`. */
+export function treeActivity(
+  rootPid: number,
+  list: UsageLister = listUsage,
+): TreeActivity | undefined {
+  const table = list();
+  if (!table?.some((entry) => entry.pid === rootPid)) return undefined;
+  const tree = new Set([rootPid, ...descendantPids(rootPid, () => table)]);
+  const live = table.filter((entry) => tree.has(entry.pid) && !entry.state.startsWith('Z'));
+  return {
+    pids: live.map((entry) => entry.pid),
+    fingerprint: live
+      .map((entry) => `${entry.pid}:${entry.cpuSeconds}`)
+      .toSorted()
+      .join(' '),
+    busy: live.some((entry) => /^[RDU]/.test(entry.state)),
+  };
+}
+
+/**
+ * Judges a tree from successive samples: how long it has looked the same, with nothing running or
+ * waiting on a device. A busy sample, a changed one, or one that could not be read is progress,
+ * and answers 0.
+ */
+export function stallTracker(): (activity: TreeActivity | undefined, now: number) => number {
+  let last: string | undefined;
+  let quietSince = 0;
+  return (activity, now) => {
+    if (activity === undefined || activity.busy || activity.fingerprint !== last) {
+      last = activity?.busy ? undefined : activity?.fingerprint;
+      quietSince = now;
+      return 0;
+    }
+    return now - quietSince;
+  };
+}
+
 /**
  * Kill `child` and every process it started. `child.kill()` alone stops only
  * the child: fallow's own children, such as a `git worktree add` building a
@@ -190,13 +375,15 @@ function sendSignal(pid: number, sig: NodeJS.Signals): void {
 }
 
 /** The default {@link AsyncProcessRunner}: spawn the binary directly, collect
- * stdout up to {@link MAX_BUFFER}, and at its deadline kill the child and
- * every process it started ({@link killProcessTree}). */
+ * stdout up to {@link MAX_BUFFER}, and at its deadline, or once `watch` finds
+ * it stalled, kill the child and every process it started
+ * ({@link killProcessTree}). */
 export function runProcessAsync(
   command: string,
   args: string[],
   cwd: string,
   timeoutMs: number,
+  watch?: RunWatch,
 ): Promise<ProcessResult> {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
@@ -221,6 +408,26 @@ export function runProcessAsync(
       timedOut = true;
       kill();
     }, timeoutMs);
+    let stalled = false;
+    const pid = child.pid;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    if (watch && pid !== undefined && process.platform !== 'win32') {
+      const quietFor = stallTracker();
+      const usage = watch.usage ?? listUsage;
+      const openFiles = watch.openFiles ?? listOpenFiles;
+      poll = setInterval(
+        () => {
+          if (killed) return;
+          const activity = treeActivity(pid, usage);
+          if (quietFor(activity, Date.now()) < watch.stallMs || !activity) return;
+          // Waiting for fallow's worktree lock, or holding it: not a stall. Unreadable: not judged.
+          if (waitsOnFallowLock(activity.pids, openFiles) !== false) return;
+          stalled = true;
+          kill();
+        },
+        watch.pollMs ?? Math.min(10_000, Math.max(250, Math.floor(watch.stallMs / 10))),
+      );
+    }
     child.stdout.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_BUFFER) {
@@ -239,6 +446,7 @@ export function runProcessAsync(
     });
     child.on('close', (status, signal) => {
       clearTimeout(timer);
+      clearInterval(poll);
       resolve({
         status,
         signal,
@@ -248,6 +456,7 @@ export function runProcessAsync(
           spawnError ??
           (overflow ? new Error(`its output exceeded ${MAX_BUFFER} bytes`) : undefined),
         ...(timedOut ? { timedOutAfterMs: timeoutMs } : {}),
+        ...(stalled && watch ? { stalledAfterMs: watch.stallMs } : {}),
       });
     });
   });
@@ -318,6 +527,14 @@ function interpretFallowResult(
       'FALLOW_RUSH_TIMEOUT',
       `${what} did not finish within ${result.timedOutAfterMs / 1000} s in ${cwd} and was killed. ` +
         'Raise --pass-timeout if this repository needs longer.',
+    );
+  }
+  if (result.stalledAfterMs !== undefined) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_TIMEOUT',
+      `${what} stopped making progress in ${cwd} twice: each time, for ${result.stalledAfterMs / 1000} s, ` +
+        'no process in its tree used CPU and none was running, so it was killed. ' +
+        'Raise --stall-timeout if this repository has passes that wait that long, or set it to 0.',
     );
   }
   if (result.error) {
@@ -862,6 +1079,17 @@ export function scan(
 /** Default deadline for each fallow run in a pooled scan. */
 export const DEFAULT_PASS_TIMEOUT_MS = 600_000;
 
+/** Default {@link RunWatch} window for each fallow run in a pooled scan. */
+export const DEFAULT_STALL_MS = 120_000;
+
+/** A fallow run the watch killed and started again. */
+export interface StalledRun {
+  /** fallow's arguments, without the engine's own prefix. */
+  args: string[];
+  cwd: string;
+  stallMs: number;
+}
+
 /** Pooled project passes each get one thread (the pool supplies the
  * parallelism) and no incremental cache, which would otherwise write a
  * `.fallow/` directory into every project and gave no speedup. */
@@ -872,6 +1100,12 @@ export interface PoolOptions {
   concurrency?: number;
   /** Deadline for each fallow run, in milliseconds. */
   passTimeoutMs?: number;
+  /** How long a fallow run's process tree may make no progress before the run is killed and
+   * started once more ({@link RunWatch}); a second stall fails the scan. 0 turns the watch off.
+   * Default: {@link DEFAULT_STALL_MS}. */
+  stallMs?: number;
+  /** Told about each run the watch killed, before it starts again. */
+  onStall?: (run: StalledRun) => void;
   /** The engine to spawn. Default: {@link resolveNativeEngine}, which verifies
    * fallow's binary once, before any pass runs. */
   engine?: NativeEngine;
@@ -926,7 +1160,8 @@ export async function runPool<T, R>(
  *  - Project passes run in a bounded pool, in rush.json order, each with one
  *    thread and no incremental cache. The root pass runs alone first.
  *  - Every run has a deadline; a run past it is killed and the scan fails
- *    with FALLOW_RUSH_TIMEOUT.
+ *    with FALLOW_RUSH_TIMEOUT. A run whose process tree stops making
+ *    progress is killed sooner and started once more ({@link RunWatch}).
  */
 export async function scanPooled(
   repo: RushRepo,
@@ -944,23 +1179,25 @@ export async function scanPooled(
   const exec = pool.exec ?? runProcessAsync;
   const timeoutMs = pool.passTimeoutMs ?? DEFAULT_PASS_TIMEOUT_MS;
   const concurrency = pool.concurrency ?? parseConcurrency(undefined);
+  const stallMs = pool.stallMs ?? DEFAULT_STALL_MS;
+  const watch = stallMs > 0 ? { stallMs } : undefined;
+  // A stalled run is killed and started once more; the second result stands.
+  const watched = async (args: string[], cwd: string): Promise<ProcessResult> => {
+    const argv = [...engine.prefixArgs, ...args];
+    const first = await exec(engine.command, argv, cwd, timeoutMs, watch);
+    if (first.stalledAfterMs === undefined) return first;
+    pool.onStall?.({ args, cwd, stallMs });
+    return exec(engine.command, argv, cwd, timeoutMs, watch);
+  };
   const run = async (
     args: string[],
     cwd: string,
     kind: ReportKind | undefined,
   ): Promise<Record<string, unknown>> =>
-    interpretFallowResult(
-      await exec(engine.command, [...engine.prefixArgs, ...args, ...JSON_ARGS], cwd, timeoutMs),
-      args,
-      cwd,
-      kind,
-    );
+    interpretFallowResult(await watched([...args, ...JSON_ARGS], cwd), args, cwd, kind);
 
   const root = repo.rushJsonFolder;
-  const found = repoConfigPath(
-    await exec(engine.command, [...engine.prefixArgs, ...CONFIG_PATH_ARGS], root, timeoutMs),
-    root,
-  );
+  const found = repoConfigPath(await watched([...CONFIG_PATH_ARGS], root), root);
   const framework =
     found === undefined
       ? []

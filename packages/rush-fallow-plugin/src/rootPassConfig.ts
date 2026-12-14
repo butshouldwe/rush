@@ -130,6 +130,7 @@ export interface ConfigPathResult {
   stderr: string;
   error?: Error;
   timedOutAfterMs?: number;
+  stalledAfterMs?: number;
 }
 
 /**
@@ -143,6 +144,13 @@ export function repoConfigPath(result: ConfigPathResult, cwd: string): string | 
     throw new FallowRushError(
       'FALLOW_RUSH_TIMEOUT',
       `${what} did not finish within ${result.timedOutAfterMs / 1000} s in ${cwd} and was killed`,
+    );
+  }
+  if (result.stalledAfterMs !== undefined) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_TIMEOUT',
+      `${what} stopped making progress in ${cwd} twice (no CPU in its process tree for ` +
+        `${result.stalledAfterMs / 1000} s) and was killed`,
     );
   }
   if (result.error) {
