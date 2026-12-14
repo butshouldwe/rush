@@ -104,7 +104,9 @@ describe('listWorktrees (real git)', () => {
   it('lists nothing when no worktree exists, and says where it looked', () => {
     const result = listWorktrees(repo);
     expect(result).toMatchObject({ ok: true, layout: 'sibling', root, worktrees: [] });
-    expect(formatListReport(result)).toBe(`0 worktrees under ${root} (layout sibling)\n`);
+    expect(formatListReport(result)).toBe(
+      `0 worktrees under ${root} (layout sibling)\n  options: defaults (no ${path.join(repo, 'common', 'config', 'rush-plugins', 'rush-worktree-plugin.json')})\n`,
+    );
   });
 
   it('gives each worktree its recorded base and the verdict remove would reach', () => {
@@ -290,8 +292,8 @@ describe('listWorktrees (real git)', () => {
       detail: 'fatal: not a git repository',
       worktrees: [],
     });
-    expect(formatListReport(result)).toBe(
-      `✗ cannot list the worktrees of ${repo}: fatal: not a git repository\n`,
+    expect(formatListReport(result).split('\n')[0]).toBe(
+      `✗ cannot list the worktrees of ${repo}: fatal: not a git repository`,
     );
   });
 });

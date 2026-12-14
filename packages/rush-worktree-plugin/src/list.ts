@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { BASE_CONFIG_KEY, BASE_OID_CONFIG_KEY } from './base.js';
 import { worktreePathFor, worktreesRootFor } from './gitWorktree.js';
+import { describeOptionsSource, optionsSourceLines, type OptionsSource } from './optionsSource.js';
 import { loadPluginOptions, type Layout } from './pluginOptions.js';
 import { removeWorktree, type MergeTarget, type RemovalProof } from './remove.js';
 import { canonicalSource, mainRootOf } from './rushRepo.js';
@@ -54,6 +55,9 @@ export interface ListResult {
   layout: Layout;
   /** The directory every listed worktree lives under. */
   root: string;
+  /** The options file this list read: the main checkout's, from any
+   * worktree of the repository, as create and remove read it. */
+  options: OptionsSource;
   worktrees: ListedWorktree[];
   /** False only when git could not list the worktrees; `detail` says why. */
   ok: boolean;
@@ -177,10 +181,18 @@ export function listWorktrees(
   options: ListOptions = {},
   exec: ProcessRunner = runProcess,
 ): ListResult {
-  const from = mainRootOf(canonicalSource(options.from ?? sourceRoot));
+  const running = canonicalSource(options.from ?? sourceRoot);
+  const from = mainRootOf(running);
   const layout = options.layout ?? loadPluginOptions(from).layout;
   const root = worktreesRootFor(from, layout);
-  const result: ListResult = { source: from, layout, root, worktrees: [], ok: false };
+  const result: ListResult = {
+    source: from,
+    layout,
+    root,
+    options: describeOptionsSource(running, from),
+    worktrees: [],
+    ok: false,
+  };
 
   const listed = exec('git', ['worktree', 'list', '--porcelain'], from);
   if (listed.error !== undefined || listed.status !== 0) {
@@ -224,10 +236,14 @@ const LABEL_WIDTH = 'removable '.length;
 
 /** The list as text: one block per worktree, the verdict first. */
 export function formatListReport(result: ListResult): string {
-  if (!result.ok) return `✗ cannot list the worktrees of ${result.source}: ${result.detail}\n`;
+  const options = optionsSourceLines(result.options).map((line) => `  ${line}`);
+  if (!result.ok) {
+    return `${[`✗ cannot list the worktrees of ${result.source}: ${result.detail}`, ...options].join('\n')}\n`;
+  }
   const count = result.worktrees.length;
   const lines = [
     `${count} worktree${count === 1 ? '' : 's'} under ${result.root} (layout ${result.layout})`,
+    ...options,
   ];
   for (const worktree of result.worktrees) {
     const name = worktree.branch ?? `(detached at ${worktree.head?.slice(0, 12) ?? 'unknown'})`;

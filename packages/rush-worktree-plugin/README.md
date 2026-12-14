@@ -157,17 +157,18 @@ behaves the same from any folder of the repo. Under `rush`, a relative
 wherever it was typed; the standalone bin resolves it against its working
 directory.
 
-From a linked worktree, create and remove act from the repository's main
-checkout: new worktrees are laid out from it, and its options file applies,
-not the linked worktree's. One options file then governs every worktree, and
-create and remove always agree on the layout. The report's second line names
+From a linked worktree, create, remove and list act from the repository's
+main checkout: new worktrees are laid out from it, and its options file
+applies, not the linked worktree's. One options file then governs every
+worktree, and the three commands always agree on the layout. The report's
+second line names
 the file that applied (`options: <file>`, or `options: defaults (no <file>)`
 when there is none), and `--json` carries it as `options.file` and
 `options.exists`. When the linked worktree holds an options file that the
 main checkout's does not match, or that the main checkout lacks, as on a
 branch that adopts the plugin, the report adds a `warning:` line naming both
 files (`options.warning` in `--json`). Pass the setting as a flag for that
-run (`--layout in-repo` on both create and remove), or bring the main
+run (`--layout in-repo` on create, remove and list), or bring the main
 checkout's file up to date.
 
 **The base.** A new branch starts from the upstream remote's default branch,
@@ -447,6 +448,7 @@ and the verdict `worktree-remove --branch <branch>` would reach now:
 
 ```text
 4 worktrees under /work/.worktrees/repo (layout sibling)
+  options: /work/repo/common/config/rush-plugins/rush-worktree-plugin.json
 ✓ feat/merged  /work/.worktrees/repo/feat/merged
     base      origin/main @ 8f1d5dc2b9dfb9c83d0e3fdc8be007f1c1938052
     removable proof ancestry (ancestor of the target) · target origin/main @ 8f1d5dc2b9dfb9c83d0e3fdc8be007f1c1938052

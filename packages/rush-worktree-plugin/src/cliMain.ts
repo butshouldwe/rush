@@ -386,7 +386,9 @@ export function cliMain(argv: string[], context: RunContext): number {
   };
   if (verb === 'list') {
     try {
-      const { root: sourceRoot } = findRepoRoot(from ?? context.invokedFolder);
+      // The checkout it was typed in, not the main one: list maps it to the
+      // main checkout itself, and warns when the two options files differ.
+      const { checkout: sourceRoot } = findRepoRoot(from ?? context.invokedFolder);
       const result = listWorktrees(sourceRoot, { from, offline: values.offline, layout });
       return finish(result.ok ? 0 : 1, result, () => formatListReport(result));
     } catch (err) {

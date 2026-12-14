@@ -248,7 +248,9 @@ describe('cli contract (in-process, no build required)', () => {
       ]);
       const text = runCliInProcess(['list'], repo);
       expect(text.status).toBe(0);
-      expect(text.stdout).toMatch(/^1 worktree under .*\(layout sibling\)\n✓ feat\/listed {2}/);
+      expect(text.stdout).toMatch(
+        /^1 worktree under .*\(layout sibling\)\n {2}options: defaults \(no .*\)\n✓ feat\/listed {2}/,
+      );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
