@@ -19,7 +19,6 @@ import {
   repoConfigPath,
   resolvedFramework,
   writeRootPassConfig,
-  type RootPassConfig,
 } from './rootPassConfig.js';
 import type {
   BaseComparison,
@@ -763,7 +762,7 @@ function checkRootPass(document: Record<string, unknown>, plan: PassPlan): Fallo
  * config, as fallow finds it at the Rush root, plus test files as entry
  * points. Serial path; the pooled scan does the same through its runner.
  */
-function prepareRootPassConfig(exec: ProcessRunner, root: string): RootPassConfig {
+function prepareRootPassConfig(exec: ProcessRunner, root: string): string {
   const found = repoConfigPath(
     exec(process.execPath, [fallowBin(), ...CONFIG_PATH_ARGS], root),
     root,
@@ -777,19 +776,10 @@ function prepareRootPassConfig(exec: ProcessRunner, root: string): RootPassConfi
 
 function runRootPass(exec: ProcessRunner, root: string, plan: PassPlan): FallowCombinedOutput {
   const config = prepareRootPassConfig(exec, root);
-  try {
-    return checkRootPass(
-      runFallowJson(
-        exec,
-        [...rootPassArgs(plan), '--config', config.file],
-        root,
-        rootPassKind(plan),
-      ),
-      plan,
-    );
-  } finally {
-    config.dispose();
-  }
+  return checkRootPass(
+    runFallowJson(exec, [...rootPassArgs(plan), '--config', config], root, rootPassKind(plan)),
+    plan,
+  );
 }
 
 function projectPassArgs(plan: PassPlan): string[] {
@@ -1338,15 +1328,10 @@ export async function scanPooled(
       ? []
       : resolvedFramework(await run([...RESOLVED_CONFIG_ARGS], root, undefined), root);
   const config = writeRootPassConfig(root, found, framework);
-  let rootPass: FallowCombinedOutput;
-  try {
-    rootPass = checkRootPass(
-      await run([...rootPassArgs(plan), '--config', config.file], root, rootPassKind(plan)),
-      plan,
-    );
-  } finally {
-    config.dispose();
-  }
+  const rootPass = checkRootPass(
+    await run([...rootPassArgs(plan), '--config', config], root, rootPassKind(plan)),
+    plan,
+  );
 
   const outputs = await runPool(selected, concurrency, async (project) => {
     const index = selected.indexOf(project);

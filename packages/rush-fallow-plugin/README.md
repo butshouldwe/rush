@@ -359,8 +359,11 @@ runner comes through a rig or a build tool (Heft is the usual case in a Rush
 repo), no workspace declares it, so fallow alone reads every test file as
 unused, along with every helper only tests import. The root pass therefore
 runs with a config the plugin writes to
-`common/temp/fallow-rush-config-*/fallow-rush.json` and removes when the pass
-ends. It extends the repository's own fallow config, so that config's
+`common/temp/fallow-rush-config-<hash>/fallow-rush.json`, where `<hash>` comes
+from the file's bytes. The file is kept, so every run with the same config
+uses the same path. That matters under `--base`: fallow keys the base snapshot
+it saves on the config's path as well as its content, so a new path on each
+run would make every run analyse the base again. It extends the repository's own fallow config, so that config's
 settings and `framework` plugins still apply, and adds one inline plugin,
 `rush-fallow-test-files`, whose entry points (role `test`) are the files
 named `*.test.*`, `*.spec.*`, `*.e2e.*`, `*.e2e-spec.*` or `*.bench.*`, and

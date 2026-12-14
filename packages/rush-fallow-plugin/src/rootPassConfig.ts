@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FallowRushError } from './errors.js';
@@ -62,21 +63,26 @@ export function rootPassConfigDocument(
   };
 }
 
-/** A written root-pass config and the way to remove it. */
-export interface RootPassConfig {
-  /** The config file, for `--config`. */
-  file: string;
-  /** Remove the config and its folder. Safe to call more than once. */
-  dispose(): void;
-}
+/** The name of the folder that holds the root-pass config starts with this. */
+export const CONFIG_DIR_PREFIX = 'fallow-rush-config-';
+const CONFIG_FILE_NAME = 'fallow-rush.json';
 
 /**
- * Write the root-pass config into a new folder under the Rush repository's
- * `common/temp` (Rush's own scratch area, which a Rush repository ignores):
- * it is on the same volume as the repository config fallow found at or above
- * the Rush root, so a relative `extends` path always exists. The folder name
- * is random and the file is created exclusively, so nothing that already
- * exists is overwritten, even through a linked `common/temp`.
+ * Write the root-pass config under the Rush repository's `common/temp` (Rush's
+ * own scratch area, which a Rush repository ignores) and return its path, for
+ * `--config`.
+ *
+ * - The folder is on the same volume as the repository config fallow found at
+ *   or above the Rush root, so a relative `extends` path always exists.
+ * - The path is the same on every run that writes the same bytes. fallow keys
+ *   the base snapshot it saves for `audit --base` on the config's path as well
+ *   as on its content, so a new path on each run would make every run analyse
+ *   the base again. The folder is named after a hash of the bytes, and it is
+ *   kept after the run.
+ * - A file that already holds those bytes is used as it is. Otherwise the bytes
+ *   go to a new file in the folder, which is then renamed into place: a run
+ *   that reads the config meanwhile gets a whole file, and nothing is written
+ *   through a link.
  *
  * @param repoConfig Absolute path of the config fallow discovers at the Rush
  *   root, or undefined when there is none.
@@ -85,37 +91,66 @@ export function writeRootPassConfig(
   rushRoot: string,
   repoConfig: string | undefined,
   repoFramework: readonly unknown[],
-): RootPassConfig {
+): string {
   const tempRoot = path.join(rushRoot, 'common', 'temp');
   fs.mkdirSync(tempRoot, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(tempRoot, 'fallow-rush-config-'));
-  const dispose = (): void => fs.rmSync(dir, { recursive: true, force: true });
-  try {
-    let extendsPath: string | undefined;
-    if (repoConfig !== undefined) {
-      // fallow resolves `extends` from the real path of the file that holds
-      // it, so the relative path is computed between real paths.
-      const relative = path.relative(fs.realpathSync(dir), fs.realpathSync(repoConfig));
-      if (path.isAbsolute(relative)) {
-        throw new FallowRushError(
-          'FALLOW_RUSH_ENGINE_ERROR',
-          `the fallow config "${repoConfig}" is on a different volume from "${tempRoot}", so the root ` +
-            'pass cannot extend it (fallow accepts only a relative extends path)',
-        );
-      }
-      extendsPath = relative.split(path.sep).join('/');
-    }
-    const file = path.join(dir, 'fallow-rush.json');
-    fs.writeFileSync(
-      file,
-      `${JSON.stringify(rootPassConfigDocument(extendsPath, repoFramework), null, 2)}\n`,
-      { flag: 'wx' },
+  const realTempRoot = fs.realpathSync(tempRoot);
+  let extendsPath: string | undefined;
+  if (repoConfig !== undefined) {
+    // fallow resolves `extends` from the real path of the file that holds it.
+    // The folder sits directly in common/temp, so its name does not change
+    // the relative path, which is computed before the name is known.
+    const relative = path.relative(
+      path.join(realTempRoot, CONFIG_DIR_PREFIX),
+      fs.realpathSync(repoConfig),
     );
-    return { file, dispose };
+    if (path.isAbsolute(relative)) {
+      throw new FallowRushError(
+        'FALLOW_RUSH_ENGINE_ERROR',
+        `the fallow config "${repoConfig}" is on a different volume from "${tempRoot}", so the root ` +
+          'pass cannot extend it (fallow accepts only a relative extends path)',
+      );
+    }
+    extendsPath = relative.split(path.sep).join('/');
+  }
+  const content = `${JSON.stringify(rootPassConfigDocument(extendsPath, repoFramework), null, 2)}\n`;
+  const name = `${CONFIG_DIR_PREFIX}${createHash('sha256').update(content).digest('hex').slice(0, 12)}`;
+  const dir = path.join(tempRoot, name);
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.realpathSync(dir) !== path.join(realTempRoot, name)) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `"${dir}" is a link, not a folder, so the root pass will not write its config there`,
+    );
+  }
+  const file = path.join(dir, CONFIG_FILE_NAME);
+  if (holdsExactly(file, content)) return file;
+  const staging = path.join(dir, `.${CONFIG_FILE_NAME}.${process.pid}-${randomBytes(4).toString('hex')}`);
+  fs.writeFileSync(staging, content, { flag: 'wx' });
+  try {
+    fs.renameSync(staging, file);
   } catch (error) {
-    dispose();
+    fs.rmSync(staging, { force: true });
+    // Another run may have put the same bytes in place first.
+    if (!holdsExactly(file, content)) throw error;
+  }
+  return file;
+}
+
+/** Whether `file` is a regular file, not a link, holding exactly `content`. */
+function holdsExactly(file: string, content: string): boolean {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
+  return (
+    stat.isFile() &&
+    stat.size === Buffer.byteLength(content) &&
+    fs.readFileSync(file, 'utf8') === content
+  );
 }
 
 /** `fallow config --path`: the config file fallow loads from `cwd`. */
