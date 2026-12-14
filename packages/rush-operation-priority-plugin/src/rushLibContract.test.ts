@@ -4,14 +4,17 @@
  *
  * Failure class: a Rush upgrade silently changes the scheduler, so the plugin stops ordering
  * anything (or starts taking concurrency slots) while every unit test still passes. The plugin
- * depends on four facts, and each test below pins one:
+ * depends on five facts, and each test below pins one:
  *   1. the queue's priority (criticalPathLength) is computed from each record's `weight` when the
  *      queue is built, and a consumer's length is added to its dependencies;
  *   2. an execution record copies its weight from the operation when it is created, capped at the
  *      parallelism, so the plugin raises the record and not the operation;
  *   3. the graph calls `configureIteration` with the execution records before it builds the queue;
  *   4. the queue is built before `beforeExecuteIterationAsync` runs, so restoring weights there
- *      does not re-sort it.
+ *      does not re-sort it;
+ *   5. a phased command calls `runAnyPhasedCommand` before it creates its operations, and hands
+ *      the create-operations hook the phases it selected, which is how the plugin, when off
+ *      because the Rush version is not listed, tells `rush build` from `rush test`.
  *
  * The rush-lib under test lives outside this package, so `_phase:test` has the build cache
  * disabled (config/rush-project.json): a cached pass would hide a changed rushVersion.
@@ -213,6 +216,23 @@ describe(`rush-lib ${rushVersion} scheduling contract`, () => {
       execute.slice(queueBuilt, beforeHook),
       'nothing is dispatched before beforeExecuteIterationAsync',
     ).not.toMatch(/assignOperations|executeOperation/);
+  });
+
+  it('calls runAnyPhasedCommand, then creates operations with the selected phases', () => {
+    const source = bundleSource();
+    const runAny = source.indexOf('runAnyPhasedCommand.promise(this)');
+    expect(runAny, 'a phased command still calls runAnyPhasedCommand').toBeGreaterThan(0);
+    // createOperationsAsync from Rush 5.178.1, createOperations before it.
+    const create = /hooks\.createOperations(?:Async)?\.promise\(new Set\(\), ([\w$]+)\)/.exec(
+      source.slice(runAny),
+    );
+    expect(create, 'it then creates its operations through the hook').not.toBeNull();
+    const [, contextName = ''] = create ?? [];
+    const declared = new RegExp(`const ${contextName.replaceAll('$', '\\$')} = \\{`);
+    const context = bodyOf(source.slice(runAny, runAny + (create?.index ?? 0)), declared);
+    expect(context, 'the context it passes names the selected phases').toMatch(
+      /\bphaseSelection: /,
+    );
   });
 
   it('still sorts the queue by critical path length', () => {
