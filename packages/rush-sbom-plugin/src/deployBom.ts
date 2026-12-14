@@ -71,7 +71,10 @@ function reachOf(deploy: UnboundContext, extra: ReadonlySet<string>): Map<string
  * A link belongs to the package or project whose `node_modules` folder holds
  * it: a link at `.pnpm/<dir>/node_modules/<name>` to the package root in that
  * same folder, a link at `<root>/node_modules/<name>` to that root, and a link
- * at `<project>/node_modules/<name>` to the project. A package root that is a
+ * at `<project>/node_modules/<name>` to the project. A link's target is a
+ * package root or a shipped project's folder, so a registry package that
+ * links a workspace project (a peer dependency pnpm resolved to it) has that
+ * edge. A package root that is a
  * real folder inside another root's or a project's `node_modules` (a bundled
  * or nested dependency) is an edge from that root or project. Links in pnpm's
  * hidden hoisting folder (`node_modules/.pnpm/node_modules`) and in a
@@ -100,12 +103,12 @@ function diskEdges(
       if (STORE_FOLDER.test(folder)) own(folder, ref);
     }
   }
+  const refByTarget = new Map(refByRoot);
   for (const project of projects) {
     const folder = normalized(project.path);
-    own(
-      folder === '.' || folder === '' ? 'node_modules' : `${folder}/node_modules`,
-      npmPurl(project.name, project.version),
-    );
+    const ref = npmPurl(project.name, project.version);
+    own(folder === '.' || folder === '' ? 'node_modules' : `${folder}/node_modules`, ref);
+    refByTarget.set(folder === '' ? '.' : folder, ref);
   }
 
   const edges = new Map<string, Set<string>>();
@@ -126,7 +129,7 @@ function diskEdges(
     compareOrdinal(a.linkPath, b.linkPath),
   );
   for (const link of links) {
-    const target = refByRoot.get(normalized(link.targetPath));
+    const target = refByTarget.get(normalized(link.targetPath));
     const owners = ownersByFolder.get(folderOf(normalized(link.linkPath)));
     if (target === undefined || owners === undefined) continue;
     if (!input.linkOnDisk(link)) {

@@ -190,7 +190,12 @@ The lockfile closure is the walk that starts at the importer of every project
 the deploy's `extractor-metadata.json` lists, follows that importer's
 `dependencies` and `optionalDependencies` (plus `devDependencies` when the
 scenario ships them) through the lockfile's `snapshots`, and from there every
-dependency each snapshot records. A deployed package in the closure is
+dependency each snapshot records. A dependency the scenario's `projectSettings`
+excludes from a project (`dependenciesToExclude`, less any name
+`additionalDependenciesToInclude` puts back) is not followed from that project,
+since `rush deploy` does not follow it either; a `scenario:` note lists each
+one. As in Rush, a pattern's `*` matches any run of characters and the
+filters apply to the dependencies the project itself declares. A deployed package in the closure is
 described as the closure reached it; a deployed package outside the closure is
 described from its own lockfile entry. Each `name@version` the deploy holds
 becomes one component:
@@ -219,12 +224,15 @@ becomes one component:
   `sbom-rush:workspace-project`, with the version, license (declared, as
   above) and description read from their deployed `package.json`. The main project is the root
   (`metadata.component`). `link:` edges between shipped projects become
-  dependency edges.
+  dependency edges, and so does a registry package's `link:` to a shipped
+  project: pnpm writes one when it resolves a peer dependency to a workspace
+  project.
 
 Dependency edges are the links the deploy has on disk, since those are what
 Node resolves in it. A link in a package's own folder of pnpm's store
 (`.pnpm/<dir>/node_modules/<name>`) is an edge from that package, and a link in
-a shipped project's `node_modules` is an edge from that project. A package
+a shipped project's `node_modules` is an edge from that project, to the package
+or shipped project the link points at. A package
 folder bundled inside another package's `node_modules` is an edge from that
 package. Edges between shipped projects come from the lockfile's `link:`
 entries. A lockfile edge the deploy has no link for gives no edge, and a link
@@ -244,8 +252,9 @@ others are classed below.
 Anything the reader cannot describe as a registry package fails the scenario,
 naming the importer and the lockfile key: a missing `snapshots` or `packages`
 entry, a git, directory or local-tarball resolution, a missing or unusable
-integrity, a non-semver version, or a `link:` to a project the deploy did not
-ship. So does a deployed `name@version` the lockfile does not list at all: it
+integrity, a non-semver version, a `link:` to a project the deploy did not
+ship (unless the scenario excludes it, as above), or a `link:` to a folder that
+is not a workspace project. So does a deployed `name@version` the lockfile does not list at all: it
 cannot have come from this install, so the deploy is older than the lockfile
 (run `rush install` and `rush deploy` again).
 

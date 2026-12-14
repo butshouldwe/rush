@@ -113,6 +113,30 @@ describe('discoverScenarios', () => {
     expect(byName.get('web')?.includeDevDependencies).toBe(true);
     expect(byName.get('docs')?.includeDevDependencies).toBe(false);
   });
+
+  it("reads each project's dependenciesToExclude and additionalDependenciesToInclude", () => {
+    writeScenario('deploy-web.json', ['web-app'], {
+      projectSettings: [
+        {
+          projectName: 'web-app',
+          dependenciesToExclude: ['*'],
+          additionalDependenciesToInclude: ['@example/runtime'],
+          patternsToExclude: ['**/*.map'],
+        },
+        { projectName: 'lib-a', additionalProjectsToInclude: ['lib-b'] },
+        { projectName: 'lib-c', dependenciesToExclude: ['@types/*'] },
+      ],
+    });
+    writeScenario('deploy-docs.json', ['docs-site']);
+    const byName = new Map(discoverScenarios(repo()).map((s) => [s.name, s]));
+    expect(byName.get('web')?.dependencyFilters).toEqual(
+      new Map([
+        ['web-app', { exclude: ['*'], include: ['@example/runtime'] }],
+        ['lib-c', { exclude: ['@types/*'], include: [] }],
+      ]),
+    );
+    expect(byName.get('docs')?.dependencyFilters).toBeUndefined();
+  });
 });
 
 describe('resolveTargetFolder', () => {

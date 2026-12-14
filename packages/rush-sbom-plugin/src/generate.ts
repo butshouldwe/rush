@@ -574,12 +574,17 @@ export function generateSbom(
   );
   const deployed = inventory.keys;
   const lockfile = readWorkspaceLockfile(repo, subspace);
-  const { bom: closure, skippedOptional } = buildLockfileBom({
+  const {
+    bom: closure,
+    skippedOptional,
+    excludedByScenario,
+  } = buildLockfileBom({
     lockfile,
     mainProject,
     projects: shippedImporters(repo, projects, rushWorkspaceRoot(repo, subspace)),
     includeDevDependencies: scenario.includeDevDependencies,
     deployed,
+    ...(scenario.dependencyFilters ? { dependencyFilters: scenario.dependencyFilters } : {}),
   });
   const unbound: UnboundContext = {
     lockfile,
@@ -590,6 +595,15 @@ export function generateSbom(
       ? path.relative(repo.rushJsonFolder, scenario.configPath).split(path.sep).join('/')
       : scenario.configPath,
   };
+  if (excludedByScenario.length > 0) {
+    notes.push(
+      `scenario: ${unbound.scenarioFile} excludes ${excludedByScenario.length} declared ` +
+        `dependenc${excludedByScenario.length === 1 ? 'y' : 'ies'} with dependenciesToExclude, so ` +
+        `rush deploy did not follow ${excludedByScenario.length === 1 ? 'it' : 'them'} and the ` +
+        `SBOM leaves ${excludedByScenario.length === 1 ? 'it' : 'them'} out: ` +
+        listFirst(excludedByScenario),
+    );
+  }
   if (skippedOptional.length > 0) {
     const bound = new Set([...attestedKeys(closure)].filter((key) => deployed.has(key)));
     const peers = optionalPeerClause(unbound, bound, new Set(skippedOptional));

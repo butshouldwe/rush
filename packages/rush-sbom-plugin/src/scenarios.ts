@@ -4,11 +4,20 @@ import { z } from 'zod';
 import { parseJsonc } from './jsonc.js';
 import { DeployOutputMissingError, UsageError } from './errors.js';
 import { compareOrdinal } from './order.js';
-import type { DeployScenario, ExtractorMetadata, RushRepo } from './types.js';
+import type { DependencyFilter, DeployScenario, ExtractorMetadata, RushRepo } from './types.js';
 
 const deployScenarioSchema = z.object({
   deploymentProjectNames: z.array(z.string()).min(1),
   includeDevDependencies: z.boolean().optional(),
+  projectSettings: z
+    .array(
+      z.object({
+        projectName: z.string(),
+        dependenciesToExclude: z.array(z.string()).optional(),
+        additionalDependenciesToInclude: z.array(z.string()).optional(),
+      }),
+    )
+    .optional(),
 });
 
 // npm's own package-name grammar (see validate-npm-package-name): lowercase
@@ -102,11 +111,20 @@ function parseConfig<T>(file: string, schema: z.ZodType<T>, parse: (text: string
 
 function loadScenario(name: string, configPath: string): DeployScenario {
   const parsed = parseConfig(configPath, deployScenarioSchema, parseJsonc);
+  const dependencyFilters = new Map<string, DependencyFilter>();
+  for (const settings of parsed.projectSettings ?? []) {
+    if (!settings.dependenciesToExclude?.length) continue;
+    dependencyFilters.set(settings.projectName, {
+      exclude: settings.dependenciesToExclude,
+      include: settings.additionalDependenciesToInclude ?? [],
+    });
+  }
   return {
     name,
     configPath,
     deploymentProjectNames: parsed.deploymentProjectNames,
     includeDevDependencies: parsed.includeDevDependencies ?? false,
+    ...(dependencyFilters.size > 0 ? { dependencyFilters } : {}),
   };
 }
 

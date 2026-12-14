@@ -1416,3 +1416,110 @@ describe('generateSbom: licences come from the deployed package.json, as declare
     expect(outcome.bom.components?.find((c) => c.name === 'ms')?.licenses).toEqual(expected);
   });
 });
+
+describe('generateSbom: workspace links from registry packages, and scenario exclusions', () => {
+  const PEER = '@example/peer-plugin';
+  const PEER_PATH = `${PEER}@3.0.0(lib-a@..+..+projects+lib-a)`;
+
+  /** web-app depends on PEER, whose peer dependency pnpm resolved to lib-a. */
+  function writePeerLockfile(): void {
+    const text = dump({
+      lockfileVersion: '9.0',
+      importers: {
+        '.': {},
+        '../../projects/web-app': {
+          dependencies: section({
+            'lib-a': 'link:../lib-a',
+            ms: '2.1.3',
+            [PEER]: PEER_PATH.slice(`${PEER}@`.length),
+          }),
+        },
+        '../../projects/lib-a': {},
+      },
+      packages: {
+        'ms@2.1.3': { resolution: { integrity: INTEGRITY } },
+        [`${PEER}@3.0.0`]: {
+          resolution: { integrity: INTEGRITY },
+          peerDependencies: { 'lib-a': '^1.0.0' },
+        },
+      },
+      snapshots: {
+        'ms@2.1.3': {},
+        [PEER_PATH]: { dependencies: { 'lib-a': 'link:../../projects/lib-a' } },
+      },
+    });
+    fs.writeFileSync(path.join(tmp, 'common', 'temp', 'pnpm-lock.yaml'), text);
+  }
+
+  it('attests a registry package whose dependency is a link to a shipped project', () => {
+    writePeerLockfile();
+    writeProject('projects/web-app', {
+      name: 'web-app',
+      version: '1.0.0',
+      dependencies: { 'lib-a': 'workspace:*', ms: '2.1.3', [PEER]: '^3.0.0' },
+    });
+    const peerRoot = materializeDeployedPackage(PEER, '3.0.0');
+    link('projects/web-app/node_modules/ms', storeRoot('ms', '2.1.3'), true);
+    link(`projects/web-app/node_modules/${PEER}`, peerRoot, true);
+    link('projects/web-app/node_modules/lib-a', 'projects/lib-a', true);
+    link(`${path.posix.dirname(path.posix.dirname(peerRoot))}/lib-a`, 'projects/lib-a', true);
+
+    const outcome = generateSbom(repo(), scenario, targetFolder, meta);
+    expect(outcome.notes).toEqual([]);
+    expect(componentRefs(outcome)).toEqual([
+      'pkg:npm/%40example/peer-plugin@3.0.0',
+      'pkg:npm/lib-a@1.0.0',
+      'pkg:npm/ms@2.1.3',
+    ]);
+    expect(edgesOf(outcome)).toEqual({
+      'pkg:npm/%40example/peer-plugin@3.0.0': ['pkg:npm/lib-a@1.0.0'],
+      'pkg:npm/web-app@1.0.0': [
+        'pkg:npm/%40example/peer-plugin@3.0.0',
+        'pkg:npm/lib-a@1.0.0',
+        'pkg:npm/ms@2.1.3',
+      ],
+    });
+  });
+
+  /** Ship web-app alone, as a scenario that excludes its dependencies does. */
+  function shipMainProjectOnly(keepMs: boolean): void {
+    if (!keepMs) fs.rmSync(path.join(targetFolder, 'common'), { recursive: true, force: true });
+    meta.projects = [{ projectName: 'web-app', path: 'projects/web-app' }];
+    meta.files = (meta.files ?? []).filter(
+      (file) => file.startsWith('projects/web-app/') || (keepMs && file.includes('/ms@')),
+    );
+  }
+  const excluding = (include: string[] = []): DeployScenario => ({
+    ...scenario,
+    configPath: 'common/config/rush/deploy-web.json',
+    dependencyFilters: new Map([['web-app', { exclude: ['*'], include }]]),
+  });
+
+  it('attests a deploy whose scenario excludes every dependency, naming what it left out', () => {
+    shipMainProjectOnly(false);
+    expect(failureOf(() => generateSbom(repo(), scenario, targetFolder, meta))).toMatch(
+      /links dependencies "lib-a" to "\.\.\/\.\.\/projects\/lib-a", which is not a project extractor-metadata\.json lists as shipped/,
+    );
+
+    const outcome = generateSbom(repo(), excluding(), targetFolder, meta);
+    expect(componentRefs(outcome)).toEqual([]);
+    expect(outcome.notes).toEqual([
+      'scenario: common/config/rush/deploy-web.json excludes 2 declared dependencies with ' +
+        'dependenciesToExclude, so rush deploy did not follow them and the SBOM leaves them ' +
+        'out: lib-a (of web-app), ms (of web-app)',
+    ]);
+  });
+
+  it('follows a dependency additionalDependenciesToInclude puts back', () => {
+    shipMainProjectOnly(true);
+    link('projects/web-app/node_modules/ms', storeRoot('ms', '2.1.3'), true);
+    const outcome = generateSbom(repo(), excluding(['ms']), targetFolder, meta);
+    expect(componentRefs(outcome)).toEqual(['pkg:npm/ms@2.1.3']);
+    expect(edgesOf(outcome)).toEqual({ 'pkg:npm/web-app@1.0.0': ['pkg:npm/ms@2.1.3'] });
+    expect(outcome.notes).toEqual([
+      'scenario: common/config/rush/deploy-web.json excludes 1 declared dependency with ' +
+        'dependenciesToExclude, so rush deploy did not follow it and the SBOM leaves it out: ' +
+        'lib-a (of web-app)',
+    ]);
+  });
+});
