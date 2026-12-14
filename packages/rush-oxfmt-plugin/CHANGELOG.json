@@ -2,6 +2,18 @@
   "name": "@butshouldwe/rush-oxfmt-plugin",
   "entries": [
     {
+      "version": "0.3.0",
+      "tag": "@butshouldwe/rush-oxfmt-plugin_v0.3.0",
+      "date": "Mon, 14 Dec 2026 18:09:42 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add `--fetch` to `rush oxfmt` and `rush oxfmt-check` (and to the alternate names): fetch the base ref's branch before taking the merge base, so a clone whose base ref is behind checks only the branch's own changes. Off by default: without it the plugin still never touches the network. A failed fetch warns and checks against the local ref."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.2.1",
       "tag": "@butshouldwe/rush-oxfmt-plugin_v0.2.1",
       "date": "Sun, 13 Dec 2026 06:16:12 GMT",

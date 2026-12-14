@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-oxfmt-plugin
 
-This log was last generated on Sun, 13 Dec 2026 06:16:12 GMT and should not be manually modified.
+This log was last generated on Mon, 14 Dec 2026 18:09:42 GMT and should not be manually modified.
+
+## 0.3.0
+Mon, 14 Dec 2026 18:09:42 GMT
+
+### Minor changes
+
+- Add `--fetch` to `rush oxfmt` and `rush oxfmt-check` (and to the alternate names): fetch the base ref's branch before taking the merge base, so a clone whose base ref is behind checks only the branch's own changes. Off by default: without it the plugin still never touches the network. A failed fetch warns and checks against the local ref.
 
 ## 0.2.1
 Sun, 13 Dec 2026 06:16:12 GMT
