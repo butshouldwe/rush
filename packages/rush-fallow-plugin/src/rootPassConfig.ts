@@ -125,7 +125,10 @@ export function writeRootPassConfig(
   }
   const file = path.join(dir, CONFIG_FILE_NAME);
   if (holdsExactly(file, content)) return file;
-  const staging = path.join(dir, `.${CONFIG_FILE_NAME}.${process.pid}-${randomBytes(4).toString('hex')}`);
+  const staging = path.join(
+    dir,
+    `.${CONFIG_FILE_NAME}.${process.pid}-${randomBytes(4).toString('hex')}`,
+  );
   fs.writeFileSync(staging, content, { flag: 'wx' });
   try {
     fs.renameSync(staging, file);
