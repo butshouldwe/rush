@@ -59,6 +59,8 @@ function rushRepo(
   const dir = tmp('fallow-fixture-repo-');
   const all: Record<string, FileContent> = {
     'rush.json': { rushVersion: '5.177.2', pnpmVersion: '11.11.0', projects },
+    // As in every Rush repository (`rush init` writes the same line).
+    '.gitignore': 'common/temp/\n',
     ...files,
   };
   for (const [relative, content] of Object.entries(all)) {
@@ -890,7 +892,7 @@ async function fallowAlone(repo: string): Promise<string[]> {
 
 describe('test files are entry points (real fallow, issue #7)', () => {
   it(
-    'code only tests use is reachable, a real orphan is still reported, and no config is left behind',
+    'code only tests use is reachable, a real orphan is still reported, and one config is kept',
     async () => {
       const repo = rushRepo(projects, withTests());
       const run = await runCli(repo, []);
@@ -901,7 +903,7 @@ describe('test files are entry points (real fallow, issue #7)', () => {
         .join('\n');
       expect(details).not.toContain('makeFixture');
       expect(details).not.toContain('reset');
-      expect(leftoverConfigs(repo)).toEqual([]);
+      expect(leftoverConfigs(repo)).toHaveLength(1);
 
       // Control: fallow on its own reads every one of those files as unused.
       expect(await fallowAlone(repo)).toEqual([
@@ -981,21 +983,94 @@ describe('test files are entry points (real fallow, issue #7)', () => {
       expect(failed.status, failed.stderr).toBe(3);
       expect(unusedFiles(failed.rollup)).toEqual(['projects/lib/src/orphan.js']);
       expect(allFindings(failed.rollup)).toHaveLength(1);
-      expect(leftoverConfigs(repo)).toEqual([]);
+      // Both runs wrote the same config, so they share one path.
+      expect(leftoverConfigs(repo)).toHaveLength(1);
     },
     TIMEOUT,
   );
 
   it(
-    'a run that fails after the config is written leaves none behind',
+    'a run that fails after the config is written leaves only that config behind',
     async () => {
       const repo = rushRepo(projects, withTests());
       const run = await runCli(repo, ['--changed-since', 'no-such-ref-xyz']);
       expect(run.status, run.stderr).toBe(2);
       expect(run.stderr).toContain('FALLOW_RUSH_REF_NOT_APPLIED');
-      // The root pass ran, so its config folder was made under common/temp.
-      expect(fs.existsSync(path.join(repo, 'common', 'temp'))).toBe(true);
-      expect(leftoverConfigs(repo)).toEqual([]);
+      // The root pass ran, so its config folder was made under common/temp,
+      // and holds the config alone.
+      const kept = leftoverConfigs(repo);
+      expect(kept).toHaveLength(1);
+      expect(fs.readdirSync(path.join(repo, 'common', 'temp', kept[0] ?? ''))).toEqual([
+        'fallow-rush.json',
+      ]);
+    },
+    TIMEOUT,
+  );
+});
+
+/** The base snapshots (`*.bin`) fallow has saved for `audit --base` in the repository's own cache. */
+function baseSnapshots(repo: string): string[] {
+  const cache = path.join(repo, '.fallow', 'cache');
+  if (!fs.existsSync(cache)) return [];
+  return fs
+    .readdirSync(cache)
+    .filter((name) => name.startsWith('audit-base-v'))
+    .flatMap((name) =>
+      fs
+        .readdirSync(path.join(cache, name))
+        .filter((file) => file.endsWith('.bin'))
+        .map((file) => `${name}/${file}`),
+    )
+    .toSorted();
+}
+
+describe("the root pass reuses fallow's base snapshot (real fallow)", () => {
+  it(
+    'a second --base run on the same tree saves no new snapshot and still fails on the planted export',
+    async () => {
+      const repo = rushRepo(projects, introducedFiles());
+      append(repo, 'projects/lib/src/index.js', PLANTED);
+      const first = await runCli(repo, ['--base', 'HEAD', '--fail-on-findings']);
+      expect(first.status, first.stderr).toBe(3);
+      const planted = allFindings(first.rollup).map((f) => f.detail);
+      expect(planted).toEqual([expect.stringContaining('plantedDead')]);
+      const saved = baseSnapshots(repo);
+      expect(saved).toHaveLength(1);
+
+      const second = await runCli(repo, ['--base', 'HEAD', '--fail-on-findings']);
+      expect(second.status, second.stderr).toBe(3);
+      expect(allFindings(second.rollup).map((f) => f.detail)).toEqual(planted);
+      expect(baseSnapshots(repo)).toEqual(saved);
+
+      // Control: the same bytes at another path. fallow keys the snapshot on
+      // the config's path too, so it analyses the base again and saves a second
+      // one. That is what a new folder on every run did.
+      const [kept] = leftoverConfigs(repo);
+      const elsewhere = path.join(repo, 'common', 'temp', 'another-folder');
+      fs.cpSync(path.join(repo, 'common', 'temp', kept ?? ''), elsewhere, { recursive: true });
+      const engine = resolveNativeEngine();
+      const direct = await runProcessAsync(
+        engine.command,
+        [
+          ...engine.prefixArgs,
+          'audit',
+          '--base',
+          gitOut(repo, ['rev-parse', 'HEAD']),
+          '--gate',
+          'new-only',
+          '--only',
+          'dead-code,architecture',
+          '--config',
+          path.join(elsewhere, 'fallow-rush.json'),
+          '--format',
+          'json',
+          '--quiet',
+        ],
+        repo,
+        PASS_TIMEOUT_S * 1000,
+      );
+      expect(direct.timedOutAfterMs, `fallow stalled in ${repo}`).toBeUndefined();
+      expect(baseSnapshots(repo)).toHaveLength(2);
     },
     TIMEOUT,
   );

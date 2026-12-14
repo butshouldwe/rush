@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FallowRushError } from './errors.js';
 import {
+  CONFIG_DIR_PREFIX,
   repoConfigPath,
   resolvedFramework,
   rootPassConfigDocument,
@@ -63,26 +65,80 @@ describe('rootPassConfigDocument', () => {
 });
 
 describe('writeRootPassConfig', () => {
-  it('writes under common/temp, extends the repository config by a real relative path, and removes itself', () => {
+  it('writes under common/temp and extends the repository config by a real relative path', () => {
     const root = tmp('fallow-rpc-root-');
     const config = path.join(root, '.fallowrc.json');
     fs.writeFileSync(config, '{}\n');
-    const written = writeRootPassConfig(root, config, [{ name: 'jobs' }]);
+    const file = writeRootPassConfig(root, config, [{ name: 'jobs' }]);
 
-    const dir = path.dirname(written.file);
+    const dir = path.dirname(file);
     expect(path.dirname(dir)).toBe(path.join(root, 'common', 'temp'));
-    expect(path.basename(dir)).toMatch(/^fallow-rush-config-/);
-    const document = JSON.parse(fs.readFileSync(written.file, 'utf8')) as {
+    expect(path.basename(file)).toBe('fallow-rush.json');
+    const document = JSON.parse(fs.readFileSync(file, 'utf8')) as {
       extends: string;
       framework: unknown[];
     };
     expect(document.extends).toBe('../../../.fallowrc.json');
     expect(path.resolve(fs.realpathSync(dir), document.extends)).toBe(fs.realpathSync(config));
     expect(document.framework).toEqual([{ name: 'jobs' }, testFilesPlugin()]);
+    // Nothing else is left in the folder: no staging file.
+    expect(tree(dir)).toEqual(['fallow-rush.json']);
+  });
 
-    written.dispose();
-    written.dispose();
-    expect(tree(path.join(root, 'common', 'temp'))).toEqual([]);
+  it('names the folder after the bytes, so the same config keeps the same path from run to run', () => {
+    const root = tmp('fallow-rpc-root-');
+    const first = writeRootPassConfig(root, undefined, [{ name: 'jobs' }]);
+    const bytes = fs.readFileSync(first);
+    const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 12);
+    expect(path.basename(path.dirname(first))).toBe(`${CONFIG_DIR_PREFIX}${digest}`);
+    const inode = fs.statSync(first).ino;
+
+    const second = writeRootPassConfig(root, undefined, [{ name: 'jobs' }]);
+    expect(second).toBe(first);
+    // Reused, not written again: a rename into place would give a new inode.
+    expect(fs.statSync(second).ino).toBe(inode);
+    expect(fs.readFileSync(second)).toEqual(bytes);
+  });
+
+  it('gives a different config a different folder and leaves the first one as it was', () => {
+    const root = tmp('fallow-rpc-root-');
+    const jobs = writeRootPassConfig(root, undefined, [{ name: 'jobs' }]);
+    const bytes = fs.readFileSync(jobs, 'utf8');
+    const other = writeRootPassConfig(root, undefined, [{ name: 'other' }]);
+    expect(path.dirname(other)).not.toBe(path.dirname(jobs));
+    expect(fs.readFileSync(jobs, 'utf8')).toBe(bytes);
+    expect(tree(path.join(root, 'common', 'temp'))).toHaveLength(4); // two folders, two files
+  });
+
+  it('replaces a config whose bytes differ, and replaces a link without writing through it', () => {
+    const root = tmp('fallow-rpc-root-');
+    const file = writeRootPassConfig(root, undefined, []);
+    const expected = fs.readFileSync(file, 'utf8');
+
+    fs.writeFileSync(file, '{"truncated":');
+    expect(writeRootPassConfig(root, undefined, [])).toBe(file);
+    expect(fs.readFileSync(file, 'utf8')).toBe(expected);
+
+    const outside = path.join(tmp('fallow-rpc-outside-'), 'sentinel');
+    fs.writeFileSync(outside, expected); // the same bytes, behind a link
+    fs.rmSync(file);
+    fs.symlinkSync(outside, file);
+    expect(writeRootPassConfig(root, undefined, [])).toBe(file);
+    expect(fs.lstatSync(file).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(file, 'utf8')).toBe(expected);
+    expect(fs.lstatSync(outside).isFile()).toBe(true);
+    expect(tree(path.dirname(file))).toEqual(['fallow-rush.json']);
+  });
+
+  it('refuses a config folder that is a link', () => {
+    const root = tmp('fallow-rpc-root-');
+    const dir = path.dirname(writeRootPassConfig(root, undefined, []));
+    fs.rmSync(dir, { recursive: true });
+    const outside = tmp('fallow-rpc-outside-');
+    fs.symlinkSync(outside, dir, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(() => writeRootPassConfig(root, undefined, [])).toThrow(FallowRushError);
+    expect(() => writeRootPassConfig(root, undefined, [])).toThrow(/is a link, not a folder/);
+    expect(tree(outside)).toEqual([]);
   });
 
   it('computes the relative path between real paths when the Rush root is reached through a link', () => {
@@ -91,24 +147,22 @@ describe('writeRootPassConfig', () => {
     fs.symlinkSync(real, via, process.platform === 'win32' ? 'junction' : 'dir');
     const config = path.join(real, '.fallowrc.json');
     fs.writeFileSync(config, '{}\n');
-    const written = writeRootPassConfig(via, path.join(via, '.fallowrc.json'), []);
-    const document = JSON.parse(fs.readFileSync(written.file, 'utf8')) as { extends: string };
-    expect(path.resolve(fs.realpathSync(path.dirname(written.file)), document.extends)).toBe(
+    const file = writeRootPassConfig(via, path.join(via, '.fallowrc.json'), []);
+    const document = JSON.parse(fs.readFileSync(file, 'utf8')) as { extends: string };
+    expect(path.resolve(fs.realpathSync(path.dirname(file)), document.extends)).toBe(
       fs.realpathSync(config),
     );
-    written.dispose();
   });
 
   it('without a repository config writes no extends', () => {
     const root = tmp('fallow-rpc-root-');
-    const written = writeRootPassConfig(root, undefined, []);
-    expect(JSON.parse(fs.readFileSync(written.file, 'utf8'))).toEqual({
+    const file = writeRootPassConfig(root, undefined, []);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
       framework: [testFilesPlugin()],
     });
-    written.dispose();
   });
 
-  it('through a linked common/temp creates and removes only its own folder', () => {
+  it('through a linked common/temp writes only its own folder', () => {
     const root = tmp('fallow-rpc-root-');
     const outside = tmp('fallow-rpc-outside-');
     fs.writeFileSync(path.join(outside, 'sentinel'), 'outside bytes');
@@ -118,14 +172,13 @@ describe('writeRootPassConfig', () => {
       path.join(root, 'common', 'temp'),
       process.platform === 'win32' ? 'junction' : 'dir',
     );
-    const written = writeRootPassConfig(root, undefined, []);
+    writeRootPassConfig(root, undefined, []);
+    writeRootPassConfig(root, undefined, []);
     expect(tree(outside)).toHaveLength(3); // the sentinel, the folder, the config
-    written.dispose();
-    expect(tree(outside)).toEqual(['sentinel']);
     expect(fs.readFileSync(path.join(outside, 'sentinel'), 'utf8')).toBe('outside bytes');
   });
 
-  it('leaves nothing behind when the repository config cannot be resolved', () => {
+  it('writes nothing when the repository config cannot be resolved', () => {
     const root = tmp('fallow-rpc-root-');
     expect(() => writeRootPassConfig(root, path.join(root, 'missing.json'), [])).toThrow(/ENOENT/);
     expect(tree(path.join(root, 'common', 'temp'))).toEqual([]);
