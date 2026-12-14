@@ -1,6 +1,18 @@
 # Change Log - @butshouldwe/rush-worktree-plugin
 
-This log was last generated on Sun, 13 Dec 2026 06:16:12 GMT and should not be manually modified.
+This log was last generated on Mon, 14 Dec 2026 22:21:23 GMT and should not be manually modified.
+
+## 0.7.0
+Mon, 14 Dec 2026 22:21:23 GMT
+
+### Minor changes
+
+- New option postCreate.command: a command create runs in every worktree it makes or converges on, last, and only when every earlier stage succeeded. It is the program and then each argument as its own string, passed as given with no shell; the output goes to common/temp/rush-worktree-plugin/post-create.log. postCreate.timeoutSeconds (default 600) stops it with every process it started. --no-post-create skips it for one create. Run rush update after upgrading so Rush's cached command-line.json gains the flag; until then the Rush commands run without any parameter that copy lacks and print a line saying so, instead of failing.
+
+### Patches
+
+- create retries git worktree add when another registration's commondir is empty (an add that died mid-write), after deleting that registration if git's own prune would; a locked one is kept and named. A retry after a failed attempt that already made the branch checks that branch out instead of failing on -b. The report now says when the add was retried. A re-run that checks out an existing branch, or converges on an existing worktree, records the base when none is recorded, at the commit where the branch forked from it, without fetching.
+- worktree-list names the options file it read and warns, as create and remove do, when it runs from a linked worktree whose own options file the main checkout's does not match or lacks. --json carries it as options.
 
 ## 0.6.1
 Sun, 13 Dec 2026 06:16:12 GMT
