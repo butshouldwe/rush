@@ -173,8 +173,21 @@ back to `rush-oxfmt-plugin`, rename the options file to match, and move callers 
 | `rush oxfmt-check …` | any of the above | The same selection, reported and not changed |
 
 `--base <ref>` names the base branch and implies `--changed`. Without it the plugin
-uses `baseRef` from the options file, then the branch `origin/HEAD` points at. The plugin
-never fetches, so in CI fetch the base first.
+uses `baseRef` from the options file, then the branch `origin/HEAD` points at.
+
+By default the plugin never touches the network: it diffs against the base ref as the
+clone last fetched it. A base that is behind can only widen the check, never narrow it:
+files from commits that `HEAD` has and the local ref lacks are checked too, and none of
+the branch's own files are dropped. `--fetch` (it also implies `--changed`) fetches the
+base's branch first, with
+`git fetch --no-tags --quiet <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>`,
+so the merge base is current.
+
+- The base must be a remote-tracking ref, such as `origin/main` or the branch `origin/HEAD`
+  points at. A local branch, a tag or a commit is a usage error (exit `2`).
+- If the fetch fails (offline, no access, another fetch holding the ref's lock), the run
+  says so and checks against the local ref, on the wider set.
+- In CI, fetch the base before the check, or pass `--fetch`.
 
 ### Exit codes
 
@@ -182,7 +195,7 @@ never fetches, so in CI fetch the base first.
 |---|---|---|
 | `0` | done | every file in scope is formatted |
 | `1` | — | at least one file is not formatted (the files are listed) |
-| `2` | usage or configuration error: conflicting flags, an invalid options file, no base ref, no merge base, oxfmt not installed, not a git repository | same |
+| `2` | usage or configuration error: conflicting flags, an invalid options file, no base ref, a `--fetch` base that is not a remote-tracking ref, no merge base, oxfmt not installed, not a git repository | same |
 | `3` | oxfmt could not process a file (syntax error) or load its configuration | same |
 
 `3` takes precedence over `1`: if oxfmt could not read a file, the check cannot vouch

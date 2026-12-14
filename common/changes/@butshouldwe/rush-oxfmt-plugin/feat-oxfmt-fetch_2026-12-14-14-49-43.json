@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Add `--fetch` to `rush oxfmt` and `rush oxfmt-check` (and to the alternate names): fetch the base ref's branch before taking the merge base, so a clone whose base ref is behind checks only the branch's own changes. Off by default: without it the plugin still never touches the network. A failed fetch warns and checks against the local ref.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-oxfmt-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-oxfmt-plugin",
+  "email": "chief@butshouldwe.com"
+}

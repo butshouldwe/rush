@@ -56,6 +56,16 @@ export class RushOxfmtPlugin implements IRushPlugin {
           const { terminal } = session.getLogger(pluginName);
           const read = (longName: string): unknown =>
             (command.getCustomParametersByLongName(longName) as unknown as ParameterLike).value;
+          // Rush reads a plugin's command-line.json from the copy it caches in the autoinstaller
+          // folder, and throws for a parameter that copy does not declare. A repo that updates
+          // the plugin without refreshing that copy gets --fetch off, not a crash.
+          const readNewer = (longName: string): unknown => {
+            try {
+              return read(longName);
+            } catch {
+              return undefined;
+            }
+          };
           const io = {
             out: (line: string) => terminal.writeLine(line),
             err: (line: string) => terminal.writeErrorLine(line),
@@ -68,6 +78,7 @@ export class RushOxfmtPlugin implements IRushPlugin {
               staged: read('--staged') === true,
               changed: read('--changed') === true,
               base: typeof read('--base') === 'string' ? (read('--base') as string) : undefined,
+              fetch: readNewer('--fetch') === true,
               repoRoot: rushConfiguration.rushJsonFolder,
               options: this.options.options,
               io,
@@ -97,6 +108,8 @@ export interface CommandInput {
   staged: boolean;
   changed: boolean;
   base: string | undefined;
+  /** `--fetch`: like `--base`, it implies `--changed`. Absent means `false`. */
+  fetch?: boolean;
   repoRoot: string;
   options: PluginOptions;
   io: { out(line: string): void; err(line: string): void };
@@ -107,16 +120,19 @@ export interface CommandInput {
 /** Map the command's flags onto a scope, then run. Exported for tests. */
 export function runCommand(input: CommandInput): ExitCode {
   const { staged, changed, base, io } = input;
-  if (staged && (changed || base !== undefined)) {
-    io.err(`${LOG_PREFIX}: --staged cannot be combined with --changed or --base.`);
+  const fetch = input.fetch === true;
+  if (staged && (changed || base !== undefined || fetch)) {
+    io.err(`${LOG_PREFIX}: --staged cannot be combined with --changed, --base or --fetch.`);
     return ExitCode.Usage;
   }
-  const scope: Scope = staged ? 'staged' : changed || base !== undefined ? 'changed' : 'all';
+  const changedScope = changed || base !== undefined || fetch;
+  const scope: Scope = staged ? 'staged' : changedScope ? 'changed' : 'all';
   return runOxfmt({
     repoRoot: input.repoRoot,
     mode: input.mode,
     scope,
     base,
+    fetch,
     options: input.options,
     io,
     names: input.names,

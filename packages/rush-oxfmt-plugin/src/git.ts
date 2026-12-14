@@ -13,6 +13,19 @@ export interface IndexEntry {
   oid: string;
 }
 
+/** A remote-tracking ref and the remote branch it follows. */
+export interface TrackedBranch {
+  remote: string;
+  branch: string;
+  /** The full ref, for example `refs/remotes/origin/main`. */
+  ref: string;
+}
+
+/** What `--fetch` did: `error` is git's reason when the fetch failed. */
+export interface FetchOutcome extends TrackedBranch {
+  error: string | undefined;
+}
+
 /**
  * Thin, shell-free git client. Every call runs in the Rush repo root with
  * `--relative` (where git supports it), so paths are relative to `rush.json`
@@ -108,18 +121,32 @@ export class Git {
   /**
    * The merge base of `HEAD` and the base ref. The base is `--base`, else the
    * configured `baseRef`, else the remote default branch that `origin/HEAD`
-   * points at. Never fetches: a run must not touch the network.
+   * points at. Touches the network only when `fetch` is set: then it first
+   * fetches the base's branch, and a failed fetch leaves the local ref as it
+   * was (`fetched.error` says why).
    */
   mergeBase(
     explicit: string | undefined,
     optionsFile: string = optionsFileFor(DEFAULT_NAMES.pluginName),
-  ): { base: string; mergeBase: string } {
+    fetch = false,
+  ): { base: string; mergeBase: string; fetched?: FetchOutcome } {
     const base = explicit ?? this.tryRun(['rev-parse', '--abbrev-ref', 'origin/HEAD']);
     if (!base || base === 'origin/HEAD') {
       throw new OxfmtPluginError(
         `No base ref for --changed. Pass --base <ref>, set "baseRef" in ${optionsFile}, or run ` +
           '`git remote set-head origin --auto`.',
       );
+    }
+    let fetched: FetchOutcome | undefined;
+    if (fetch) {
+      const tracked = this.remoteBranchOf(base);
+      if (!tracked) {
+        throw new OxfmtPluginError(
+          `--fetch needs a remote-tracking base such as origin/main, and ${base} is not one. ` +
+            'Pass --base <remote>/<branch>, or drop --fetch.',
+        );
+      }
+      fetched = { ...tracked, error: this.fetchBranch(tracked) };
     }
     const mergeBase = this.tryRun(['merge-base', 'HEAD', base]);
     if (!mergeBase) {
@@ -129,7 +156,45 @@ export class Git {
         ExitCode.Usage,
       );
     }
-    return { base, mergeBase };
+    return { base, mergeBase, fetched };
+  }
+
+  /**
+   * The remote and branch that `base` tracks, when git resolves it to a
+   * remote-tracking ref (`origin/main`, `remotes/origin/main`, `origin/HEAD`).
+   * `undefined` for a local branch, a tag, a commit, an expression such as
+   * `origin/main~2`, or a name git finds ambiguous.
+   */
+  remoteBranchOf(base: string): TrackedBranch | undefined {
+    if (base.startsWith('-')) return undefined;
+    const ref = this.tryRun(['rev-parse', '--verify', '--quiet', '--symbolic-full-name', base]);
+    if (!ref?.startsWith('refs/remotes/')) return undefined;
+    // Remote names may contain `/`. `git remote add` refuses one name that is a prefix of another,
+    // but a hand-edited config can hold both, so take the longest remote whose namespace holds it.
+    const remote = (this.tryRun(['remote']) ?? '')
+      .split('\n')
+      .filter((name) => name.length > 0 && ref.startsWith(`refs/remotes/${name}/`))
+      .toSorted((a, b) => b.length - a.length)[0];
+    if (!remote) return undefined;
+    const branch = ref.slice(`refs/remotes/${remote}/`.length);
+    if (!branch || branch === 'HEAD') return undefined;
+    return { remote, branch, ref };
+  }
+
+  /**
+   * Fetch one branch into the remote-tracking ref the merge base is taken
+   * from. Returns git's reason on failure, `undefined` on success.
+   */
+  fetchBranch({ remote, branch, ref }: TrackedBranch): string | undefined {
+    const result = this.exec(
+      'git',
+      ['fetch', '--no-tags', '--quiet', remote, `+refs/heads/${branch}:${ref}`],
+      { cwd: this.cwd },
+    );
+    if (result.error) return result.error.message;
+    if (result.status === 0) return undefined;
+    const detail = result.stderr.toString('utf8').trim().split('\n').at(-1);
+    return detail || `git fetch exited ${result.status ?? 'on a signal'}`;
   }
 
   readBlob(oid: string): Buffer {
