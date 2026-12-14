@@ -3,6 +3,7 @@
 // of projects. These tests fail if any operation regresses to re-reading the workspace per
 // project/domain pair (O(P²·D)).
 import { expect, test, vi } from 'vitest';
+import fs from 'node:fs';
 import path from 'node:path';
 import * as json from '../dist/json.js';
 import { ReadContext } from '../dist/read-context.js';
@@ -32,6 +33,32 @@ async function countSchemaWork(root, operation) {
     parse.mockRestore();
   }
 }
+
+// Nearly every project lacks a given domain's document, so a pass of gets asks about a missing
+// path once per project. With no candidate staged, nothing can stand there, so the path is not
+// resolved: resolving it walked its ancestors twice per get.
+test("a get of a project with no document does not resolve the document's missing path", async () => {
+  const f = workspace(1, 1);
+  const reg = registry(f);
+  reg.domains.push({ ...reg.domains[0], name: 'absent', projectFile: 'config/absent.json' });
+  saveRegistry(f, reg);
+  const original = fs.realpathSync;
+  const resolved = [];
+  const wrapped = function (...args) {
+    resolved.push(String(args[0]));
+    return Reflect.apply(original, this, args);
+  };
+  wrapped.native = original.native;
+  fs.realpathSync = wrapped;
+  try {
+    const result = await f.client.get({ project: '@example/p0', domain: 'absent', optional: true });
+    expect(result.absent).toBe(true);
+  } finally {
+    fs.realpathSync = original;
+  }
+  expect(resolved).not.toContain(path.join(f.root, 'apps/p0/config/absent.json'));
+  expect(resolved).not.toContain(path.join(f.root, 'apps/p0/config'));
+});
 
 test('validate reads shared schemas for every project but parses each only once', async () => {
   const f = workspace(2, 1);
