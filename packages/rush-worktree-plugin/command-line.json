@@ -115,6 +115,12 @@
     },
     {
       "parameterKind": "flag",
+      "longName": "--no-post-create",
+      "description": "Do not run \"postCreate.command\" from the plugin options file this time.",
+      "associatedCommands": ["worktree-create"]
+    },
+    {
+      "parameterKind": "flag",
       "longName": "--force",
       "description": "Remove a dirty worktree / delete an unmerged branch (git's own --force semantics).",
       "associatedCommands": ["worktree-remove"]

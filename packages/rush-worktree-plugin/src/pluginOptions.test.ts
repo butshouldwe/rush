@@ -28,7 +28,41 @@ describe('loadPluginOptions', () => {
       base: { fetch: true, fetchMaxAgeSeconds: 600, fetchTimeoutSeconds: 10 },
       hydrate: { enabled: false, refresh: 'background' },
       install: { timeoutSeconds: 1200, hints: {} },
+      postCreate: { timeoutSeconds: 600 },
     });
+  });
+
+  it('reads the post-create command as given, each argument its own string', () => {
+    writeOptions(
+      JSON.stringify({
+        postCreate: { command: ['node', 'scripts/setup.mjs', 'two words', ''], timeoutSeconds: 90 },
+      }),
+    );
+    expect(loadPluginOptions(tmp).postCreate).toEqual({
+      command: ['node', 'scripts/setup.mjs', 'two words', ''],
+      timeoutSeconds: 90,
+    });
+  });
+
+  it.each([
+    [
+      { command: 'node scripts/setup.mjs' },
+      /postCreate\.command: expected an array of 1 to 64 strings/,
+    ],
+    [{ command: [] }, /postCreate\.command: expected an array/],
+    [{ command: ['node', 3] }, /postCreate\.command: expected an array/],
+    [{ command: Array.from({ length: 65 }, () => 'x') }, /postCreate\.command: expected an array/],
+    [{ command: ['node', 'a\u0000b'] }, /postCreate\.command: expected an array/],
+    [{ command: ['  '] }, /postCreate\.command: the first element, the program, is empty/],
+    [
+      { command: ['node'], timeoutSeconds: 0 },
+      /postCreate\.timeoutSeconds: expected a whole number/,
+    ],
+    [{ command: ['node'], shell: true }, /postCreate: unknown key "shell"/],
+  ])('rejects the post-create section %j', (postCreate, message) => {
+    writeOptions(JSON.stringify({ postCreate }));
+    expect(() => loadPluginOptions(tmp)).toThrow(UsageError);
+    expect(() => loadPluginOptions(tmp)).toThrow(message);
   });
 
   it('reads the install options', () => {

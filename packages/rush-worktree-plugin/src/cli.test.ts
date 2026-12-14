@@ -185,7 +185,7 @@ describe('cli contract (in-process, no build required)', () => {
     const commandLine = JSON.parse(
       fs.readFileSync(path.join(pkgDir, 'command-line.json'), 'utf8'),
     ) as { parameters: Array<{ longName: string; associatedCommands: string[] }> };
-    for (const flag of ['--hydrate', '--no-hydrate', '--refresh', '--remove']) {
+    for (const flag of ['--hydrate', '--no-hydrate', '--no-post-create', '--refresh', '--remove']) {
       expect(stdout, flag).toContain(`  ${flag} `);
       expect(
         commandLine.parameters.some((p) => p.longName === flag),
@@ -200,6 +200,8 @@ describe('cli contract (in-process, no build required)', () => {
     [['template', '--to', '@a/b'], '--to is valid only for create and remove'],
     [['create', 'x', '--refresh'], '--refresh is valid only for template'],
     [['remove', 'x', '--hydrate'], '--hydrate is valid only for create'],
+    [['remove', 'x', '--no-post-create'], '--no-post-create is valid only for create'],
+    [['list', '--no-post-create'], '--no-post-create is not valid for list'],
     [
       ['create', 'x', '--hydrate', '--no-hydrate'],
       '--hydrate and --no-hydrate are mutually exclusive',

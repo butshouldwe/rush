@@ -567,6 +567,147 @@ describe('createWorktree (base: the freshly fetched remote default)', () => {
   });
 });
 
+// A configured command runs last, in the worktree, from its argument array.
+describe('createWorktree (post-create command)', () => {
+  function writePostCreate(postCreate: Record<string, unknown>): void {
+    const file = path.join(repo, PLUGIN_OPTIONS_FILE);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ postCreate }));
+  }
+  /** Records where it ran and what it was given. */
+  const RECORD = `require('node:fs').writeFileSync('post-create.json', JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(1) }))`;
+  const postStage = (result: { stages: Array<{ name: string; ok: boolean; detail: string }> }) =>
+    result.stages.find((s) => s.name === 'post-create');
+
+  it('runs the command in the new worktree, each argument exactly as given, and logs it', () => {
+    writePostCreate({ command: [process.execPath, '-e', RECORD, 'two words', '*.json', ''] });
+
+    const created = createWorktree(repo, {
+      branch: 'feat/post',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(created.ok).toBe(true);
+    expect(created.stages.at(-1)?.name).toBe('post-create');
+    const recorded = JSON.parse(
+      fs.readFileSync(path.join(created.worktreePath, 'post-create.json'), 'utf8'),
+    ) as { cwd: string; args: string[] };
+    expect(fs.realpathSync(recorded.cwd)).toBe(fs.realpathSync(created.worktreePath));
+    expect(recorded.args).toEqual(['two words', '*.json', '']);
+    const log = path.join(
+      created.worktreePath,
+      'common',
+      'temp',
+      'rush-worktree-plugin',
+      'post-create.log',
+    );
+    expect(created.postCreate).toEqual({
+      command: [process.execPath, '-e', RECORD, 'two words', '*.json', ''],
+      log,
+      status: 0,
+    });
+    expect(postStage(created)?.detail).toContain(`exited 0 · log: ${log}`);
+    if (process.platform !== 'win32') expect(fs.statSync(log).mode & 0o777).toBe(0o600);
+  });
+
+  it('a failing command fails the create and keeps the worktree; the converge re-run runs it again', () => {
+    writePostCreate({
+      command: [
+        process.execPath,
+        '-e',
+        "console.log('step one'); console.error('the setup broke'); process.exit(3)",
+      ],
+    });
+
+    const failed = createWorktree(repo, {
+      branch: 'feat/post-fail',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(failed.ok).toBe(false);
+    expect(fs.existsSync(path.join(failed.worktreePath, 'rush.json'))).toBe(true);
+    expect(failed.postCreate?.status).toBe(3);
+    const detail = postStage(failed)!.detail;
+    expect(detail).toContain('exited 3');
+    expect(detail).toContain('the setup broke');
+    expect(detail).toContain(`log: ${failed.postCreate!.log}`);
+
+    writePostCreate({ command: [process.execPath, '-e', RECORD] });
+    const again = createWorktree(repo, {
+      branch: 'feat/post-fail',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(again.ok).toBe(true);
+    expect(again.converged).toBe(true);
+    expect(fs.existsSync(path.join(again.worktreePath, 'post-create.json'))).toBe(true);
+  });
+
+  it('stops a command that outlives postCreate.timeoutSeconds', () => {
+    writePostCreate({
+      command: [process.execPath, '-e', 'setTimeout(() => {}, 60_000)'],
+      timeoutSeconds: 1,
+    });
+
+    const created = createWorktree(repo, {
+      branch: 'feat/post-slow',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(created.ok).toBe(false);
+    expect(postStage(created)?.detail).toContain('was still running after 1 s');
+    expect(created.postCreate).not.toHaveProperty('status');
+  });
+
+  it('a program that cannot start fails the stage, saying so', () => {
+    writePostCreate({ command: ['./no-such-setup-program'] });
+
+    const created = createWorktree(repo, {
+      branch: 'feat/post-none',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(created.ok).toBe(false);
+    expect(postStage(created)?.detail).toMatch(
+      /"\.\/no-such-setup-program" did not start: .*ENOENT/,
+    );
+  });
+
+  it('--no-post-create skips it, and it never runs after an earlier stage failed', () => {
+    writePostCreate({ command: ['post-create-marker'] });
+    const ran: string[] = [];
+    const exec: ProcessRunner = (bin, args, cwd) => {
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      if (bin === 'post-create-marker') ran.push(cwd);
+      // every other process, the install among them, fails
+      return { status: bin === 'post-create-marker' ? 0 : 1, stdout: '', stderr: '' };
+    };
+
+    const skipped = createWorktree(
+      repo,
+      { branch: 'feat/post-skip', install: false, warmClaude: false, postCreate: false },
+      exec,
+    );
+    expect(skipped.ok).toBe(true);
+    expect(postStage(skipped)).toBeUndefined();
+
+    const afterFailure = createWorktree(
+      repo,
+      { branch: 'feat/post-after-failure', warmClaude: false, shareStore: false },
+      exec,
+    );
+    expect(afterFailure.ok).toBe(false);
+    expect(afterFailure.stages.find((s) => s.name === 'rush-install')?.ok).toBe(false);
+    expect(postStage(afterFailure)).toBeUndefined();
+    expect(ran).toEqual([]);
+  });
+});
+
 describe('createWorktree (injected runner for the install stage)', () => {
   it('links store+cache then runs install-run-rush.js when present', () => {
     const calls: Array<{ bin: string; args: string[]; cwd: string }> = [];

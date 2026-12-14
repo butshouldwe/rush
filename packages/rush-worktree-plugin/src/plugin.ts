@@ -35,6 +35,7 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
     '--no-share-store',
     '--hydrate',
     '--no-hydrate',
+    '--no-post-create',
     '--layout',
     '--json',
     '--json-file',
@@ -93,8 +94,27 @@ export class RushWorktreePlugin implements IRushPlugin {
         .tapPromise(PLUGIN_NAME, async (command: IGlobalCommand) => {
           command.setHandled();
           const argv = [...verbArgs];
+          const unavailable: string[] = [];
           for (const longName of longNames) {
-            command.getCustomParametersByLongName(longName).appendToArgList(argv);
+            let parameter: ReturnType<IGlobalCommand['getCustomParametersByLongName']>;
+            try {
+              parameter = command.getCustomParametersByLongName(longName);
+            } catch {
+              // Rush defines these parameters from the copy of command-line.json
+              // its autoinstaller cached at the last `rush update`. A copy from an
+              // older release lacks the newer ones, which Rush therefore never
+              // parsed: skip them instead of failing every run.
+              unavailable.push(longName);
+              continue;
+            }
+            parameter.appendToArgList(argv);
+          }
+          if (unavailable.length > 0) {
+            process.stderr.write(
+              `${PLUGIN_NAME}: Rush's cached copy of this plugin's command-line.json has no ` +
+                `${unavailable.join(', ')}, so ${commandName} runs without ` +
+                `${unavailable.length === 1 ? 'it' : 'them'}. Run "rush update" to refresh the copy.\n`,
+            );
           }
           const runCommand = await this.#loadRun();
           const entry = process.argv[1];
