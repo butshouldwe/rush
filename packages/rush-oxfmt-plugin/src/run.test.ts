@@ -13,6 +13,11 @@ afterEach(() => {
   for (const repo of repos.splice(0)) repo.dispose();
 });
 
+/** The commit `ref` points at. */
+function tip(repo: TestRepo, ref: string): string {
+  return repo.git('rev-parse', ref).trim();
+}
+
 function newRepo(): TestRepo {
   const repo = TestRepo.init();
   repos.push(repo);
@@ -257,6 +262,89 @@ describe.each(OXFMT_INSTALLS)('with oxfmt $install.version ($label)', ({ install
       const { code, io } = run(repo, { scope: 'changed', base: 'main' });
       expect(code).toBe(ExitCode.Usage);
       expect(io.errLines.join('\n')).toContain('merge base');
+    });
+
+    describe('--fetch', () => {
+      // A clone whose origin/main is one commit behind the remote. That commit added
+      // upstream.ts, unformatted, and the feature branch is based on it, as after a rebase
+      // onto a main the clone never fetched. A behind base widens the diff by that commit.
+      function behindRepo(remoteName = 'origin') {
+        const remote = new TestRepo();
+        repos.push(remote);
+        remote.git('init', '--bare', '-q', '-b', 'main');
+        const repo = newRepo();
+        repo.git('remote', 'add', remoteName, remote.root);
+        repo.git('push', '-q', remoteName, 'main');
+        const behind = repo.git('rev-parse', 'main').trim();
+        repo.write('upstream.ts', MESSY_TS);
+        repo.commitAll('upstream');
+        repo.git('push', '-q', remoteName, 'main');
+        const ahead = repo.git('rev-parse', 'main').trim();
+        repo.git('update-ref', `refs/remotes/${remoteName}/main`, behind);
+        repo.git('checkout', '-q', '-b', 'feature');
+        repo.write('feature.ts', MESSY_TS);
+        repo.commitAll('feature');
+        return { repo, behind, ahead };
+      }
+
+      it('without --fetch, checks the commits a behind base lacks too', () => {
+        const { repo, behind } = behindRepo();
+        const { code, io } = run(repo, { scope: 'changed', base: 'origin/main' });
+        expect(code).toBe(ExitCode.Unformatted);
+        expect(io.errLines).toEqual(expect.arrayContaining(['  feature.ts', '  upstream.ts']));
+        expect(tip(repo, 'origin/main')).toBe(behind);
+      });
+
+      it('fetches the base first, so only the branch’s own files are checked', () => {
+        const { repo, ahead } = behindRepo();
+        const { code, io } = run(repo, { scope: 'changed', base: 'origin/main', fetch: true });
+        expect(code).toBe(ExitCode.Unformatted);
+        expect(io.outLines).toContain('rush-oxfmt-plugin: fetched main from origin');
+        expect(io.errLines).toContain('  feature.ts');
+        expect(io.text()).not.toContain('upstream.ts');
+        expect(tip(repo, 'origin/main')).toBe(ahead);
+      });
+
+      it('fetches the branch origin/HEAD points at when no base is given', () => {
+        const { repo, ahead } = behindRepo();
+        repo.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+        const { io } = run(repo, { scope: 'changed', fetch: true });
+        expect(io.outLines).toContain('rush-oxfmt-plugin: fetched main from origin');
+        expect(io.text()).not.toContain('upstream.ts');
+        expect(tip(repo, 'origin/main')).toBe(ahead);
+      });
+
+      it('takes the remote from the longest name when a remote name contains a slash', () => {
+        const { repo, ahead } = behindRepo('team/up');
+        // A shorter remote whose namespace also covers the ref, which would read it as up/main.
+        // `git remote add` refuses such a name; a hand-edited config can still hold one.
+        repo.git('config', 'remote.team.url', repo.root);
+        repo.git('config', 'remote.team.fetch', '+refs/heads/*:refs/remotes/team/*');
+        const { io } = run(repo, { scope: 'changed', base: 'team/up/main', fetch: true });
+        expect(io.outLines).toContain('rush-oxfmt-plugin: fetched main from team/up');
+        expect(tip(repo, 'team/up/main')).toBe(ahead);
+      });
+
+      it('warns and checks against the local ref when the fetch fails', () => {
+        const { repo, behind } = behindRepo();
+        repo.git('remote', 'set-url', 'origin', path.join(repo.root, 'no-such-remote.git'));
+        const { code, io } = run(repo, { scope: 'changed', base: 'origin/main', fetch: true });
+        expect(code).toBe(ExitCode.Unformatted);
+        const err = io.errLines.join('\n');
+        expect(err).toContain('could not fetch main from origin');
+        expect(err).toContain('which may be behind');
+        expect(io.errLines).toEqual(expect.arrayContaining(['  feature.ts', '  upstream.ts']));
+        expect(tip(repo, 'origin/main')).toBe(behind);
+      });
+
+      it('exits 2 when the base is not a remote-tracking ref', () => {
+        const { repo } = behindRepo();
+        for (const base of ['main', 'origin/main~1', tip(repo, 'main'), '--all']) {
+          const { code, io } = run(repo, { scope: 'changed', base, fetch: true });
+          expect(code, base).toBe(ExitCode.Usage);
+          expect(io.errLines.join('\n'), base).toContain('--fetch needs a remote-tracking base');
+        }
+      });
     });
   });
 
@@ -504,5 +592,64 @@ describe('process seam', () => {
     });
     const mergeBase = calls.find((call) => call.args[0] === 'merge-base');
     expect(mergeBase?.args).toEqual(['merge-base', 'HEAD', base]);
+  });
+
+  /** A repo with a feature branch off main, origin a bare copy, and a spy on every process. */
+  function seamRepo() {
+    const remote = new TestRepo();
+    remote.git('init', '--bare', '-q', '-b', 'main');
+    const repo = newRepo();
+    repo.git('remote', 'add', 'origin', remote.root);
+    repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', '-b', 'feature');
+    repo.write('feature.ts', TIDY_TS);
+    repo.commitAll('feature');
+    const calls: Array<{ bin: string; args: readonly string[] }> = [];
+    const spy: ProcessRunner = (bin, args, options) => {
+      calls.push({ bin, args });
+      return defaultRunner(bin, args, options);
+    };
+    const runWith = (request: Partial<RunRequest>) =>
+      runOxfmt({
+        repoRoot: repo.root,
+        mode: 'check',
+        scope: 'changed',
+        base: 'origin/main',
+        io: captureIo(),
+        exec: spy,
+        oxfmt: OXFMT_INSTALLS[1]!.install,
+        ...request,
+      });
+    const gitCommands = () => calls.filter((call) => call.bin === 'git').map((call) => call.args);
+    return { remote, runWith, gitCommands };
+  }
+
+  it('runs the same git commands as without the option when --fetch is off', () => {
+    const { remote, runWith, gitCommands } = seamRepo();
+    repos.push(remote);
+    expect(runWith({})).toBe(ExitCode.Ok);
+    expect(gitCommands().map((args) => args[0])).toEqual(['rev-parse', 'merge-base', 'diff']);
+  });
+
+  it('passes the fetch to git as separate arguments, before the merge base', () => {
+    const { remote, runWith, gitCommands } = seamRepo();
+    repos.push(remote);
+    expect(runWith({ fetch: true })).toBe(ExitCode.Ok);
+    const commands = gitCommands();
+    expect(commands.map((args) => args[0])).toEqual([
+      'rev-parse',
+      'rev-parse',
+      'remote',
+      'fetch',
+      'merge-base',
+      'diff',
+    ]);
+    expect(commands[3]).toEqual([
+      'fetch',
+      '--no-tags',
+      '--quiet',
+      'origin',
+      '+refs/heads/main:refs/remotes/origin/main',
+    ]);
   });
 });

@@ -174,14 +174,18 @@ function fakeSession() {
   return { session, taps, tappedAs, loggers, lines };
 }
 
-function fakeCommand(values: Record<string, unknown>) {
+/** The parameters command-line.json declares, as Rush's cached copy of it would. */
+const DECLARED = ['--staged', '--changed', '--base', '--fetch'];
+
+function fakeCommand(values: Record<string, unknown>, declared: readonly string[] = DECLARED) {
   const command = {
     handled: false,
     setHandled() {
       command.handled = true;
     },
     getCustomParametersByLongName(longName: string) {
-      if (!['--staged', '--changed', '--base'].includes(longName)) {
+      // Rush 5.182.1 throws for a parameter the command does not declare (commons.js 15920).
+      if (!declared.includes(longName)) {
         throw new Error(`unknown parameter ${longName}`);
       }
       return { value: values[longName] };
@@ -266,6 +270,36 @@ describe('RushOxfmtPlugin', () => {
     );
     expect(lines.join('\n')).toContain('since HEAD');
   });
+
+  it('reads --fetch as a flag and implies --changed', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.commitAll();
+    const { taps, lines } = apply(repo.root);
+    const failure = taps.get('oxfmt-check')!(
+      fakeCommand({ '--staged': false, '--changed': false, '--fetch': true }),
+    );
+    await expect(failure).rejects.toBeInstanceOf(AlreadyReportedError);
+    expect(process.exitCode).toBe(ExitCode.Usage);
+    // No base and no origin/HEAD: --fetch put the run in --changed scope, which needs one.
+    expect(lines.join('\n')).toContain('No base ref for --changed');
+  });
+
+  it('runs with --fetch off when Rush’s cached command-line file predates it', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.commitAll();
+    const { taps, lines } = apply(repo.root);
+    const command = fakeCommand({ '--staged': false, '--changed': false, '--base': 'HEAD' }, [
+      '--staged',
+      '--changed',
+      '--base',
+    ]);
+    await taps.get('oxfmt')!(command);
+    expect(command.handled).toBe(true);
+    expect(lines.join('\n')).toContain('since HEAD');
+    expect(lines.join('\n')).not.toContain('fetch');
+  });
 });
 
 describe('RushOxfmtPluginAlternateNames', () => {
@@ -347,10 +381,11 @@ describe('RushOxfmtPluginAlternateNames', () => {
 });
 
 describe('runCommand', () => {
-  it('refuses --staged combined with --changed or --base (exit 2)', () => {
+  it('refuses --staged combined with --changed, --base or --fetch (exit 2)', () => {
     for (const flags of [
       { changed: true, base: undefined },
       { changed: false, base: 'main' },
+      { changed: false, base: undefined, fetch: true },
     ]) {
       const io = captureIo();
       const code = runCommand({

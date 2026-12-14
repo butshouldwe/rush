@@ -24,6 +24,8 @@ export interface RunRequest {
   scope: Scope;
   /** Base ref for `scope: 'changed'`; falls back to `options.baseRef`, then `origin/HEAD`. */
   base?: string;
+  /** `scope: 'changed'` only: fetch the base's branch before taking the merge base. */
+  fetch?: boolean;
   options?: PluginOptions;
   io: Io;
   /** Process seam for tests. Defaults to `spawnSync` without a shell. */
@@ -98,10 +100,22 @@ function runUnsafe(request: RunRequest): ExitCode {
       .filter(inScope)
       .filter((file) => isFile(repoRoot, file));
   } else if (scope === 'changed') {
-    const { base, mergeBase } = git.mergeBase(
+    const { base, mergeBase, fetched } = git.mergeBase(
       request.base ?? options.baseRef,
       optionsFileFor(names.pluginName),
+      request.fetch === true,
     );
+    if (fetched && fetched.error === undefined) {
+      io.out(`rush-oxfmt-plugin: fetched ${fetched.branch} from ${fetched.remote}`);
+    } else if (fetched) {
+      // A base that is behind only adds other people's commits to the diff, never hides yours,
+      // so the check still runs: on a wider set, and the warning says so.
+      io.err(
+        `rush-oxfmt-plugin: could not fetch ${fetched.branch} from ${fetched.remote} ` +
+          `(${fetched.error}). Checking against the local ${base}, which may be behind: ` +
+          'files from commits it lacks are checked too.',
+      );
+    }
     io.out(`rush-oxfmt-plugin: files changed since ${base} (merge base ${mergeBase.slice(0, 12)})`);
     worktreeFiles = git
       .changedEntries(mergeBase)
