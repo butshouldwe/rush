@@ -62,6 +62,11 @@ beforeEach(() => {
   repo = path.join(tmp, 'myrepo');
   fs.mkdirSync(repo);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  // No background maintenance. `git commit` starts `git maintenance run
+  // --auto --detach`, and on current git its worktree-prune task deletes any
+  // registration git would prune, so it can delete one a test is still
+  // planting, after the commit has returned.
+  execFileSync('git', ['config', 'maintenance.auto', 'false'], { cwd: repo });
   fs.writeFileSync(path.join(repo, 'rush.json'), '{"projects": []}');
   execFileSync('git', ['add', '-A'], { cwd: repo });
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
@@ -539,6 +544,63 @@ describe('createWorktree (base: the freshly fetched remote default)', () => {
     expect(second.converged).toBe(true);
     expect(calls.filter((args) => args[0] === 'fetch')).toEqual([]);
     expect(second.stages[0]!.detail).toContain('--base is creation-only');
+  });
+
+  // Failure class: a create that failed after git made the branch leaves it
+  // without a base, and the re-run that checks it out never recorded one, so
+  // remove fell back to a default the branch may not have come from.
+  it('records the base when a re-run checks out a branch an earlier create left behind', () => {
+    const originMain = gitOid('refs/remotes/origin/main');
+    // Local work on top: the record is the fork point, not the branch tip.
+    const tip = gitIn(repo, 'commit-tree', '-p', originMain, '-m', 'work', `${originMain}^{tree}`);
+    gitIn(repo, 'branch', 'feat/left', tip);
+    advanceRemote('later.txt'); // origin moved and is not fetched: recording must not fetch
+    const calls: string[][] = [];
+    const exec: ProcessRunner = (bin, args, cwd, options) => {
+      calls.push(args);
+      return runProcess(bin, args, cwd, options);
+    };
+
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/left', install: false, warmClaude: false },
+      exec,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(gitOid('refs/heads/feat/left')).toBe(tip);
+    expect(calls.filter((args) => args[0] === 'fetch')).toEqual([]);
+    expect(configGet('branch.feat/left.worktreeBase')).toBe('origin/main');
+    expect(configGet('branch.feat/left.worktreeBaseOid')).toBe(originMain);
+    expect(result.stages.find((s) => s.name === 'git-worktree-add')?.detail).toContain(
+      `recorded base origin/main @ ${originMain}`,
+    );
+  });
+
+  it('records a missing base on a converge, and never overwrites a recorded one', () => {
+    const worktreePath = path.join(tmp, '.worktrees', 'myrepo', 'feat/by-git');
+    gitIn(repo, 'worktree', 'add', '-q', '-b', 'feat/by-git', worktreePath, 'origin/main');
+
+    const first = createWorktree(repo, {
+      branch: 'feat/by-git',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(first.converged).toBe(true);
+    expect(configGet('branch.feat/by-git.worktreeBase')).toBe('origin/main');
+
+    gitIn(repo, 'config', '--local', 'branch.feat/by-git.worktreeBase', 'HEAD');
+    const second = createWorktree(repo, {
+      branch: 'feat/by-git',
+      base: 'origin/main',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(second.converged).toBe(true);
+    expect(configGet('branch.feat/by-git.worktreeBase')).toBe('HEAD');
+    expect(second.stages[0]!.detail).not.toContain('recorded base');
   });
 
   it('rejects --base together with --start-point before touching anything', () => {
@@ -1142,6 +1204,67 @@ describe('createWorktree (hardening semantics, injected runner)', () => {
     );
     expect(result.ok).toBe(true);
     expect(attempts).toBe(2); // first hit contention, retry succeeded
+    expect(result.stages.find((s) => s.name === 'git-worktree-add')?.detail).toContain(
+      "git worktree add retried after: fatal: Unable to create '/x/.git/packed-refs.lock': File exists.",
+    );
+  });
+
+  // git makes a new branch before it adds the worktree, so a retry with -b
+  // would fail on the branch the failed attempt left.
+  it('checks out the branch a failed -b attempt made instead of retrying -b', () => {
+    const adds: string[][] = [];
+    const exec: ProcessRunner = (bin, args, cwd) => {
+      if (bin === 'git' && args[0] === 'worktree' && args[1] === 'add') {
+        adds.push(args);
+        if (adds.length === 1) {
+          gitPassthrough(['branch', args[4]!, args[5]!], cwd);
+          return {
+            status: 128,
+            stdout: '',
+            stderr: "fatal: Unable to create '/x/.git/worktrees/y/index.lock': File exists.",
+          };
+        }
+      }
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      return { status: 0, stdout: '', stderr: '' };
+    };
+
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/made', install: false, warmClaude: false },
+      exec,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(adds.map((args) => args.includes('-b'))).toEqual([true, false]);
+    expect(result.stages.find((s) => s.name === 'git-worktree-add')?.detail).toContain(
+      'the failed attempt had made feat/made at its base; checked it out',
+    );
+  });
+
+  it('refuses a branch that appeared at another commit during the retry', () => {
+    const other = gitIn(repo, 'commit-tree', '-p', 'HEAD', '-m', 'other', 'HEAD^{tree}');
+    let adds = 0;
+    const exec: ProcessRunner = (bin, args, cwd) => {
+      if (bin === 'git' && args[0] === 'worktree' && args[1] === 'add') {
+        adds += 1;
+        gitPassthrough(['branch', 'feat/raced', other], cwd);
+        return { status: 128, stdout: '', stderr: 'fatal: cannot lock ref' };
+      }
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      return { status: 0, stdout: '', stderr: '' };
+    };
+
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/raced', install: false, warmClaude: false },
+      exec,
+    );
+
+    expect(result.ok).toBe(false);
+    expect(adds).toBe(1);
+    expect(result.stages.at(-1)?.detail).toContain(`feat/raced now exists at ${other}`);
+    expect(gitOid('refs/heads/feat/raced')).toBe(other); // not ours to move
   });
 
   it('normalizes a relative/trailing-slash --from instead of deriving .worktrees inside the repo', () => {
@@ -1491,6 +1614,73 @@ describe('createWorktree (scoped deregistration, real git)', () => {
       `kept the registration of ${first.worktreePath} (locked)`,
     );
     expect(listedWorktrees()).toContain(first.worktreePath);
+  });
+});
+
+// Failure class: one registration whose commondir is empty (an add that died
+// mid-write) makes every later git worktree add fail, and the plugin gave up
+// on the first attempt where the hook's fallback succeeded.
+describe('createWorktree (half-written registration, real git)', () => {
+  function configGet(key: string): string | undefined {
+    try {
+      return gitIn(repo, 'config', '--local', '--get', key);
+    } catch {
+      return undefined;
+    }
+  }
+  /** What an add that died after creating `commondir`, before writing it,
+   * leaves: a registration whose tree never appeared. */
+  function plantHalfWritten(id: string, locked?: string): string {
+    const adminDir = path.join(repo, '.git', 'worktrees', id);
+    fs.mkdirSync(adminDir, { recursive: true });
+    // First, as git's add writes it, so a prune never sees this one unlocked.
+    if (locked !== undefined) fs.writeFileSync(path.join(adminDir, 'locked'), locked);
+    fs.writeFileSync(
+      path.join(adminDir, 'gitdir'),
+      `${path.join(tmp, 'never-made', id, '.git')}\n`,
+    );
+    fs.writeFileSync(path.join(adminDir, 'HEAD'), `${gitOid('HEAD')}\n`);
+    fs.writeFileSync(path.join(adminDir, 'commondir'), '');
+    return adminDir;
+  }
+
+  it('deletes a half-written registration git would prune, then retries the add', () => {
+    const base = gitOid('HEAD');
+    const ghost = plantHalfWritten('ghost-1');
+    // The fault, in git itself: every command that lists worktrees dies on it.
+    expect(() => gitIn(repo, 'worktree', 'list')).toThrow(/failed to read .*commondir/);
+
+    const created = createWorktree(repo, {
+      branch: 'feat/after-ghost',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(created.ok).toBe(true);
+    expect(fs.existsSync(ghost)).toBe(false);
+    expect(gitOid('refs/heads/feat/after-ghost')).toBe(base);
+    expect(fs.existsSync(path.join(created.worktreePath, 'rush.json'))).toBe(true);
+    const detail = created.stages.find((s) => s.name === 'git-worktree-add')!.detail;
+    expect(detail).toContain('git worktree add retried after: fatal: failed to read');
+    expect(detail).toContain(`deleted the half-written registration ${ghost}`);
+    expect(detail).toContain('the failed attempt had made feat/after-ghost at its base');
+    expect(configGet('branch.feat/after-ghost.worktreeBaseOid')).toBe(base);
+  });
+
+  it('keeps a locked half-written registration, which an add may still be writing', () => {
+    const ghost = plantHalfWritten('ghost-2', 'initializing');
+
+    const created = createWorktree(repo, {
+      branch: 'feat/blocked',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(created.ok).toBe(false);
+    expect(fs.existsSync(path.join(ghost, 'commondir'))).toBe(true);
+    const detail = created.stages.at(-1)!.detail;
+    expect(detail).toContain(`${ghost} is half-written (its commondir is empty) and locked`);
+    expect(detail).toContain('git worktree add retried after: fatal: failed to read');
   });
 });
 
