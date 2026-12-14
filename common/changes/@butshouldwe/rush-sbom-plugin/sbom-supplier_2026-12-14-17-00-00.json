@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Every component, the root included, now names its supplier, the NTIA minimum element no source recorded before: from the repo's settings in `common/config/rush-plugins/rush-sbom-plugin.json` (`workspaceSupplier`, and `suppliers` by exact name or `@scope/*`), else the deployed package.json `author`, else the owner of its `repository` on a known git host. A component none of these names is marked `sbom-rush:supplier-source` `unknown`, and every component records its source there. The root's supplier is also `metadata.supplier`. The NTIA report now checks the supplier on every component, as NTIA's data fields apply to each one, and counts those marked unknown.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-sbom-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-sbom-plugin",
+  "email": "chief@butshouldwe.com"
+}

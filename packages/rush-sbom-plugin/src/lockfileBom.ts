@@ -23,6 +23,9 @@ export interface WorkspaceProjectInfo {
   workspaceDependencies: string[];
   license?: string;
   description?: string;
+  /** The manifest's `author` and `repository`, as written, for its supplier. */
+  author?: unknown;
+  repository?: unknown;
 }
 
 /** A shipped project and the lockfile importer that describes it. */

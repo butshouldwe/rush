@@ -10,6 +10,7 @@ import {
   type WorkspaceProjectInfo,
 } from './lockfileBom.js';
 import { attestDeploy, GENERATOR, type DeployLink } from './deployBom.js';
+import type { SupplierConfig } from './supplier.js';
 import { assertDeployContained } from './scenarios.js';
 import { packageKey, packageNameOf, registryVersionOf } from './identity.js';
 import { compareOrdinal } from './order.js';
@@ -53,6 +54,8 @@ export function shippedProjectInfos(
       version?: unknown;
       license?: unknown;
       description?: unknown;
+      author?: unknown;
+      repository?: unknown;
       dependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
       optionalDependencies?: Record<string, string>;
@@ -95,6 +98,8 @@ export function shippedProjectInfos(
       ...(typeof pkg.description === 'string' && pkg.description.length > 0
         ? { description: pkg.description }
         : {}),
+      ...(pkg.author === undefined ? {} : { author: pkg.author }),
+      ...(pkg.repository === undefined ? {} : { repository: pkg.repository }),
     };
   });
 }
@@ -539,6 +544,7 @@ export function generateSbom(
   scenario: DeployScenario,
   targetFolder: string,
   meta: ExtractorMetadata,
+  options: { suppliers?: SupplierConfig } = {},
 ): GenerateOutcome {
   const refusal = packageManagerRefusal(repo);
   if (refusal) throw new Error(refusal);
@@ -624,6 +630,7 @@ export function generateSbom(
       projects: shipped,
       deploy: unbound,
       linkOnDisk: linkOnDisk(targetFolder),
+      ...(options.suppliers ? { suppliers: options.suppliers } : {}),
     });
   } catch (err) {
     throw new Error(`${err instanceof Error ? err.message : String(err)}${bracketed(notes)}`, {

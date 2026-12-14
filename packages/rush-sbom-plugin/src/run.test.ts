@@ -142,6 +142,12 @@ const readManifest = (repoDir: string) =>
     fs.readFileSync(path.join(repoDir, 'common', 'deploy-sbom', 'manifest.json'), 'utf8'),
   ) as { scenarios: Record<string, { file: string; sha256: string; generator: string | null }> };
 
+const writeSupplierSettings = (repoDir: string, settings: unknown): void => {
+  const folder = path.join(repoDir, 'common', 'config', 'rush-plugins');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'rush-sbom-plugin.json'), JSON.stringify(settings));
+};
+
 describe('runSbom end to end from the workspace lockfile', () => {
   it('stamps generator deploy-lockfile-v9 and records it in the manifest', () => {
     const repoDir = writePnpmRepo();
@@ -157,6 +163,33 @@ describe('runSbom end to end from the workspace lockfile', () => {
     expect(props['sbom-rush:generator']).toBe('deploy-lockfile-v9');
     expect(props).not.toHaveProperty('sbom-rush:ladder-rung');
     expect(readManifest(repoDir).scenarios['app-a']?.generator).toBe('deploy-lockfile-v9');
+  });
+
+  it("names suppliers from the repo's rush-sbom-plugin.json, and the root's as metadata.supplier", () => {
+    const repoDir = writePnpmRepo();
+    const target = writeDeployOutput(repoDir, 'deploy-x', 'app-a');
+    const before = runSbom({ cwd: repoDir, targetFolder: target }).results[0];
+    expect(before?.bom?.metadata?.supplier).toBeUndefined();
+    expect(before?.ntia?.fields.find((f) => f.field === 'Supplier name')?.present).toBe(false);
+
+    writeSupplierSettings(repoDir, { workspaceSupplier: 'Example Corp' });
+    const after = runSbom({ cwd: repoDir, targetFolder: target }).results[0];
+    expect(after?.valid).toBe(true);
+    expect(after?.bom?.metadata?.supplier).toEqual({ name: 'Example Corp' });
+    expect(after?.bom?.metadata?.component?.supplier).toEqual({ name: 'Example Corp' });
+    expect(after?.ntia?.fields.find((f) => f.field === 'Supplier name')).toEqual({
+      field: 'Supplier name',
+      present: true,
+      detail: '1/1 components name a supplier',
+    });
+  });
+
+  it('refuses supplier settings it cannot read as a usage error, before generating', () => {
+    const repoDir = writePnpmRepo();
+    const target = writeDeployOutput(repoDir, 'deploy-x', 'app-a');
+    writeSupplierSettings(repoDir, { suppliers: { '*': 'Example Corp' } });
+    expect(() => runSbom({ cwd: repoDir, targetFolder: target })).toThrow(UsageError);
+    expect(vi.mocked(generateSbom)).not.toHaveBeenCalled();
   });
 });
 

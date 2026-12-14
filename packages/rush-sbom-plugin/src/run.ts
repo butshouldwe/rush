@@ -6,6 +6,7 @@ import { findRushRepo } from './rushRepo.js';
 import { discoverScenarios, readExtractorMetadata, resolveTargetFolder } from './scenarios.js';
 import { generateSbom } from './generate.js';
 import { stampBom } from './stamp.js';
+import { readSupplierConfig } from './supplier.js';
 import { validateCycloneDx, ntiaMinimumElements } from './validate.js';
 import type { DeployScenario, RushRepo, ScenarioResult } from './types.js';
 
@@ -107,6 +108,7 @@ export function runSbom(options: RunOptions): RunResult {
     // 2), not a generation/runtime failure — preserve the original message.
     throw new UsageError(err instanceof Error ? err.message : String(err));
   }
+  const suppliers = readSupplierConfig(repo.rushJsonFolder);
   const sha = gitSha(repo.rushJsonFolder);
   const explicitOut = options.out !== undefined;
   const selectedDir = path.join(repo.rushJsonFolder, 'common', 'deploy-sbom');
@@ -131,7 +133,13 @@ export function runSbom(options: RunOptions): RunResult {
       const meta = readExtractorMetadata(resolvedTarget);
       result.mainProject = meta.mainProjectName;
 
-      const outcome = generateSbom(repo, scenario, resolvedTarget, meta);
+      const outcome = generateSbom(
+        repo,
+        scenario,
+        resolvedTarget,
+        meta,
+        suppliers ? { suppliers } : {},
+      );
       result.generator = outcome.generator;
       result.notes = outcome.notes;
       const stamped = stampBom(outcome.bom, {

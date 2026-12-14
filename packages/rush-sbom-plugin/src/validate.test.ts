@@ -114,12 +114,14 @@ describe('ntiaMinimumElements (informational, never a gate)', () => {
         name: 'nested-library',
         version: '1.0.0',
         purl: 'pkg:npm/nested-library@1.0.0',
+        supplier: { name: 'Example Supplier' },
         components: [
           {
             type: 'library',
             name: 'nested-grandchild',
             version: '2.0.0',
             purl: 'pkg:npm/nested-grandchild@2.0.0',
+            supplier: { name: 'Example Supplier' },
           },
         ],
       },
@@ -129,6 +131,9 @@ describe('ntiaMinimumElements (informational, never a gate)', () => {
     expect(report.satisfied).toBe(true);
     expect(report.fields.find((f) => f.field === 'Component version')?.detail).toBe(
       '3/3 components carry a version',
+    );
+    expect(report.fields.find((f) => f.field === 'Supplier name')?.detail).toBe(
+      '3/3 components name a supplier',
     );
   });
 
@@ -141,6 +146,48 @@ describe('ntiaMinimumElements (informational, never a gate)', () => {
     const report = ntiaMinimumElements(bom);
     expect(report.fields.find((f) => f.field === 'Component version')?.present).toBe(false);
     expect(report.fields.find((f) => f.field === 'Other unique identifiers')?.present).toBe(false);
+  });
+
+  it('requires a supplier on every component, not on one of them', () => {
+    const bom = minimalBom();
+    bom.metadata!.supplier = { name: 'Example Supplier' };
+    const report = ntiaMinimumElements(bom);
+    expect(report.fields.find((f) => f.field === 'Supplier name')).toEqual({
+      field: 'Supplier name',
+      present: false,
+      detail: '1/2 components name a supplier',
+    });
+
+    bom.components![0]!.supplier = { name: 'Example Maintainer' };
+    expect(ntiaMinimumElements(bom).fields.find((f) => f.field === 'Supplier name')).toEqual({
+      field: 'Supplier name',
+      present: true,
+      detail: '2/2 components name a supplier',
+    });
+  });
+
+  it('takes the root supplier from metadata.supplier or the root itself, not from another component', () => {
+    const bom = minimalBom();
+    bom.components![0]!.supplier = { name: 'Example Maintainer' };
+    expect(ntiaMinimumElements(bom).fields.find((f) => f.field === 'Supplier name')?.detail).toBe(
+      '1/2 components name a supplier',
+    );
+    bom.metadata!.component!.supplier = { name: 'Example Supplier' };
+    expect(ntiaMinimumElements(bom).fields.find((f) => f.field === 'Supplier name')?.present).toBe(
+      true,
+    );
+  });
+
+  it('counts the components marked unknown provenance, and still reports them as a gap', () => {
+    const bom = minimalBom();
+    bom.metadata!.supplier = { name: 'Example Supplier' };
+    bom.components![0]!.properties = [{ name: 'sbom-rush:supplier-source', value: 'unknown' }];
+    expect(ntiaMinimumElements(bom).fields.find((f) => f.field === 'Supplier name')).toEqual({
+      field: 'Supplier name',
+      present: false,
+      detail:
+        '1/2 components name a supplier; 1 marked unknown provenance (sbom-rush:supplier-source)',
+    });
   });
 
   it('requires a non-empty supplier name after trimming whitespace', () => {
@@ -165,6 +212,7 @@ describe('ntiaMinimumElements (informational, never a gate)', () => {
   it('accepts non-empty supplier and author contact identities', () => {
     const bom = minimalBom();
     bom.metadata!.supplier = { name: ' Example Supplier ' };
+    bom.components![0]!.supplier = { name: 'Example Maintainer' };
     bom.metadata!.tools = { components: [] };
     bom.metadata!.authors = [{ email: ' sbom@example.com ' }];
 

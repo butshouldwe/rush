@@ -25,9 +25,11 @@ import type { ExtractorMetadata } from './types.js';
  */
 export type UnboundClass = 'extension edge' | 'optional peer' | 'hoist replica';
 
-/** The fields of a deployed package.json that decide a class, and its licence. */
+/** The fields of a deployed package.json that decide a class, its licence and its supplier. */
 export interface DeployedManifest {
   license?: unknown;
+  author?: unknown;
+  repository?: unknown;
   dependencies?: unknown;
   peerDependencies?: unknown;
   optionalDependencies?: unknown;

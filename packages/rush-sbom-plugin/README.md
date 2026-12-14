@@ -293,9 +293,11 @@ output does not depend on the machine's locale.
 Every SBOM must pass the same acceptance gate: **every project listed in the
 deploy's `extractor-metadata.json` appears in the SBOM.** Generation is
 followed by a hard validation gate (ajv against the vendored official
-CycloneDX 1.6 schema) and an informational NTIA minimum-elements report
-(neither the lockfile nor the deployed manifests record a supplier; the gap
-is reported, not fatal). Extractor project paths must remain beneath the
+CycloneDX 1.6 schema) and an informational NTIA minimum-elements report: a
+gap is reported, not fatal. Each element is checked on every component, the
+root included, since NTIA's data fields "apply to each component"; the
+supplier report counts the components that name one (see
+[Suppliers](#suppliers)). Extractor project paths must remain beneath the
 deploy folder both lexically and after symlink resolution.
 
 Every SBOM says how it was made: scenario, deployed project, git SHA,
@@ -303,7 +305,8 @@ generator, and tool version are stamped into `metadata`. The stamp uses the
 `sbom-rush:` property namespace (`sbom-rush:scenario`,
 `sbom-rush:main-project`, `sbom-rush:git-sha`, `sbom-rush:generator`,
 `sbom-rush:subspace` in a repo with subspaces, plus
-`sbom-rush:workspace-project` on workspace components and
+`sbom-rush:workspace-project` on workspace components,
+`sbom-rush:supplier-source` on every component, and
 `sbom-rush:deploy-reach` on deployed packages outside the lockfile closure) - CycloneDX
 `properties` are open name/value pairs; this namespace is documented here
 rather than registered in the official taxonomy.
@@ -311,6 +314,46 @@ rather than registered in the official taxonomy.
 Each shipped project's version is read from its deployed manifest and must
 match the workspace manifest of the same project; a mismatch means the deploy
 output is stale and fails with a request to re-run `rush deploy`.
+
+### Suppliers
+
+NTIA's minimum elements give every component a supplier name, "the name of
+an entity that creates, defines, and identifies components". Neither the
+lockfile nor `extractor-metadata.json` records one, so each component's
+`supplier` comes from the first of these that names it, and
+`sbom-rush:supplier-source` says which:
+
+| `sbom-rush:supplier-source` | Where the name comes from |
+|---|---|
+| `config` | The repo's settings (below): the package's exact name, then its `@scope/*`, and for a shipped workspace project `workspaceSupplier`. |
+| `author` | The deployed `package.json` `author`, read as npm reads it: an object's `name`, or the text of a string before its `<email>` or `(url)`. |
+| `repository` | The owner of the deployed `package.json` `repository` on GitHub, GitLab, Bitbucket or SourceHut, read as npm's hosted-git-info reads it (the `owner/repo` shorthand, a `github:`, `gitlab:`, `bitbucket:` or `sourcehut:` shortcut, or a URL on one of those hosts). The supplier is the owner, with its host page as `url`. |
+| `unknown` | None of these. The component has no `supplier`, so the NTIA report counts it as a gap and says how many are marked unknown. |
+
+The root's supplier is also `metadata.supplier`, CycloneDX's supplier of
+"the component that the BOM describes". An author's email and URL are not
+copied.
+
+The settings live where Rush keeps a plugin's options,
+`common/config/rush-plugins/rush-sbom-plugin.json` (comments allowed), and the
+standalone `sbom-rush` bin reads the same file:
+
+```jsonc
+{
+  // The supplier of every shipped workspace project.
+  "workspaceSupplier": "Example Corp",
+  // Suppliers by package name: an exact name, or a whole scope.
+  "suppliers": {
+    "@example/*": "Example Corp",
+    "left-pad": "Left Pad Maintainers"
+  }
+}
+```
+
+Both keys are optional. A key that is neither a package name nor `@scope/*`
+(a bare `*`, say, which would name every package's supplier without reading
+it), an empty name or an unknown key is a usage error naming the file (exit
+2).
 
 ### Binding to the deployment
 
