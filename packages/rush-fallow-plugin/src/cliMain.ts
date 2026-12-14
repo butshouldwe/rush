@@ -125,8 +125,8 @@ function isControlCode(code: number): boolean {
   );
 }
 
-/** The degraded passes listed on stderr. An uninstalled checkout degrades nearly every project
- * pass, so the rest are counted and left to the report. */
+/** The degraded analyses listed on stderr, project passes first. An uninstalled checkout degrades
+ * nearly every project pass, so the rest are counted and left to the report. */
 const DEGRADED_SHOWN = 10;
 
 /** The changed files in no Rush project listed on stdout under `--base`; the rest are counted and
@@ -433,10 +433,16 @@ async function report(
     writeReports(rollup, reportDir, { explicitOut });
     const degraded = rollup.monorepo.degraded ?? [];
     if (degraded.length > 0) {
-      const shown = degraded.slice(0, DEGRADED_SHOWN);
+      // A project pass is listed before the root pass. The root pass's entries are notes on the
+      // repository's config, and a large repo carries dozens of them on every run; listed first,
+      // they pushed a project whose own analysis is degraded out of the lines shown.
+      const inProjects = degraded.filter(({ project }) => project !== null);
+      const inRoot = degraded.filter(({ project }) => project === null);
+      const shown = [...inProjects, ...inRoot].slice(0, DEGRADED_SHOWN);
       const more = degraded.length - shown.length;
       stderr.write(
-        `fallow-rush: Fallow reports a degraded analysis in ${degraded.length} place(s):\n` +
+        `fallow-rush: Fallow reports a degraded analysis in ${degraded.length} place(s) ` +
+          `(project passes: ${inProjects.length}, root pass: ${inRoot.length}):\n` +
           shown
             .map(
               ({ project, kind, path: where, message }) =>

@@ -1036,7 +1036,7 @@ function expectOnlyAppDegraded(run: CliRun, mode: string): void {
     },
   ]);
   expect(run.stderr).toContain(
-    'fallow-rush: Fallow reports a degraded analysis in 1 place(s):\n' +
+    'fallow-rush: Fallow reports a degraded analysis in 1 place(s) (project passes: 1, root pass: 0):\n' +
       "  app: node-modules-missing at projects/app/node_modules: 'node_modules' does not exist.",
   );
 }
