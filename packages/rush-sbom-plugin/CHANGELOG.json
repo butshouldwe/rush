@@ -2,6 +2,26 @@
   "name": "@butshouldwe/rush-sbom-plugin",
   "entries": [
     {
+      "version": "0.4.0",
+      "tag": "@butshouldwe/rush-sbom-plugin_v0.4.0",
+      "date": "Mon, 14 Dec 2026 19:40:54 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "A deployed package whose own package.json gives its version with a leading `v` or `=` (such as `v30.4.4`) is now read as the version npm records for it (`30.4.4`), the way npm's normalize-package-data cleans it on publish, so it matches its store folder and lockfile entry instead of being refused. A refusal still names the version as the manifest declares it."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Every component, the root included, now names its supplier, the NTIA minimum element no source recorded before: from the repo's settings in `common/config/rush-plugins/rush-sbom-plugin.json` (`workspaceSupplier`, and `suppliers` by exact name or `@scope/*`), else the deployed package.json `author`, else the owner of its `repository` on a known git host. A component none of these names is marked `sbom-rush:supplier-source` `unknown`, and every component records its source there. The root's supplier is also `metadata.supplier`. The NTIA report now checks the supplier on every component, as NTIA's data fields apply to each one, and counts those marked unknown."
+          },
+          {
+            "comment": "A registry package whose dependency pnpm resolved to a workspace project (a `link:` in its lockfile snapshot, as pnpm writes for a peer dependency) is now attested, with an edge to that project, instead of being refused as a local folder; a link on disk to a shipped project's folder is an edge to it. A scenario's `projectSettings` `dependenciesToExclude` (less any name `additionalDependenciesToInclude` puts back) now keeps the closure from following those dependencies of that project, as `rush deploy` does, and a `scenario:` note lists them, so a deploy whose scenario excludes a linked workspace project is attested instead of refused."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.3.0",
       "tag": "@butshouldwe/rush-sbom-plugin_v0.3.0",
       "date": "Sat, 12 Dec 2026 03:56:22 GMT",
