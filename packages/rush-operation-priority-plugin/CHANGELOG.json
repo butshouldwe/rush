@@ -2,6 +2,18 @@
   "name": "@butshouldwe/rush-operation-priority-plugin",
   "entries": [
     {
+      "version": "0.1.2",
+      "tag": "@butshouldwe/rush-operation-priority-plugin_v0.1.2",
+      "date": "Mon, 14 Dec 2026 14:02:41 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "When the plugin is off only because the repo's Rush version is not in supportedRushVersions, it now prints its \"Off\" warning only in commands that run a phase listed in priorities, such as rush test, and stays quiet in the rest, such as rush build. Options it cannot use, an empty supportedRushVersions and a Rush version it cannot read still warn in every phased command."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.1",
       "tag": "@butshouldwe/rush-operation-priority-plugin_v0.1.1",
       "date": "Sat, 12 Dec 2026 03:56:22 GMT",

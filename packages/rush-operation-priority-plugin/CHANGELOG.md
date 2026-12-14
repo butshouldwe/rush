@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-operation-priority-plugin
 
-This log was last generated on Sat, 12 Dec 2026 03:56:22 GMT and should not be manually modified.
+This log was last generated on Mon, 14 Dec 2026 14:02:41 GMT and should not be manually modified.
+
+## 0.1.2
+Mon, 14 Dec 2026 14:02:41 GMT
+
+### Patches
+
+- When the plugin is off only because the repo's Rush version is not in supportedRushVersions, it now prints its "Off" warning only in commands that run a phase listed in priorities, such as rush test, and stays quiet in the rest, such as rush build. Options it cannot use, an empty supportedRushVersions and a Rush version it cannot read still warn in every phased command.
 
 ## 0.1.1
 Sat, 12 Dec 2026 03:56:22 GMT
