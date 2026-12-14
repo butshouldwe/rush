@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-config-plugin
 
-This log was last generated on Sun, 13 Dec 2026 06:16:12 GMT and should not be manually modified.
+This log was last generated on Mon, 14 Dec 2026 18:09:42 GMT and should not be manually modified.
+
+## 0.5.0
+Mon, 14 Dec 2026 18:09:42 GMT
+
+### Minor changes
+
+- A client's get and explain read workspace metadata once and reuse it while rush.json, the registry and the asked project's package.json are unchanged, instead of rereading every package.json on each call. Another project's package.json is checked by the next fresh read and by every validate and discover. A get of a project without the domain's document no longer resolves the missing path, which walked its ancestors twice.
 
 ## 0.4.1
 Sun, 13 Dec 2026 06:16:12 GMT
