@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cliMain } from './cliMain.js';
+import { formatListReport, listWorktrees } from './list.js';
 import { describeOptionsSource, optionsSourceLines } from './optionsSource.js';
 import { PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
 import { removeWorktree, formatRemoveReport } from './remove.js';
@@ -113,7 +114,7 @@ function repoWithLinkedWorktree(): { main: string; linked: string } {
   return { main, linked };
 }
 
-describe('create and remove from a linked worktree', () => {
+describe('create, remove and list from a linked worktree', () => {
   it('report the main checkout as the options source and warn about the ignored file', () => {
     // A branch that adopts the plugin adds the options file; the main
     // checkout is still on a commit without it.
@@ -164,6 +165,41 @@ describe('create and remove from a linked worktree', () => {
     expect(lines[2]).toMatch(new RegExp(`^  warning: ${escape(own)} is not applied`));
   });
 
+  // F-12: list read the main checkout's options too, but said nothing when
+  // the linked worktree's own file differed, so a list typed there showed a
+  // layout root the user did not expect, with no reason given.
+  it('list warns the same way, from the API and from the command line', () => {
+    const { main, linked } = repoWithLinkedWorktree();
+    const own = writeOptions(linked, '{"layout":"in-repo"}\n');
+    const file = path.join(main, PLUGIN_OPTIONS_FILE);
+
+    const listed = listWorktrees(linked);
+    expect(listed.ok).toBe(true);
+    expect(listed.root).toBe(path.join(tmp, '.worktrees', 'repo'));
+    expect(listed.options).toEqual(describeOptionsSource(linked, main));
+    expect(listed.options.warning).toContain(own);
+    const report = formatListReport(listed).split('\n');
+    expect(report[1]).toBe(`  options: defaults (no ${file})`);
+    expect(report[2]).toBe(`  warning: ${listed.options.warning}`);
+
+    let stdout = '';
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        stdout += String(chunk);
+        callback();
+      },
+    });
+    const typedIn = path.join(linked, 'common');
+    const status = cliMain(['list'], {
+      invokedFolder: typedIn,
+      cwd: typedIn,
+      stdout: stream,
+      stderr: stream,
+    });
+    expect(status).toBe(0);
+    expect(stdout.split('\n').slice(1, 3)).toEqual(report.slice(1, 3));
+  });
+
   it('print the options file and no warning when both checkouts hold the same file (control)', () => {
     const { main, linked } = repoWithLinkedWorktree();
     const file = writeOptions(main, '{"layout":"in-repo"}\n');
@@ -176,5 +212,11 @@ describe('create and remove from a linked worktree', () => {
     const report = formatReport(created).split('\n');
     expect(report[1]).toBe(`  options: ${file}`);
     expect(report.some((line) => line.includes('warning:'))).toBe(false);
+
+    const listed = listWorktrees(linked);
+    expect(listed.options).toEqual({ file, exists: true });
+    const listReport = formatListReport(listed).split('\n');
+    expect(listReport[1]).toBe(`  options: ${file}`);
+    expect(listReport.some((line) => line.includes('warning:'))).toBe(false);
   });
 });
