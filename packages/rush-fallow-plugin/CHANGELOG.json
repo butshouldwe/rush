@@ -2,6 +2,26 @@
   "name": "@butshouldwe/rush-fallow-plugin",
   "entries": [
     {
+      "version": "0.6.0",
+      "tag": "@butshouldwe/rush-fallow-plugin_v0.6.0",
+      "date": "Mon, 14 Dec 2026 19:40:54 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Under --base, run a project pass only in a project that holds a file the change touches: the commits since the merge base, staged and unstaged edits, untracked files, and both paths of a rename. A project pass reports dependency hygiene only, and fallow's audit reports those findings only when the change touches a file in that project, so the skipped passes had nothing to report. A change only to repo-wide files, such as the root fallow config or a lockfile, runs no project pass. The root pass still runs over the whole repository. Changed files no Rush project holds are listed on the console and in monorepo.md, and monorepo.json gains base.scope. Under --base, a degraded analysis that only an untouched project's pass would report, such as its missing node_modules, is no longer reported; a run without --base still reports it."
+          },
+          {
+            "comment": "Add --stall-timeout (default 120 s): a pooled Fallow run whose whole process tree makes no progress for that long, with no CPU used, no process started or exited, and none running or waiting on a device, is killed with its tree and started once more, and stderr names it. A second stall fails the scan with FALLOW_RUSH_TIMEOUT. A run that is slow but alive, in Fallow or in its git child, is left alone. 0 turns the watch off; it does nothing on Windows. A mitigation for a Fallow --base pass that deadlocks on macOS and otherwise waits out --pass-timeout."
+          }
+        ],
+        "patch": [
+          {
+            "comment": "List degraded project passes before the root pass on stderr, and say in the first line how many places are in project passes and how many in the root pass. A large repository's root pass carries dozens of notes on its own config on every run, so a project whose own analysis was degraded fell past the ten lines shown and was reported only in monorepo.md. The report and monorepo.json keep their order."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.5.0",
       "tag": "@butshouldwe/rush-fallow-plugin_v0.5.0",
       "date": "Sat, 12 Dec 2026 03:56:22 GMT",
