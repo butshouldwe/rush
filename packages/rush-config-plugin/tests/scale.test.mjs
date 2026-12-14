@@ -5,77 +5,10 @@
 import { expect, test, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createClient } from '../dist/index.js';
 import * as json from '../dist/json.js';
 import { ReadContext } from '../dist/read-context.js';
-import { doc, fixture, saveRegistry, registry, scratch } from './support.mjs';
+import { countFs, registry, saveRegistry, workspace } from './support.mjs';
 
-const counted = [
-  'readFileSync',
-  'openSync',
-  'realpathSync',
-  'lstatSync',
-  'statSync',
-  'readdirSync',
-];
-
-/**
- * Runs `operation` while counting synchronous fs calls: `total`, `calls` per function, and
- * `manifestReads`, which counts readFileSync per package.json.
- */
-async function countFs(root, operation) {
-  const originals = Object.fromEntries(counted.map((name) => [name, fs[name]]));
-  const counts = { total: 0, calls: {}, manifestReads: new Map() };
-  for (const name of counted) {
-    const original = originals[name];
-    counts.calls[name] = 0;
-    const wrapped = function (...args) {
-      counts.total++;
-      counts.calls[name]++;
-      const file = String(args[0]);
-      if (name === 'readFileSync' && file.startsWith(root) && file.endsWith('/package.json'))
-        counts.manifestReads.set(file, (counts.manifestReads.get(file) ?? 0) + 1);
-      return Reflect.apply(original, this, args);
-    };
-    if (original.native) wrapped.native = original.native;
-    fs[name] = wrapped;
-  }
-  try {
-    await operation();
-  } finally {
-    for (const name of counted) fs[name] = originals[name];
-  }
-  return counts;
-}
-
-/** `projects` projects × `domains` domains, each document inheriting a project-local base. */
-function workspace(projects, domains) {
-  const f = fixture({ root: fs.realpathSync(scratch()) });
-  const entries = Array.from({ length: projects }, (_, i) => ({
-    packageName: `@example/p${i}`,
-    projectFolder: `apps/p${i}`,
-  }));
-  f.put('rush.json', { projects: entries });
-  const reg = registry(f);
-  reg.domains = Array.from({ length: domains }, (_, d) => ({
-    ...reg.domains[0],
-    name: `tool${d}`,
-    projectFile: `config/tool${d}.json`,
-  }));
-  saveRegistry(f, reg);
-  for (const { packageName, projectFolder } of entries) {
-    f.put(`${projectFolder}/package.json`, { name: packageName, version: '1.0.0' });
-    for (let d = 0; d < domains; d++) {
-      const domain = `tool${d}`;
-      f.put(`${projectFolder}/config/base${d}.json`, { ...doc({ channel: 'base' }), domain });
-      f.put(`${projectFolder}/config/tool${d}.json`, {
-        ...doc({ addons: ['local'] }, { extends: `./base${d}.json` }),
-        domain,
-      });
-    }
-  }
-  return { ...f, client: createClient({ root: f.root }) };
-}
 const edit = (value) => ({
   requestVersion: 1,
   edits: [
@@ -100,6 +33,32 @@ async function countSchemaWork(root, operation) {
     parse.mockRestore();
   }
 }
+
+// Nearly every project lacks a given domain's document, so a pass of gets asks about a missing
+// path once per project. With no candidate staged, nothing can stand there, so the path is not
+// resolved: resolving it walked its ancestors twice per get.
+test("a get of a project with no document does not resolve the document's missing path", async () => {
+  const f = workspace(1, 1);
+  const reg = registry(f);
+  reg.domains.push({ ...reg.domains[0], name: 'absent', projectFile: 'config/absent.json' });
+  saveRegistry(f, reg);
+  const original = fs.realpathSync;
+  const resolved = [];
+  const wrapped = function (...args) {
+    resolved.push(String(args[0]));
+    return Reflect.apply(original, this, args);
+  };
+  wrapped.native = original.native;
+  fs.realpathSync = wrapped;
+  try {
+    const result = await f.client.get({ project: '@example/p0', domain: 'absent', optional: true });
+    expect(result.absent).toBe(true);
+  } finally {
+    fs.realpathSync = original;
+  }
+  expect(resolved).not.toContain(path.join(f.root, 'apps/p0/config/absent.json'));
+  expect(resolved).not.toContain(path.join(f.root, 'apps/p0/config'));
+});
 
 test('validate reads shared schemas for every project but parses each only once', async () => {
   const f = workspace(2, 1);

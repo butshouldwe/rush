@@ -314,7 +314,8 @@ export class ReadContext {
       this.observePath(real);
       return real;
     } catch (error) {
-      if (missing(error)) {
+      // Only a staged candidate can stand where the file system has nothing.
+      if (missing(error) && this.candidates.size > 0) {
         const prospective = physicalFuture(file);
         if (this.virtual(prospective)) {
           this.observePath(prospective);
@@ -330,7 +331,10 @@ export class ReadContext {
     try {
       return fs.lstatSync(file);
     } catch (error) {
-      if (!missing(error)) throw error;
+      // A missing path can stand only for a staged candidate behind a linked ancestor, which
+      // `realpath` finds. With nothing staged, as in every get, it would walk the ancestors
+      // twice to report the same absence.
+      if (!missing(error) || this.candidates.size === 0) throw error;
       const real = this.realpath(file);
       return this.virtual(real) ?? fs.lstatSync(file);
     }

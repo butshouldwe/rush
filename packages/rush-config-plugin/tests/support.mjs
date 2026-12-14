@@ -103,3 +103,70 @@ export function cli(f, args, options = {}) {
   });
   return { status: result.status, envelope: JSON.parse(result.stdout), stderr: result.stderr };
 }
+
+const counted = [
+  'readFileSync',
+  'openSync',
+  'realpathSync',
+  'lstatSync',
+  'statSync',
+  'readdirSync',
+];
+
+/**
+ * Runs `operation` while counting synchronous fs calls: `total`, `calls` per function, and
+ * `manifestReads`, which counts readFileSync per package.json.
+ */
+export async function countFs(root, operation) {
+  const originals = Object.fromEntries(counted.map((name) => [name, fs[name]]));
+  const counts = { total: 0, calls: {}, manifestReads: new Map() };
+  for (const name of counted) {
+    const original = originals[name];
+    counts.calls[name] = 0;
+    const wrapped = function (...args) {
+      counts.total++;
+      counts.calls[name]++;
+      const file = String(args[0]);
+      if (name === 'readFileSync' && file.startsWith(root) && file.endsWith('/package.json'))
+        counts.manifestReads.set(file, (counts.manifestReads.get(file) ?? 0) + 1);
+      return Reflect.apply(original, this, args);
+    };
+    if (original.native) wrapped.native = original.native;
+    fs[name] = wrapped;
+  }
+  try {
+    await operation();
+  } finally {
+    for (const name of counted) fs[name] = originals[name];
+  }
+  return counts;
+}
+
+/** `projects` projects × `domains` domains, each document inheriting a project-local base. */
+export function workspace(projects, domains) {
+  const f = fixture({ root: fs.realpathSync(scratch()) });
+  const entries = Array.from({ length: projects }, (_, i) => ({
+    packageName: `@example/p${i}`,
+    projectFolder: `apps/p${i}`,
+  }));
+  f.put('rush.json', { projects: entries });
+  const reg = registry(f);
+  reg.domains = Array.from({ length: domains }, (_, d) => ({
+    ...reg.domains[0],
+    name: `tool${d}`,
+    projectFile: `config/tool${d}.json`,
+  }));
+  saveRegistry(f, reg);
+  for (const { packageName, projectFolder } of entries) {
+    f.put(`${projectFolder}/package.json`, { name: packageName, version: '1.0.0' });
+    for (let d = 0; d < domains; d++) {
+      const domain = `tool${d}`;
+      f.put(`${projectFolder}/config/base${d}.json`, { ...doc({ channel: 'base' }), domain });
+      f.put(`${projectFolder}/config/tool${d}.json`, {
+        ...doc({ addons: ['local'] }, { extends: `./base${d}.json` }),
+        domain,
+      });
+    }
+  }
+  return { ...f, client: createClient({ root: f.root }) };
+}
