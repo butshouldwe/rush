@@ -23,7 +23,13 @@
       "name": "docs-site",
       "version": "1.0.0",
       "purl": "pkg:npm/docs-site@1.0.0",
-      "bom-ref": "pkg:npm/docs-site@1.0.0"
+      "bom-ref": "pkg:npm/docs-site@1.0.0",
+      "properties": [
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "unknown"
+        }
+      ]
     },
     "properties": [
       {
@@ -55,6 +61,10 @@
         {
           "name": "sbom-rush:workspace-project",
           "value": "true"
+        },
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "unknown"
         }
       ]
     }

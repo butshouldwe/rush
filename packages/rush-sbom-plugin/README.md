@@ -190,7 +190,12 @@ The lockfile closure is the walk that starts at the importer of every project
 the deploy's `extractor-metadata.json` lists, follows that importer's
 `dependencies` and `optionalDependencies` (plus `devDependencies` when the
 scenario ships them) through the lockfile's `snapshots`, and from there every
-dependency each snapshot records. A deployed package in the closure is
+dependency each snapshot records. A dependency the scenario's `projectSettings`
+excludes from a project (`dependenciesToExclude`, less any name
+`additionalDependenciesToInclude` puts back) is not followed from that project,
+since `rush deploy` does not follow it either; a `scenario:` note lists each
+one. As in Rush, a pattern's `*` matches any run of characters and the
+filters apply to the dependencies the project itself declares. A deployed package in the closure is
 described as the closure reached it; a deployed package outside the closure is
 described from its own lockfile entry. Each `name@version` the deploy holds
 becomes one component:
@@ -219,12 +224,15 @@ becomes one component:
   `sbom-rush:workspace-project`, with the version, license (declared, as
   above) and description read from their deployed `package.json`. The main project is the root
   (`metadata.component`). `link:` edges between shipped projects become
-  dependency edges.
+  dependency edges, and so does a registry package's `link:` to a shipped
+  project: pnpm writes one when it resolves a peer dependency to a workspace
+  project.
 
 Dependency edges are the links the deploy has on disk, since those are what
 Node resolves in it. A link in a package's own folder of pnpm's store
 (`.pnpm/<dir>/node_modules/<name>`) is an edge from that package, and a link in
-a shipped project's `node_modules` is an edge from that project. A package
+a shipped project's `node_modules` is an edge from that project, to the package
+or shipped project the link points at. A package
 folder bundled inside another package's `node_modules` is an edge from that
 package. Edges between shipped projects come from the lockfile's `link:`
 entries. A lockfile edge the deploy has no link for gives no edge, and a link
@@ -244,8 +252,9 @@ others are classed below.
 Anything the reader cannot describe as a registry package fails the scenario,
 naming the importer and the lockfile key: a missing `snapshots` or `packages`
 entry, a git, directory or local-tarball resolution, a missing or unusable
-integrity, a non-semver version, or a `link:` to a project the deploy did not
-ship. So does a deployed `name@version` the lockfile does not list at all: it
+integrity, a non-semver version, a `link:` to a project the deploy did not
+ship (unless the scenario excludes it, as above), or a `link:` to a folder that
+is not a workspace project. So does a deployed `name@version` the lockfile does not list at all: it
 cannot have come from this install, so the deploy is older than the lockfile
 (run `rush install` and `rush deploy` again).
 
@@ -284,9 +293,11 @@ output does not depend on the machine's locale.
 Every SBOM must pass the same acceptance gate: **every project listed in the
 deploy's `extractor-metadata.json` appears in the SBOM.** Generation is
 followed by a hard validation gate (ajv against the vendored official
-CycloneDX 1.6 schema) and an informational NTIA minimum-elements report
-(neither the lockfile nor the deployed manifests record a supplier; the gap
-is reported, not fatal). Extractor project paths must remain beneath the
+CycloneDX 1.6 schema) and an informational NTIA minimum-elements report: a
+gap is reported, not fatal. Each element is checked on every component, the
+root included, since NTIA's data fields "apply to each component"; the
+supplier report counts the components that name one (see
+[Suppliers](#suppliers)). Extractor project paths must remain beneath the
 deploy folder both lexically and after symlink resolution.
 
 Every SBOM says how it was made: scenario, deployed project, git SHA,
@@ -294,7 +305,8 @@ generator, and tool version are stamped into `metadata`. The stamp uses the
 `sbom-rush:` property namespace (`sbom-rush:scenario`,
 `sbom-rush:main-project`, `sbom-rush:git-sha`, `sbom-rush:generator`,
 `sbom-rush:subspace` in a repo with subspaces, plus
-`sbom-rush:workspace-project` on workspace components and
+`sbom-rush:workspace-project` on workspace components,
+`sbom-rush:supplier-source` on every component, and
 `sbom-rush:deploy-reach` on deployed packages outside the lockfile closure) - CycloneDX
 `properties` are open name/value pairs; this namespace is documented here
 rather than registered in the official taxonomy.
@@ -302,6 +314,46 @@ rather than registered in the official taxonomy.
 Each shipped project's version is read from its deployed manifest and must
 match the workspace manifest of the same project; a mismatch means the deploy
 output is stale and fails with a request to re-run `rush deploy`.
+
+### Suppliers
+
+NTIA's minimum elements give every component a supplier name, "the name of
+an entity that creates, defines, and identifies components". Neither the
+lockfile nor `extractor-metadata.json` records one, so each component's
+`supplier` comes from the first of these that names it, and
+`sbom-rush:supplier-source` says which:
+
+| `sbom-rush:supplier-source` | Where the name comes from |
+|---|---|
+| `config` | The repo's settings (below): the package's exact name, then its `@scope/*`, and for a shipped workspace project `workspaceSupplier`. |
+| `author` | The deployed `package.json` `author`, read as npm reads it: an object's `name`, or the text of a string before its `<email>` or `(url)`. |
+| `repository` | The owner of the deployed `package.json` `repository` on GitHub, GitLab, Bitbucket or SourceHut, read as npm's hosted-git-info reads it (the `owner/repo` shorthand, a `github:`, `gitlab:`, `bitbucket:` or `sourcehut:` shortcut, or a URL on one of those hosts). The supplier is the owner, with its host page as `url`. |
+| `unknown` | None of these. The component has no `supplier`, so the NTIA report counts it as a gap and says how many are marked unknown. |
+
+The root's supplier is also `metadata.supplier`, CycloneDX's supplier of
+"the component that the BOM describes". An author's email and URL are not
+copied.
+
+The settings live where Rush keeps a plugin's options,
+`common/config/rush-plugins/rush-sbom-plugin.json` (comments allowed), and the
+standalone `sbom-rush` bin reads the same file:
+
+```jsonc
+{
+  // The supplier of every shipped workspace project.
+  "workspaceSupplier": "Example Corp",
+  // Suppliers by package name: an exact name, or a whole scope.
+  "suppliers": {
+    "@example/*": "Example Corp",
+    "left-pad": "Left Pad Maintainers"
+  }
+}
+```
+
+Both keys are optional. A key that is neither a package name nor `@scope/*`
+(a bare `*`, say, which would name every package's supplier without reading
+it), an empty name or an unknown key is a usage error naming the file (exit
+2).
 
 ### Binding to the deployment
 

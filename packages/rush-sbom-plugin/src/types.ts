@@ -61,6 +61,14 @@ export interface RushRepo {
   projects: RushProject[];
 }
 
+/** The dependency filters a scenario's `projectSettings` entry sets for one project. */
+export interface DependencyFilter {
+  /** `dependenciesToExclude`: package names, where `*` matches any run of characters. */
+  exclude: readonly string[];
+  /** `additionalDependenciesToInclude`: names put back after the exclusions. */
+  include: readonly string[];
+}
+
 /** One rush deploy scenario (deploy-<name>.json). */
 export interface DeployScenario {
   name: string;
@@ -68,6 +76,8 @@ export interface DeployScenario {
   configPath: string;
   deploymentProjectNames: string[];
   includeDevDependencies: boolean;
+  /** The `projectSettings` dependency filters, by project name. */
+  dependencyFilters?: ReadonlyMap<string, DependencyFilter>;
   /** Absolute path to the deploy output folder, once resolved. */
   targetFolder?: string;
 }

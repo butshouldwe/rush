@@ -10,8 +10,9 @@ import {
   type WorkspaceProjectInfo,
 } from './lockfileBom.js';
 import { attestDeploy, GENERATOR, type DeployLink } from './deployBom.js';
+import type { SupplierConfig } from './supplier.js';
 import { assertDeployContained } from './scenarios.js';
-import { packageKey, packageNameOf } from './identity.js';
+import { packageKey, packageNameOf, registryVersionOf } from './identity.js';
 import { compareOrdinal } from './order.js';
 import { optionalPeerClause, unboundReasons, type UnboundContext } from './unbound.js';
 
@@ -53,6 +54,8 @@ export function shippedProjectInfos(
       version?: unknown;
       license?: unknown;
       description?: unknown;
+      author?: unknown;
+      repository?: unknown;
       dependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
       optionalDependencies?: Record<string, string>;
@@ -95,6 +98,8 @@ export function shippedProjectInfos(
       ...(typeof pkg.description === 'string' && pkg.description.length > 0
         ? { description: pkg.description }
         : {}),
+      ...(pkg.author === undefined ? {} : { author: pkg.author }),
+      ...(pkg.repository === undefined ? {} : { repository: pkg.repository }),
     };
   });
 }
@@ -323,15 +328,22 @@ function bracketed(notes: readonly string[]): string {
  * Require a root's manifest identity to match where the root sits: the folder
  * names the package (`node_modules/<name>`), and inside pnpm's virtual store
  * (`.pnpm/<dir>/node_modules/<name>`) `<dir>` starts with the encoded
- * `name@version`, followed by the end of the name or a peer suffix.
+ * `name@version`, followed by the end of the name or a peer suffix. `version`
+ * is the registry form ({@link registryVersionOf}); `declared`, the manifest's
+ * own text, is what a refusal names.
  */
-function assertIdentityMatchesPath(root: string, name: string, version: string): void {
+function assertIdentityMatchesPath(
+  root: string,
+  name: string,
+  version: string,
+  declared = version,
+): void {
   const segments = root.split('/');
   const nameSegments = name.split('/').length;
   const folder = segments.slice(-(nameSegments + 1));
   if (folder[0] !== 'node_modules' || folder.slice(1).join('/') !== name) {
     throw new Error(
-      `deployed package root ${root} declares ${name}@${version}, which does not match its path`,
+      `deployed package root ${root} declares ${name}@${declared}, which does not match its path`,
     );
   }
   const storeIndex = segments.length - (nameSegments + 3);
@@ -341,7 +353,7 @@ function assertIdentityMatchesPath(root: string, name: string, version: string):
     const next = dir.charAt(prefix.length);
     if (!dir.startsWith(prefix) || !['', '_', '('].includes(next)) {
       throw new Error(
-        `deployed package root ${root} declares ${name}@${version}, which does not match its ` +
+        `deployed package root ${root} declares ${name}@${declared}, which does not match its ` +
           `store folder ${dir}`,
       );
     }
@@ -399,10 +411,11 @@ function deployedPackageInventory(
         `deployed package root ${root} has a manifest without a non-empty string name and version`,
       );
     }
-    assertIdentityMatchesPath(root, pkg.name, pkg.version);
+    const version = registryVersionOf(pkg.version);
+    assertIdentityMatchesPath(root, pkg.name, version, pkg.version);
     // Two roots may declare the same name@version: pnpm deploys one copy per
     // peer resolution (`name@version_peer...`). Each already matched its path.
-    const key = packageKey(pkg.name, pkg.version);
+    const key = packageKey(pkg.name, version);
     inventory.add(key);
     rootsByKey.set(key, [...(rootsByKey.get(key) ?? []), root]);
   }
@@ -531,6 +544,7 @@ export function generateSbom(
   scenario: DeployScenario,
   targetFolder: string,
   meta: ExtractorMetadata,
+  options: { suppliers?: SupplierConfig } = {},
 ): GenerateOutcome {
   const refusal = packageManagerRefusal(repo);
   if (refusal) throw new Error(refusal);
@@ -566,12 +580,17 @@ export function generateSbom(
   );
   const deployed = inventory.keys;
   const lockfile = readWorkspaceLockfile(repo, subspace);
-  const { bom: closure, skippedOptional } = buildLockfileBom({
+  const {
+    bom: closure,
+    skippedOptional,
+    excludedByScenario,
+  } = buildLockfileBom({
     lockfile,
     mainProject,
     projects: shippedImporters(repo, projects, rushWorkspaceRoot(repo, subspace)),
     includeDevDependencies: scenario.includeDevDependencies,
     deployed,
+    ...(scenario.dependencyFilters ? { dependencyFilters: scenario.dependencyFilters } : {}),
   });
   const unbound: UnboundContext = {
     lockfile,
@@ -582,6 +601,15 @@ export function generateSbom(
       ? path.relative(repo.rushJsonFolder, scenario.configPath).split(path.sep).join('/')
       : scenario.configPath,
   };
+  if (excludedByScenario.length > 0) {
+    notes.push(
+      `scenario: ${unbound.scenarioFile} excludes ${excludedByScenario.length} declared ` +
+        `dependenc${excludedByScenario.length === 1 ? 'y' : 'ies'} with dependenciesToExclude, so ` +
+        `rush deploy did not follow ${excludedByScenario.length === 1 ? 'it' : 'them'} and the ` +
+        `SBOM leaves ${excludedByScenario.length === 1 ? 'it' : 'them'} out: ` +
+        listFirst(excludedByScenario),
+    );
+  }
   if (skippedOptional.length > 0) {
     const bound = new Set([...attestedKeys(closure)].filter((key) => deployed.has(key)));
     const peers = optionalPeerClause(unbound, bound, new Set(skippedOptional));
@@ -602,6 +630,7 @@ export function generateSbom(
       projects: shipped,
       deploy: unbound,
       linkOnDisk: linkOnDisk(targetFolder),
+      ...(options.suppliers ? { suppliers: options.suppliers } : {}),
     });
   } catch (err) {
     throw new Error(`${err instanceof Error ? err.message : String(err)}${bracketed(notes)}`, {

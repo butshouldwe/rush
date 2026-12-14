@@ -113,9 +113,26 @@ export function ntiaMinimumElements(bom: unknown): NtiaReport {
     return typeof name === 'string' && name.length > 0;
   });
 
-  const supplierPresent =
-    hasSupplierName(metadata?.supplier) ||
-    components.some((component) => hasSupplierName(asRecord(component)?.supplier));
+  // NTIA's data fields "apply to each component", so every component needs a
+  // supplier name. The root's may be metadata.supplier, the supplier of the
+  // component the BOM describes.
+  const root = asRecord(metadata?.component);
+  const supplied = components.filter((component) => {
+    const record = asRecord(component);
+    return (
+      hasSupplierName(record?.supplier) ||
+      (record !== undefined && record === root && hasSupplierName(metadata?.supplier))
+    );
+  });
+  const unknownProvenance = components.filter(
+    (component) =>
+      !supplied.includes(component) &&
+      (asRecord(component)?.properties as unknown[] | undefined)?.some((property) => {
+        const record = asRecord(property);
+        return record?.name === 'sbom-rush:supplier-source' && record.value === 'unknown';
+      }),
+  ).length;
+  const supplierPresent = components.length > 0 && supplied.length === components.length;
   const authorPresent =
     toolEntries.some(hasToolIdentity) || authors.some(hasOrganizationalContactIdentity);
   const dependencyCount = Array.isArray(bomRecord?.dependencies)
@@ -126,9 +143,11 @@ export function ntiaMinimumElements(bom: unknown): NtiaReport {
     {
       field: 'Supplier name',
       present: supplierPresent,
-      detail: supplierPresent
-        ? 'supplier present on metadata or components'
-        : 'no supplier on metadata.component or any component (neither the lockfile nor the deployed manifests record one)',
+      detail:
+        `${supplied.length}/${components.length} components name a supplier` +
+        (unknownProvenance > 0
+          ? `; ${unknownProvenance} marked unknown provenance (sbom-rush:supplier-source)`
+          : ''),
     },
     {
       // c.name is typed as required, but a malformed/partial component from

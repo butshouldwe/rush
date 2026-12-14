@@ -38,6 +38,17 @@ export function npmPurl(fullName: string, version: string): string {
   return `pkg:npm/${encodedName}@${version}`;
 }
 
+/**
+ * The version the registry and the lockfile record for a manifest's
+ * `version`. npm's normalize-package-data cleans it with semver's `clean`,
+ * which drops surrounding whitespace and any leading `=` or `v`: a package
+ * whose tarball manifest says `v30.4.4` is published, locked and stored as
+ * 30.4.4. A deployed package root is read the same way.
+ */
+export function registryVersionOf(manifestVersion: string): string {
+  return manifestVersion.trim().replace(/^[=v]+/, '');
+}
+
 /** `name@version`, the inventory key compared between an SBOM and a deployment. */
 export function packageKey(fullName: string, version: string): string {
   return `${fullName}@${version}`;

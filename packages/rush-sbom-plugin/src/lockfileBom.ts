@@ -12,7 +12,7 @@ import {
 } from './lockfile.js';
 import { compareOrdinal } from './order.js';
 import { spdxLicenseIds } from './validate.js';
-import type { CdxBom, CdxComponent, CdxDependency } from './types.js';
+import type { CdxBom, CdxComponent, CdxDependency, DependencyFilter } from './types.js';
 
 /** What the SBOM needs to know about one shipped workspace project, read
  * from its manifest in the deploy folder. */
@@ -23,6 +23,9 @@ export interface WorkspaceProjectInfo {
   workspaceDependencies: string[];
   license?: string;
   description?: string;
+  /** The manifest's `author` and `repository`, as written, for its supplier. */
+  author?: unknown;
+  repository?: unknown;
 }
 
 /** A shipped project and the lockfile importer that describes it. */
@@ -39,6 +42,8 @@ export interface LockfileBomInput {
   includeDevDependencies: boolean;
   /** `name@version` of every package the deploy folder materialized. */
   deployed: ReadonlySet<string>;
+  /** The scenario's `projectSettings` dependency filters, by project name. */
+  dependencyFilters?: ReadonlyMap<string, DependencyFilter>;
 }
 
 export interface LockfileBom {
@@ -46,6 +51,24 @@ export interface LockfileBom {
   /** Optional packages in the lockfile closure that the deploy folder does
    * not hold, left out of the SBOM (`name@version`, ordinal order). */
   skippedOptional: string[];
+  /** Declared dependencies the scenario's `dependenciesToExclude` keeps rush
+   * deploy from following, as `<dependency> (of <project>)`, ordinal order. */
+  excludedByScenario: string[];
+}
+
+/**
+ * True when a project's scenario settings keep `rush deploy` from following
+ * its declared dependency `name`: a `dependenciesToExclude` pattern matches it
+ * (`*` matches any run of characters, the whole name must match) and
+ * `additionalDependenciesToInclude` does not name it again. Rush's extractor
+ * applies these filters to a workspace project's own dependencies only.
+ */
+export function isExcludedByScenario(filter: DependencyFilter | undefined, name: string): boolean {
+  if (!filter || filter.include.includes(name)) return false;
+  return filter.exclude.some((pattern) => {
+    const parts = pattern.split('*').map((part) => part.replaceAll(/[$()*+.?[\\\]^{|}]/g, '\\$&'));
+    return new RegExp(`^${parts.join('.*')}$`).test(name);
+  });
 }
 
 const WORKSPACE_PROPERTY = { name: 'sbom-rush:workspace-project', value: 'true' } as const;
@@ -252,9 +275,12 @@ const where = (reach: Reach): string =>
  * scenario ships them) through `snapshots`, and every reached snapshot's own
  * dependencies. Each `name@version` is one component, its hashes taken from
  * the `packages` entry's integrity; the dependency graph lists every edge a
- * snapshot records. `link:` references connect shipped workspace projects.
- * {@link describeRegistryPackage} describes each registry package, patches
- * included.
+ * snapshot records. `link:` references connect shipped workspace projects,
+ * from an importer or from a registry package (a peer dependency pnpm
+ * resolved to a workspace project, say). A dependency the scenario's
+ * `dependenciesToExclude` names is not followed from its project, as rush
+ * deploy does not follow it. {@link describeRegistryPackage} describes each
+ * registry package, patches included.
  *
  * This is the closure the lockfile describes, before anything is built:
  * lifecycle `pre-build`. `rush sbom` describes the deploy instead
@@ -269,7 +295,8 @@ const where = (reach: Reach): string =>
  * Anything this reader cannot describe as a registry package fails, naming
  * the importer and the lockfile key: a missing snapshot or `packages` entry,
  * a git, directory or local-tarball resolution, a missing integrity, a
- * non-semver version, or a `link:` to a project that did not ship.
+ * non-semver version, a `link:` to a project that did not ship, or a `link:`
+ * to a folder that is not a workspace project.
  */
 export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
   const { lockfile, projects } = input;
@@ -280,9 +307,12 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
   if (!main) throw new Error(`the main project ${input.mainProject} is not a shipped project`);
 
   // Importer edges: registry dependency paths, and links to shipped projects.
+  // A dependency the scenario excludes is not followed, as rush deploy does not.
   const importerEdges = new Map<string, Edge[]>();
   const workspaceEdges = new Map<string, Set<string>>();
+  const excluded: string[] = [];
   for (const project of projects) {
+    const filter = input.dependencyFilters?.get(project.name);
     const importer: LockfileImporter | undefined = Object.hasOwn(
       lockfile.importers,
       project.importerId,
@@ -296,10 +326,18 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
       );
     }
     const edges: Edge[] = [];
-    const links = new Set(project.workspaceDependencies.filter((name) => projectByName.has(name)));
+    const links = new Set(
+      project.workspaceDependencies.filter(
+        (name) => projectByName.has(name) && !isExcludedByScenario(filter, name),
+      ),
+    );
     for (const section of IMPORTER_SECTIONS) {
       if (section === 'devDependencies' && !input.includeDevDependencies) continue;
       for (const [alias, { version }] of Object.entries(importer[section] ?? {})) {
+        if (isExcludedByScenario(filter, alias)) {
+          excluded.push(`${alias} (of ${project.name})`);
+          continue;
+        }
         if (version.startsWith('link:')) {
           const target = path.posix.normalize(
             path.posix.join(project.importerId, version.slice('link:'.length)),
@@ -323,9 +361,32 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
     workspaceEdges.set(project.name, links);
   }
 
+  // A snapshot's `link:` reference: the shipped project it names. pnpm writes
+  // it relative to the lockfile's folder, the base of the importer ids too
+  // (createNodeIdForLinkedLocalPkg in pnpm's dependency resolver).
+  const linkedFromSnapshot = (
+    dependencyPath: string,
+    from: Reach,
+    alias: string,
+    reference: string,
+  ): ShippedImporter => {
+    const target = path.posix.normalize(reference.slice('link:'.length));
+    const linked = projectByImporter.get(target);
+    if (linked) return linked;
+    throw new Error(
+      Object.hasOwn(lockfile.importers, target)
+        ? `${file}: "${dependencyPath}" (${where(from)}) links "${alias}" to the workspace ` +
+            `project "${target}", which is not a project extractor-metadata.json lists as ` +
+            `shipped - re-run \`rush deploy\``
+        : `${file}: "${dependencyPath}" (${where(from)}) depends on "${alias}" through ` +
+            `"${reference}", a local folder rather than a registry package or a workspace project`,
+    );
+  };
+
   // Walk every reachable dependency path once, recording how it was reached.
   const reached = new Map<string, Reach>();
   const snapshotEdges = new Map<string, Edge[]>();
+  const snapshotLinks = new Map<string, Set<ShippedImporter>>();
   const queue: string[] = [];
   const reach = (edge: Edge, from: Reach): void => {
     if (reached.has(edge.target)) return;
@@ -347,6 +408,7 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
       throw new Error(`${file} has no snapshot "${dependencyPath}" for ${where(from)}`);
     }
     const edges: Edge[] = [];
+    const links = new Set<ShippedImporter>();
     for (const [section, optional] of [
       ['dependencies', false],
       ['optionalDependencies', true],
@@ -354,15 +416,14 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
       for (const [alias, reference] of Object.entries(snapshot[section] ?? {})) {
         const target = dependencyPathOf(reference, alias);
         if (target === undefined) {
-          throw new Error(
-            `${file}: "${dependencyPath}" (${where(from)}) depends on "${alias}" through ` +
-              `"${reference}", a local folder rather than a registry package`,
-          );
+          links.add(linkedFromSnapshot(dependencyPath, from, alias, reference));
+          continue;
         }
         edges.push({ target, alias, optional });
       }
     }
     snapshotEdges.set(dependencyPath, edges);
+    snapshotLinks.set(dependencyPath, links);
     for (const edge of edges) {
       reach(edge, { importer: from.importer, parent: dependencyPath, alias: edge.alias });
     }
@@ -457,6 +518,9 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
     edgesOf(node.ref);
     for (const dependencyPath of node.dependencyPaths) {
       for (const edge of snapshotEdges.get(dependencyPath)!) addEdge(node.ref, edge);
+      for (const linked of snapshotLinks.get(dependencyPath)!) {
+        edgesOf(node.ref).add(npmPurl(linked.name, linked.version));
+      }
     }
   }
 
@@ -484,6 +548,7 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
       dependencies,
     },
     skippedOptional: [...skipped].toSorted(compareOrdinal),
+    excludedByScenario: [...new Set(excluded)].toSorted(compareOrdinal),
   };
 }
 

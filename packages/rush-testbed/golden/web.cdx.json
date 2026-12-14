@@ -23,7 +23,13 @@
       "name": "web-app",
       "version": "1.0.0",
       "purl": "pkg:npm/web-app@1.0.0",
-      "bom-ref": "pkg:npm/web-app@1.0.0"
+      "bom-ref": "pkg:npm/web-app@1.0.0",
+      "properties": [
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "unknown"
+        }
+      ]
     },
     "properties": [
       {
@@ -56,6 +62,10 @@
         {
           "name": "sbom-rush:workspace-project",
           "value": "true"
+        },
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "unknown"
         }
       ]
     },
@@ -84,6 +94,18 @@
             "id": "MIT",
             "acknowledgement": "declared"
           }
+        }
+      ],
+      "supplier": {
+        "name": "nodelib",
+        "url": [
+          "https://github.com/nodelib"
+        ]
+      },
+      "properties": [
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "repository"
         }
       ]
     },
@@ -118,6 +140,10 @@
         {
           "name": "sbom-rush:pnpm-patch-hash",
           "value": "e431288f66422d5d4effc6f62678cc1229f52b776b5b5892a6cca651a68164ac"
+        },
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "author"
         }
       ],
       "licenses": [
@@ -127,7 +153,10 @@
             "acknowledgement": "declared"
           }
         }
-      ]
+      ],
+      "supplier": {
+        "name": "Luke Edwards"
+      }
     },
     {
       "type": "library",
@@ -139,6 +168,10 @@
         {
           "name": "sbom-rush:workspace-project",
           "value": "true"
+        },
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "unknown"
         }
       ]
     },
@@ -152,6 +185,10 @@
         {
           "name": "sbom-rush:workspace-project",
           "value": "true"
+        },
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "unknown"
         }
       ]
     },
@@ -174,6 +211,15 @@
             "acknowledgement": "declared"
           }
         }
+      ],
+      "supplier": {
+        "name": "Luke Edwards"
+      },
+      "properties": [
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "author"
+        }
       ]
     },
     {
@@ -195,6 +241,18 @@
             "acknowledgement": "declared"
           }
         }
+      ],
+      "supplier": {
+        "name": "zeit",
+        "url": [
+          "https://github.com/zeit"
+        ]
+      },
+      "properties": [
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "repository"
+        }
       ]
     },
     {
@@ -215,6 +273,18 @@
             "id": "MIT",
             "acknowledgement": "declared"
           }
+        }
+      ],
+      "supplier": {
+        "name": "vercel",
+        "url": [
+          "https://github.com/vercel"
+        ]
+      },
+      "properties": [
+        {
+          "name": "sbom-rush:supplier-source",
+          "value": "repository"
         }
       ]
     }

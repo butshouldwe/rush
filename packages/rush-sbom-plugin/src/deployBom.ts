@@ -8,6 +8,7 @@ import {
   type WorkspaceProjectInfo,
 } from './lockfileBom.js';
 import { compareOrdinal } from './order.js';
+import { supplierOf, withSupplier, type SupplierConfig } from './supplier.js';
 import { explainExtra, folderOf, unboundReasons, type UnboundContext } from './unbound.js';
 import type { CdxBom, CdxComponent, CdxDependency, ExtractorMetadata } from './types.js';
 
@@ -29,6 +30,8 @@ export interface AttestInput {
   deploy: UnboundContext;
   /** True when a link the metadata lists is on disk and resolves to its target. */
   linkOnDisk: (link: DeployLink) => boolean;
+  /** The repo's supplier settings, if it has any. */
+  suppliers?: SupplierConfig;
 }
 
 export interface Attested {
@@ -71,7 +74,10 @@ function reachOf(deploy: UnboundContext, extra: ReadonlySet<string>): Map<string
  * A link belongs to the package or project whose `node_modules` folder holds
  * it: a link at `.pnpm/<dir>/node_modules/<name>` to the package root in that
  * same folder, a link at `<root>/node_modules/<name>` to that root, and a link
- * at `<project>/node_modules/<name>` to the project. A package root that is a
+ * at `<project>/node_modules/<name>` to the project. A link's target is a
+ * package root or a shipped project's folder, so a registry package that
+ * links a workspace project (a peer dependency pnpm resolved to it) has that
+ * edge. A package root that is a
  * real folder inside another root's or a project's `node_modules` (a bundled
  * or nested dependency) is an edge from that root or project. Links in pnpm's
  * hidden hoisting folder (`node_modules/.pnpm/node_modules`) and in a
@@ -100,12 +106,12 @@ function diskEdges(
       if (STORE_FOLDER.test(folder)) own(folder, ref);
     }
   }
+  const refByTarget = new Map(refByRoot);
   for (const project of projects) {
     const folder = normalized(project.path);
-    own(
-      folder === '.' || folder === '' ? 'node_modules' : `${folder}/node_modules`,
-      npmPurl(project.name, project.version),
-    );
+    const ref = npmPurl(project.name, project.version);
+    own(folder === '.' || folder === '' ? 'node_modules' : `${folder}/node_modules`, ref);
+    refByTarget.set(folder === '' ? '.' : folder, ref);
   }
 
   const edges = new Map<string, Set<string>>();
@@ -126,7 +132,7 @@ function diskEdges(
     compareOrdinal(a.linkPath, b.linkPath),
   );
   for (const link of links) {
-    const target = refByRoot.get(normalized(link.targetPath));
+    const target = refByTarget.get(normalized(link.targetPath));
     const owners = ownersByFolder.get(folderOf(normalized(link.linkPath)));
     if (target === undefined || owners === undefined) continue;
     if (!input.linkOnDisk(link)) {
@@ -154,6 +160,11 @@ function diskEdges(
  * Edges are the links the deploy has on disk ({@link diskEdges}), plus the
  * closure's edges between shipped projects. Closure packages the deploy does
  * not hold are left out, and a note names each under its class.
+ *
+ * Every component, the root included, gets its supplier ({@link supplierOf}):
+ * a package's from the repo's settings or its deployed package.json, a
+ * project's from the settings or its own manifest. The root's supplier is
+ * also `metadata.supplier`, the supplier of what the SBOM describes.
  */
 export function attestDeploy(input: AttestInput): Attested {
   const { closure, deploy, projects } = input;
@@ -186,9 +197,27 @@ export function attestDeploy(input: AttestInput): Attested {
   const reach = reachOf(deploy, extra);
   const pathsByKey = extra.size > 0 ? dependencyPathsByKey(deploy.lockfile) : new Map();
 
+  const projectByRef = new Map(
+    projects.map((project) => [npmPurl(project.name, project.version), project]),
+  );
+  const projectSupplier = (component: CdxComponent): CdxComponent => {
+    const project = projectByRef.get(component['bom-ref']!);
+    return withSupplier(
+      component,
+      supplierOf(
+        {
+          name: packageNameOf(component),
+          manifest: project ?? {},
+          workspaceProject: true,
+        },
+        input.suppliers,
+      ),
+    );
+  };
   const components = new Map<string, CdxComponent>();
   for (const component of closure.components ?? []) {
-    if (projectRefs.has(component['bom-ref']!)) components.set(component['bom-ref']!, component);
+    if (projectRefs.has(component['bom-ref']!))
+      components.set(component['bom-ref']!, projectSupplier(component));
   }
   const refOfKey = new Map<string, string>();
   const unlisted: string[] = [];
@@ -210,9 +239,10 @@ export function attestDeploy(input: AttestInput): Attested {
         `deployed at ${at}`,
       );
     }
-    const licenses = licensesOf(deploy.manifestOf(key).license);
+    const manifest = deploy.manifestOf(key);
+    const licenses = licensesOf(manifest.license);
     const reached = reach.get(key);
-    components.set(ref, {
+    const described: CdxComponent = {
       ...component,
       ...(licenses ? { licenses } : {}),
       ...(reached
@@ -223,7 +253,14 @@ export function attestDeploy(input: AttestInput): Attested {
             ],
           }
         : {}),
-    });
+    };
+    components.set(
+      ref,
+      withSupplier(
+        described,
+        supplierOf({ name, manifest, workspaceProject: false }, input.suppliers),
+      ),
+    );
   }
   if (unlisted.length > 0) {
     throw new Error(
@@ -270,10 +307,16 @@ export function attestDeploy(input: AttestInput): Attested {
     );
   }
 
+  const rootComponent = projectSupplier(root);
   return {
     bom: {
       ...closure,
-      metadata: { ...closure.metadata, lifecycles: [{ phase: 'post-build' }] },
+      metadata: {
+        ...closure.metadata,
+        lifecycles: [{ phase: 'post-build' }],
+        component: rootComponent,
+        ...(rootComponent.supplier ? { supplier: rootComponent.supplier } : {}),
+      },
       components: [...components.values()].toSorted((a, b) =>
         compareOrdinal(a['bom-ref']!, b['bom-ref']!),
       ),

@@ -11,6 +11,7 @@ import {
 import {
   buildLockfileBom,
   integrityHashes,
+  isExcludedByScenario,
   missingShippedProjects,
   type ShippedImporter,
 } from './lockfileBom.js';
@@ -540,6 +541,153 @@ function buildApp(lockfile: WorkspaceLockfile, deployed: string[] = ['app@1.0.0'
 
 const INTEGRITY = `sha512-${'A'.repeat(86)}==`;
 
+/** A registry package whose peer dependency pnpm resolved to a workspace
+ * project, as pnpm writes it: the snapshot's peer suffix and its `link:` are
+ * relative to the lockfile's folder, the importer's own `link:` to the importer.
+ * The app sits one folder deeper than the lockfile, so the two bases differ. */
+const PLUGIN_PATH = '@example/peer-plugin@3.0.0(@example/peer-host@..+..+projects+peer-host)';
+const APP: ShippedImporter = {
+  name: 'app',
+  version: '1.0.0',
+  importerId: '../../projects/apps/app',
+  workspaceDependencies: ['@example/peer-host'],
+};
+const HOST: ShippedImporter = {
+  name: '@example/peer-host',
+  version: '2.0.0',
+  importerId: '../../projects/peer-host',
+  workspaceDependencies: [],
+};
+
+function peerLink(
+  snapshotLink = 'link:../../projects/peer-host',
+  importerLinksHost = true,
+): { lockfile: WorkspaceLockfile } {
+  const text = dump({
+    lockfileVersion: '9.0',
+    importers: {
+      '../../projects/apps/app': {
+        dependencies: {
+          ...(importerLinksHost
+            ? {
+                '@example/peer-host': { specifier: 'workspace:*', version: 'link:../../peer-host' },
+              }
+            : {}),
+          '@example/peer-plugin': {
+            specifier: '^3.0.0',
+            version: PLUGIN_PATH.slice('@example/peer-plugin@'.length),
+          },
+        },
+      },
+      '../../projects/peer-host': {},
+    },
+    packages: {
+      '@example/peer-plugin@3.0.0': {
+        resolution: { integrity: INTEGRITY },
+        peerDependencies: { '@example/peer-host': '^2.0.0' },
+      },
+    },
+    snapshots: { [PLUGIN_PATH]: { dependencies: { '@example/peer-host': snapshotLink } } },
+  });
+  return { lockfile: parseLockfile(text, 'pnpm-lock.yaml') };
+}
+
+function buildPeerLink(
+  lockfile: WorkspaceLockfile,
+  projects: ShippedImporter[] = [APP, HOST],
+  dependencyFilters?: Map<string, { exclude: string[]; include: string[] }>,
+) {
+  return buildLockfileBom({
+    lockfile,
+    mainProject: 'app',
+    projects,
+    includeDevDependencies: false,
+    deployed: new Set(['app@1.0.0', '@example/peer-host@2.0.0', '@example/peer-plugin@3.0.0']),
+    ...(dependencyFilters ? { dependencyFilters } : {}),
+  });
+}
+
+describe('buildLockfileBom follows workspace links from registry packages', () => {
+  it('reads a snapshot link to a shipped project as an edge to it, from the lockfile folder', () => {
+    const { bom } = buildPeerLink(peerLink().lockfile);
+    expect(bom.components?.map((c) => c['bom-ref'])).toEqual([
+      'pkg:npm/%40example/peer-host@2.0.0',
+      'pkg:npm/%40example/peer-plugin@3.0.0',
+    ]);
+    expect(bom.dependencies).toEqual([
+      { ref: 'pkg:npm/%40example/peer-host@2.0.0', dependsOn: [] },
+      {
+        ref: 'pkg:npm/%40example/peer-plugin@3.0.0',
+        dependsOn: ['pkg:npm/%40example/peer-host@2.0.0'],
+      },
+      {
+        ref: 'pkg:npm/app@1.0.0',
+        dependsOn: ['pkg:npm/%40example/peer-host@2.0.0', 'pkg:npm/%40example/peer-plugin@3.0.0'],
+      },
+    ]);
+  });
+
+  it('names a snapshot link to a folder that is no workspace project as a local folder', () => {
+    expect(() => buildPeerLink(peerLink('link:../../vendor/peer-host').lockfile)).toThrow(
+      `"${PLUGIN_PATH}" (dependency "@example/peer-plugin" of importer "../../projects/apps/app") ` +
+        `depends on "@example/peer-host" through "link:../../vendor/peer-host", a local folder ` +
+        'rather than a registry package or a workspace project',
+    );
+  });
+});
+
+describe("buildLockfileBom applies the scenario's dependenciesToExclude, as rush deploy does", () => {
+  it.each([
+    ['*', '@example/peer-plugin', true],
+    ['@example/*', '@example/peer-plugin', true],
+    ['@example/*', 'example-plugin', false],
+    ['peer-plugin', '@example/peer-plugin', false],
+    ['@example/peer.plugin', '@example/peer-plugin', false],
+    ['@example/peer-*-host', '@example/peer--host', true],
+  ])('pattern %j %s %j', (pattern, name, expected) => {
+    expect(isExcludedByScenario({ exclude: [pattern], include: [] }, name)).toBe(expected);
+  });
+
+  it('puts back a name additionalDependenciesToInclude lists, and filters nothing without settings', () => {
+    expect(isExcludedByScenario({ exclude: ['*'], include: ['ms'] }, 'ms')).toBe(false);
+    expect(isExcludedByScenario(undefined, 'ms')).toBe(false);
+  });
+
+  it('follows neither a link nor a registry package the scenario excludes, and lists them', () => {
+    const { bom, excludedByScenario } = buildPeerLink(
+      peerLink().lockfile,
+      [{ ...APP, workspaceDependencies: [] }],
+      new Map([['app', { exclude: ['*'], include: [] }]]),
+    );
+    expect(bom.components).toEqual([]);
+    expect(bom.dependencies).toEqual([{ ref: 'pkg:npm/app@1.0.0', dependsOn: [] }]);
+    expect(excludedByScenario).toEqual([
+      '@example/peer-host (of app)',
+      '@example/peer-plugin (of app)',
+    ]);
+  });
+
+  it('still refuses that link when the scenario does not exclude it', () => {
+    expect(() =>
+      buildPeerLink(peerLink().lockfile, [{ ...APP, workspaceDependencies: [] }]),
+    ).toThrow(
+      /importer "\.\.\/\.\.\/projects\/apps\/app" links dependencies "@example\/peer-host" to "\.\.\/\.\.\/projects\/peer-host", which is not a project extractor-metadata\.json lists as shipped/,
+    );
+  });
+
+  it("applies one project's settings to that project only", () => {
+    const { bom, excludedByScenario } = buildPeerLink(
+      peerLink().lockfile,
+      [APP, HOST],
+      new Map([['@example/peer-host', { exclude: ['*'], include: [] }]]),
+    );
+    expect(excludedByScenario).toEqual([]);
+    expect(bom.components?.map((c) => c['bom-ref'])).toContain(
+      'pkg:npm/%40example/peer-plugin@3.0.0',
+    );
+  });
+});
+
 describe('buildLockfileBom refuses what it cannot describe, naming the importer and key', () => {
   it('accepts the synthetic baseline', () => {
     expect(buildApp(synthetic({})).bom.components?.map((c) => c['bom-ref'])).toEqual([
@@ -632,6 +780,16 @@ describe('buildLockfileBom refuses what it cannot describe, naming the importer 
     const lockfile = synthetic({ dependencies: { other: 'link:../other' } });
     expect(() => buildApp(lockfile)).toThrow(
       /links dependencies "other" to "\.\.\/\.\.\/projects\/other", which is not a project/,
+    );
+  });
+
+  it('refuses a snapshot link to a workspace project the deployment did not ship', () => {
+    const { lockfile } = peerLink(undefined, false);
+    expect(() => buildPeerLink(lockfile, [APP])).toThrow(
+      `pnpm-lock.yaml: "${PLUGIN_PATH}" (dependency "@example/peer-plugin" of importer ` +
+        `"../../projects/apps/app") links "@example/peer-host" to the workspace project ` +
+        `"../../projects/peer-host", which is not a project extractor-metadata.json lists as ` +
+        'shipped - re-run `rush deploy`',
     );
   });
 
