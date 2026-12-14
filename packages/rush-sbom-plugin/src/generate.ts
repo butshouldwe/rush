@@ -11,7 +11,7 @@ import {
 } from './lockfileBom.js';
 import { attestDeploy, GENERATOR, type DeployLink } from './deployBom.js';
 import { assertDeployContained } from './scenarios.js';
-import { packageKey, packageNameOf } from './identity.js';
+import { packageKey, packageNameOf, registryVersionOf } from './identity.js';
 import { compareOrdinal } from './order.js';
 import { optionalPeerClause, unboundReasons, type UnboundContext } from './unbound.js';
 
@@ -323,15 +323,22 @@ function bracketed(notes: readonly string[]): string {
  * Require a root's manifest identity to match where the root sits: the folder
  * names the package (`node_modules/<name>`), and inside pnpm's virtual store
  * (`.pnpm/<dir>/node_modules/<name>`) `<dir>` starts with the encoded
- * `name@version`, followed by the end of the name or a peer suffix.
+ * `name@version`, followed by the end of the name or a peer suffix. `version`
+ * is the registry form ({@link registryVersionOf}); `declared`, the manifest's
+ * own text, is what a refusal names.
  */
-function assertIdentityMatchesPath(root: string, name: string, version: string): void {
+function assertIdentityMatchesPath(
+  root: string,
+  name: string,
+  version: string,
+  declared = version,
+): void {
   const segments = root.split('/');
   const nameSegments = name.split('/').length;
   const folder = segments.slice(-(nameSegments + 1));
   if (folder[0] !== 'node_modules' || folder.slice(1).join('/') !== name) {
     throw new Error(
-      `deployed package root ${root} declares ${name}@${version}, which does not match its path`,
+      `deployed package root ${root} declares ${name}@${declared}, which does not match its path`,
     );
   }
   const storeIndex = segments.length - (nameSegments + 3);
@@ -341,7 +348,7 @@ function assertIdentityMatchesPath(root: string, name: string, version: string):
     const next = dir.charAt(prefix.length);
     if (!dir.startsWith(prefix) || !['', '_', '('].includes(next)) {
       throw new Error(
-        `deployed package root ${root} declares ${name}@${version}, which does not match its ` +
+        `deployed package root ${root} declares ${name}@${declared}, which does not match its ` +
           `store folder ${dir}`,
       );
     }
@@ -399,10 +406,11 @@ function deployedPackageInventory(
         `deployed package root ${root} has a manifest without a non-empty string name and version`,
       );
     }
-    assertIdentityMatchesPath(root, pkg.name, pkg.version);
+    const version = registryVersionOf(pkg.version);
+    assertIdentityMatchesPath(root, pkg.name, version, pkg.version);
     // Two roots may declare the same name@version: pnpm deploys one copy per
     // peer resolution (`name@version_peer...`). Each already matched its path.
-    const key = packageKey(pkg.name, pkg.version);
+    const key = packageKey(pkg.name, version);
     inventory.add(key);
     rootsByKey.set(key, [...(rootsByKey.get(key) ?? []), root]);
   }

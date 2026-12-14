@@ -524,6 +524,43 @@ describe('scoped packages end to end', () => {
       /deployed package root .*@example\/registry-dep declares @example\/registry-dep@2\.0\.1, which does not match its store folder/,
     );
   });
+
+  // A tarball manifest may carry a leading v or =; npm cleans it on publish, so
+  // the registry, the lockfile and the store folder all say 2.0.0.
+  it.each(['v2.0.0', '=2.0.0', ' v2.0.0 '])(
+    'reads a root whose manifest version is %j as the version npm records',
+    (declared) => {
+      const { deploy, scopedMeta } = scopedDeployment();
+      const registryDir = path.join(
+        deploy,
+        'common/temp/node_modules/.pnpm/@example+registry-dep@2.0.0/node_modules/@example/registry-dep',
+      );
+      fs.writeFileSync(
+        path.join(registryDir, 'package.json'),
+        JSON.stringify({ name: '@example/registry-dep', version: declared }),
+      );
+      const outcome = generateSbom(repo(), scopedScenario, deploy, scopedMeta);
+      const component = outcome.bom.components?.find((c) => c.name === 'registry-dep');
+      expect(component?.version).toBe('2.0.0');
+      expect(component?.purl).toBe('pkg:npm/%40example/registry-dep@2.0.0');
+      expect(componentRefs(outcome)).toContain('pkg:npm/%40example/registry-dep@2.0.0');
+    },
+  );
+
+  it('still refuses a v-prefixed manifest version that differs from its store folder, naming it as declared', () => {
+    const { deploy, scopedMeta } = scopedDeployment();
+    const registryDir = path.join(
+      deploy,
+      'common/temp/node_modules/.pnpm/@example+registry-dep@2.0.0/node_modules/@example/registry-dep',
+    );
+    fs.writeFileSync(
+      path.join(registryDir, 'package.json'),
+      JSON.stringify({ name: '@example/registry-dep', version: 'v2.0.1' }),
+    );
+    expect(() => generateSbom(repo(), scopedScenario, deploy, scopedMeta)).toThrow(
+      /declares @example\/registry-dep@v2\.0\.1, which does not match its store folder @example\+registry-dep@2\.0\.0/,
+    );
+  });
 });
 
 describe('deploy inventory: package roots from extractor-metadata.json and the disk', () => {
