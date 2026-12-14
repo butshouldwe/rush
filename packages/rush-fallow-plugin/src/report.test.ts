@@ -532,7 +532,15 @@ describe('markdown tables', () => {
 
   it('labels an introduced-only rollup with its merge base and the inherited counts', () => {
     const rollup = rollupWith([{ name: 'util-lib', folder: 'libs/util', findings: [finding()] }]);
-    rollup.base = { ref: 'origin/main', mergeBase: 'b'.repeat(40) };
+    rollup.base = {
+      ref: 'origin/main',
+      mergeBase: 'b'.repeat(40),
+      scope: {
+        changedFiles: 3,
+        projectPasses: ['util-lib'],
+        unclaimedFiles: ['common/config/rush/x.json', 'tools/run|`me`.js'],
+      },
+    };
     rollup.monorepo.accounting.rootPass = {
       total: 3,
       mapped: 1,
@@ -546,8 +554,18 @@ describe('markdown tables', () => {
     );
     expect(md).toContain('duplication and health are not computed');
     expect(md).toContain('root pass counted 3 (1 mapped, 0 unsupported, 2 inherited)');
+    expect(md).toContain(
+      'Project passes: 1 of 1 project(s), the ones whose folder holds one of the 3 changed file(s).',
+    );
+    // Changed files in no project are listed, as code, under their own heading.
+    const unclaimed = md.slice(md.indexOf('## Changed files in no project'));
+    expect(unclaimed).toContain('the root pass checks them and no project pass does');
+    expect(unclaimed).toContain('- `common/config/rush/x.json`');
+    // A backtick in the name widens the fence, so the name stays one code span.
+    expect(unclaimed).toContain('- ``tools/run|`me`.js``');
     rollup.base = null;
     expect(monorepoMarkdown(rollup)).not.toContain('Introduced only');
+    expect(monorepoMarkdown(rollup)).not.toContain('Changed files in no project');
   });
 
   it('sanitizes poisoned filenames in table cells and circular-dependency details', () => {

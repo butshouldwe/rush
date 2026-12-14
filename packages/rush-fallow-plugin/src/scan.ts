@@ -4,6 +4,7 @@ import path from 'node:path';
 import type * as Fallow from 'fallow/types';
 import { PROJECT_PASS_FILTER_ARGS } from './categories.js';
 import { FallowRushError } from './errors.js';
+import { compareOrdinal } from './order.js';
 import { fallowBin, fallowVersion } from './fallowBin.js';
 import { parseConcurrency, resolveNativeEngine, type NativeEngine } from './engine.js';
 import {
@@ -22,12 +23,14 @@ import {
 } from './rootPassConfig.js';
 import type {
   BaseComparison,
+  BaseScope,
   FallowAuditOutput,
   FallowCombinedOutput,
   FallowDeadCodeOutput,
   FallowEnvelope,
   FallowErrorOutput,
   Rollup,
+  RushProject,
   RushRepo,
 } from './types.js';
 
@@ -642,6 +645,125 @@ function resolveBase(exec: ProcessRunner, root: string, ref: string): BaseCompar
   return { ref, mergeBase };
 }
 
+/** The listings only read, so they start no fsmonitor hook; fallow runs its own git children
+ * with the same setting. */
+const NO_FSMONITOR = ['-c', 'core.fsmonitor=false'];
+
+/**
+ * What every changed-file listing shares: NUL-separated paths, relative to the Rush root and
+ * limited to it, both paths of a rename, and no external diff or colour from the user's config.
+ */
+const DIFF_NAMES = [
+  ...NO_FSMONITOR,
+  'diff',
+  '--name-only',
+  '-z',
+  '--no-renames',
+  '--relative',
+  '--no-ext-diff',
+  '--no-color',
+];
+
+/**
+ * The files an introduced-only run's change touches, relative to the Rush root and sorted. These
+ * are the sets fallow's own audit reads as changed: the commits since the merge base, the working
+ * tree against HEAD (staged and unstaged), and untracked files. Both paths of a rename are kept,
+ * so a file the change moves out of a project still counts for that project. A listing git cannot
+ * produce fails the run: without it no project pass can be skipped safely.
+ */
+export function changedFiles(exec: ProcessRunner, root: string, mergeBase: string): string[] {
+  const listings = [
+    [...DIFF_NAMES, mergeBase, 'HEAD', '--'],
+    [...DIFF_NAMES, 'HEAD', '--'],
+    [...NO_FSMONITOR, 'ls-files', '-z', '--others', '--exclude-standard'],
+  ];
+  const files = new Set<string>();
+  for (const args of listings) {
+    const result = exec('git', args, root);
+    if (result.error || result.status !== 0) {
+      const said = clip(result.stderr || result.error?.message || `exit ${String(result.status)}`);
+      throw new FallowRushError(
+        'FALLOW_RUSH_ENGINE_ERROR',
+        `git ${args.join(' ')} failed in ${root}, so the files this change touches are unknown and ` +
+          `no project pass could be chosen. No report was written. git: ${said}`,
+      );
+    }
+    for (const file of result.stdout.split('\0')) {
+      if (file !== '') files.add(file.replaceAll('\\', '/'));
+    }
+  }
+  return [...files].toSorted(compareOrdinal);
+}
+
+/** The Rush-root-relative folders a project's files can sit under: the folder rush.json names,
+ * and where it resolves to inside the repository when that is a link. A folder that does not
+ * resolve holds no file git lists, so it adds nothing. */
+function projectFolders(repo: RushRepo, realRoot: string, project: RushProject): string[] {
+  const declared = path.posix.normalize(project.projectFolder.replaceAll('\\', '/'));
+  const folders = [declared.replace(/\/+$/, '')];
+  try {
+    const resolved = path
+      .relative(realRoot, fs.realpathSync(path.resolve(repo.rushJsonFolder, project.projectFolder)))
+      .replaceAll('\\', '/');
+    if (
+      resolved !== '' &&
+      resolved !== '..' &&
+      !resolved.startsWith('../') &&
+      !path.isAbsolute(resolved)
+    ) {
+      folders.push(resolved);
+    }
+  } catch {
+    // Not there: nothing under it can have changed.
+  }
+  return [...new Set(folders)];
+}
+
+/**
+ * Which of the `selected` projects a change touches, and which changed files no project holds.
+ * A file counts for every project whose folder holds it, so a file in a nested project counts for
+ * the outer one too. A file in a project that `--project` left out is claimed, not unclaimed.
+ */
+export function baseScope(
+  repo: RushRepo,
+  selected: readonly RushProject[],
+  files: readonly string[],
+): BaseScope {
+  const realRoot = fs.realpathSync(repo.rushJsonFolder);
+  const folders = repo.projects.map((project) => ({
+    name: project.packageName,
+    folders: projectFolders(repo, realRoot, project),
+  }));
+  const touched = new Set<string>();
+  const unclaimedFiles: string[] = [];
+  for (const file of files) {
+    let claimed = false;
+    for (const { name, folders: under } of folders) {
+      if (under.some((folder) => file === folder || file.startsWith(`${folder}/`))) {
+        touched.add(name);
+        claimed = true;
+      }
+    }
+    if (!claimed) unclaimedFiles.push(file);
+  }
+  return {
+    changedFiles: files.length,
+    projectPasses: selected.filter((p) => touched.has(p.packageName)).map((p) => p.packageName),
+    unclaimedFiles,
+  };
+}
+
+/** The projects that get a project pass: every selected one, or with `--base` only those the
+ * change touches (see {@link BaseScope}). */
+function passProjects(
+  selected: RushRepo['projects'],
+  scope: BaseScope | undefined,
+): RushRepo['projects'] {
+  if (scope === undefined) return selected;
+  const scanned = new Set(scope.projectPasses);
+  return selected.filter((project) => scanned.has(project.packageName));
+}
+
 function passPlan(exec: ProcessRunner, root: string, options: ScanOptions): PassPlan {
   if (options.base !== undefined && options.changedSince !== undefined) {
     throw new RangeError('--base and --changed-since cannot be combined');
@@ -769,16 +891,18 @@ function finishRollup(
   passes: {
     gitSha: string;
     plan: PassPlan;
+    scope: BaseScope | undefined;
     rootPass: FallowCombinedOutput;
     projectPasses: Map<string, FallowDeadCodeOutput>;
     rootFiles: Set<string> | undefined;
   },
 ): Rollup {
+  const { base } = passes.plan;
   const rollup = buildRollup({
     fallowVersion: fallowVersion(),
     gitSha: passes.gitSha,
     changedSince: options.changedSince ?? null,
-    base: passes.plan.base ?? null,
+    base: base && passes.scope ? { ...base, scope: passes.scope } : null,
     projectsFilter: narrowed ? [...options.projects!].toSorted() : null,
     projects: repo.projects,
     rootPass: passes.rootPass,
@@ -833,11 +957,14 @@ export function scan(
 ): Rollup {
   const { narrowed, selected } = selectProjects(repo, options);
   const plan = passPlan(exec, repo.rushJsonFolder, options);
+  const scope = plan.base
+    ? baseScope(repo, selected, changedFiles(exec, repo.rushJsonFolder, plan.base.mergeBase))
+    : undefined;
 
   const rootPass = runRootPass(exec, repo.rushJsonFolder, plan);
 
   const projectPasses = new Map<string, FallowDeadCodeOutput>();
-  for (const project of selected) {
+  for (const project of passProjects(selected, scope)) {
     const projectDir = containedProjectDir(repo.rushJsonFolder, project);
     projectPasses.set(
       project.packageName,
@@ -853,6 +980,7 @@ export function scan(
   return finishRollup(repo, options, narrowed, {
     gitSha: gitSha(exec, repo.rushJsonFolder),
     plan,
+    scope,
     rootPass,
     projectPasses,
     rootFiles,
@@ -933,12 +1061,19 @@ export async function scanPooled(
   options: ScanOptions = {},
   pool: PoolOptions = {},
 ): Promise<Rollup> {
-  const { narrowed, selected } = selectProjects(repo, options);
-  const projectDirs = selected.map((project) => containedProjectDir(repo.rushJsonFolder, project));
+  const { narrowed, selected: all } = selectProjects(repo, options);
+  const dirs = new Map(
+    all.map((project) => [project.packageName, containedProjectDir(repo.rushJsonFolder, project)]),
+  );
   const gitExec = pool.gitExec ?? runProcess;
   // A --base fallow could not compare with refuses before the engine is
   // verified or any pass runs.
   const plan = passPlan(gitExec, repo.rushJsonFolder, options);
+  const scope = plan.base
+    ? baseScope(repo, all, changedFiles(gitExec, repo.rushJsonFolder, plan.base.mergeBase))
+    : undefined;
+  const selected = passProjects(all, scope);
+  const projectDirs = selected.map((project) => dirs.get(project.packageName)!);
   const engine = pool.engine ?? resolveNativeEngine();
   pool.onEngine?.(engine);
   const exec = pool.exec ?? runProcessAsync;
@@ -999,6 +1134,7 @@ export async function scanPooled(
   return finishRollup(repo, options, narrowed, {
     gitSha: gitSha(gitExec, root),
     plan,
+    scope,
     rootPass,
     projectPasses,
     rootFiles,
