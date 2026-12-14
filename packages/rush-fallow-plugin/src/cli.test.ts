@@ -423,9 +423,9 @@ describe('cli contract (in-process, no build required)', () => {
       // A degraded pass is reported, not failed: the exit code is still the findings'.
       expect(status).toBe(0);
       expect(stderr.split('\n').filter(Boolean)).toEqual([
-        'fallow-rush: Fallow reports a degraded analysis in 2 place(s):',
-        '  root pass: malformed-tsconfig at tsconfig.json: Fix the JSONC.\\x1B[2J',
+        'fallow-rush: Fallow reports a degraded analysis in 2 place(s) (project passes: 1, root pass: 1):',
         "  web-app: node-modules-missing at apps/web/node_modules: 'node_modules' does not exist. Run pnpm install first.",
+        '  root pass: malformed-tsconfig at tsconfig.json: Fix the JSONC.\\x1B[2J',
       ]);
 
       // Control: the same run with nothing degraded writes nothing to stderr.
@@ -449,7 +449,9 @@ describe('cli contract (in-process, no build required)', () => {
       const { status, stderr } = await runCliInProcess([], dir);
       expect(status).toBe(0);
       const lines = stderr.split('\n').filter(Boolean);
-      expect(lines[0]).toContain('degraded analysis in 12 place(s)');
+      expect(lines[0]).toContain(
+        'degraded analysis in 12 place(s) (project passes: 12, root pass: 0)',
+      );
       expect(lines.slice(1, 11).map((line) => line.split(':')[0])).toEqual(
         Array.from({ length: 10 }, (_, index) => `  lib-${String(index).padStart(2, '0')}`),
       );
@@ -463,6 +465,45 @@ describe('cli contract (in-process, no build required)', () => {
         'utf8',
       );
       expect(md.match(/^- project pass for /gm)).toHaveLength(12);
+    });
+  });
+
+  it('lists a degraded project pass before the root pass, however many root-pass notes there are', async () => {
+    await withRushRepo(async (dir) => {
+      const rollup = cliRollup({});
+      // A large repository's root pass carries dozens of notes on its own config on every run.
+      const notes = Array.from({ length: 60 }, (_, index) => ({
+        project: null,
+        kind: 'glob-matched-no-package-json',
+        path: `docs/d${String(index).padStart(2, '0')}`,
+        message: 'Add a package.json, narrow the pattern, or ignore it.',
+      }));
+      rollup.monorepo.degraded = [
+        ...notes,
+        {
+          project: 'dep-watch',
+          kind: 'node-modules-missing',
+          path: 'tools/dep-watch/node_modules',
+          message: "'node_modules' does not exist.",
+        },
+      ];
+      vi.mocked(scanPooled).mockResolvedValueOnce(rollup);
+      const { status, stderr } = await runCliInProcess([], dir);
+      expect(status).toBe(0);
+      const lines = stderr.split('\n').filter(Boolean);
+      expect(lines.slice(0, 2)).toEqual([
+        'fallow-rush: Fallow reports a degraded analysis in 61 place(s) (project passes: 1, root pass: 60):',
+        "  dep-watch: node-modules-missing at tools/dep-watch/node_modules: 'node_modules' does not exist.",
+      ]);
+      expect(lines.slice(2, 11).map((line) => line.split(':')[0])).toEqual(
+        Array.from({ length: 9 }, () => '  root pass'),
+      );
+      expect(lines[11]).toBe(
+        `  … and 51 more, listed in ${path.join(dir, 'common', 'temp', 'fallow-rush', 'monorepo.md')}`,
+      );
+      expect(lines).toHaveLength(12);
+      // The report keeps fallow's own order, root pass first.
+      expect(rollup.monorepo.degraded[0]?.project).toBeNull();
     });
   });
 
