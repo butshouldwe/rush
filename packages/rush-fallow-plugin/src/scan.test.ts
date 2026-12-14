@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { scan, type ProcessRunner } from './scan.js';
+import { baseScope, scan, type ProcessRunner } from './scan.js';
 import { PROJECT_PASS_FILTER_ARGS } from './categories.js';
 import { FallowRushError } from './errors.js';
 import { fallowBin } from './fallowBin.js';
@@ -519,14 +519,34 @@ interface BaseCalls {
   fallow: Array<{ cwd: string; args: string[] }>;
 }
 
+/** The three git listings that name a change's files: the commits since the merge base, the
+ * working tree against HEAD, and untracked files. */
+type Listing = 'committed' | 'working' | 'untracked';
+
+function listingOf(args: string[]): Listing | undefined {
+  const command = args[0] === '-c' ? args[2] : args[0];
+  if (command === 'ls-files') return 'untracked';
+  if (command !== 'diff') return undefined;
+  return args.includes(MERGE_BASE) ? 'committed' : 'working';
+}
+
+/** By default the change touches every project's package.json, so every project gets a pass. */
+const EVERY_PROJECT_CHANGED: Partial<Record<Listing, string[]>> = {
+  committed: projects.map((p) => `${p.projectFolder}/package.json`),
+};
+
 /** A runner for an introduced-only scan. `root` and `project` replace the
- * audit documents; `mergeBase` replaces git's answer to `merge-base`. */
+ * audit documents; `mergeBase` replaces git's answer to `merge-base`;
+ * `changed` replaces the files each git listing names, and `failing` makes one
+ * listing fail. */
 function baseExec(
   calls: BaseCalls,
   replace: {
     root?: Record<string, unknown>;
     project?: Record<string, unknown>;
     mergeBase?: ReturnType<ProcessRunner>;
+    changed?: Partial<Record<Listing, string[]>>;
+    failing?: Listing;
   } = {},
 ): ProcessRunner {
   return (bin, args, cwd) => {
@@ -534,6 +554,14 @@ function baseExec(
       calls.git.push(args);
       if (args[0] === 'merge-base') {
         return replace.mergeBase ?? { status: 0, stdout: `${MERGE_BASE}\n`, stderr: '' };
+      }
+      const listing = listingOf(args);
+      if (listing !== undefined) {
+        if (replace.failing === listing) {
+          return { status: 128, stdout: '', stderr: 'fatal: unable to read tree\n' };
+        }
+        const files = (replace.changed ?? EVERY_PROJECT_CHANGED)[listing] ?? [];
+        return { status: 0, stdout: files.map((file) => `${file}\0`).join(''), stderr: '' };
       }
       return { status: 0, stdout: 'c'.repeat(40), stderr: '' };
     }
@@ -577,7 +605,15 @@ describe('scan --base: introduced findings only', () => {
       expect(args).toEqual([...audit, 'dead-code', '--format', 'json', '--quiet']);
     }
 
-    expect(rollup.base).toEqual({ ref: 'origin/main', mergeBase: MERGE_BASE });
+    expect(rollup.base).toEqual({
+      ref: 'origin/main',
+      mergeBase: MERGE_BASE,
+      scope: {
+        changedFiles: projects.length,
+        projectPasses: projects.map((p) => p.packageName),
+        unclaimedFiles: [],
+      },
+    });
     expect(rollup.changedSince).toBeNull();
     const details = rollup.projects.flatMap((p) =>
       p.findings.map((f) => `${p.project}: ${f.detail}`),
@@ -662,6 +698,195 @@ describe('scan --base: introduced findings only', () => {
     expect(() =>
       scan(repoFixture(), { base: 'origin/main', changedSince: 'HEAD' }, baseExec(noCalls())),
     ).toThrow(RangeError);
+  });
+});
+
+/** The project folders whose audit ran, by package folder name, in the order they ran. */
+function projectAudits(calls: BaseCalls): string[] {
+  return calls.fallow
+    .filter(
+      ({ cwd, args }) => args[0] === 'audit' && cwd.includes(`${path.sep}projects${path.sep}`),
+    )
+    .map(({ cwd }) => path.basename(cwd));
+}
+
+describe('scan --base: project passes only where the change is', () => {
+  it('runs a project pass only in the projects that hold a changed file', () => {
+    const calls = noCalls();
+    const rollup = scan(
+      repoFixture(),
+      { base: 'origin/main' },
+      baseExec(calls, {
+        changed: {
+          committed: ['projects/web-app/src/index.js'],
+          working: ['projects/lib-c/README.md', 'projects/web-app/src/index.js'],
+          untracked: ['tools/new.js', 'common/config/rush/pnpm-config.json'],
+        },
+      }),
+    );
+
+    expect(projectAudits(calls)).toEqual(['lib-c', 'web-app']);
+    expect(rollup.base?.scope).toEqual({
+      changedFiles: 4,
+      projectPasses: ['lib-c', 'web-app'],
+      unclaimedFiles: ['common/config/rush/pnpm-config.json', 'tools/new.js'],
+    });
+    // lib-d had no pass and is still in the rollup, with nothing found.
+    expect(rollup.projects.map((p) => p.project)).toEqual(['lib-c', 'lib-d', 'web-app']);
+    expect(rollup.projects.find((p) => p.project === 'lib-d')!.findings).toEqual([]);
+    // What the scanned passes found is reported as before.
+    const details = rollup.projects.flatMap((p) => p.findings.map((f) => f.detail)).join('\n');
+    expect(details).toContain('`mri`');
+    expect(details).toContain('fresh');
+  });
+
+  it('names the change with three git listings: commits since the merge base, the working tree, untracked files', () => {
+    const calls = noCalls();
+    scan(repoFixture(), { base: 'origin/main' }, baseExec(calls));
+    const names = [
+      '-c',
+      'core.fsmonitor=false',
+      'diff',
+      '--name-only',
+      '-z',
+      '--no-renames',
+      '--relative',
+      '--no-ext-diff',
+      '--no-color',
+    ];
+    expect(calls.git.filter((args) => listingOf(args) !== undefined)).toEqual([
+      [...names, MERGE_BASE, 'HEAD', '--'],
+      [...names, 'HEAD', '--'],
+      ['-c', 'core.fsmonitor=false', 'ls-files', '-z', '--others', '--exclude-standard'],
+    ]);
+  });
+
+  it('a change that touches no file runs the root pass and no project pass', () => {
+    const calls = noCalls();
+    const rollup = scan(repoFixture(), { base: 'origin/main' }, baseExec(calls, { changed: {} }));
+    expect(projectAudits(calls)).toEqual([]);
+    expect(calls.fallow.filter(({ args }) => args[0] === 'audit')).toHaveLength(1);
+    expect(rollup.base?.scope).toEqual({ changedFiles: 0, projectPasses: [], unclaimedFiles: [] });
+    expect(rollup.monorepo.accounting.projectPasses).toEqual({
+      total: 0,
+      mapped: 0,
+      unsupported: 0,
+      excluded: 0,
+      inherited: 0,
+    });
+  });
+
+  it.each<Listing>(['committed', 'working', 'untracked'])(
+    'a %s listing git cannot produce stops the run before any fallow pass',
+    (failing) => {
+      const calls = noCalls();
+      const error = scanError(() =>
+        scan(repoFixture(), { base: 'origin/main' }, baseExec(calls, { failing })),
+      );
+      expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+      expect(error.exitCode).toBe(1);
+      expect(error.message).toContain('no project pass could be chosen');
+      expect(error.message).toContain('No report was written');
+      expect(error.message).toContain('unable to read tree');
+      expect(calls.fallow).toEqual([]);
+    },
+  );
+
+  it('with --project, a pass runs only in a selected project the change touches; a file in a project left out is not unclaimed', () => {
+    const calls = noCalls();
+    const rollup = scan(
+      repoFixture(),
+      { base: 'origin/main', projects: ['lib-c', 'lib-d'] },
+      baseExec(calls, {
+        changed: { committed: ['projects/lib-c/src/a.js', 'projects/web-app/src/b.js'] },
+      }),
+    );
+    expect(projectAudits(calls)).toEqual(['lib-c']);
+    expect(rollup.base?.scope).toEqual({
+      changedFiles: 2,
+      projectPasses: ['lib-c'],
+      unclaimedFiles: [],
+    });
+  });
+
+  it('without --base, no listing runs and every project gets a pass', () => {
+    const git: string[][] = [];
+    const recording: ProcessRunner = (bin, args, cwd) => {
+      if (bin === 'git') git.push(args);
+      return fakeExec(bin, args, cwd);
+    };
+    const rollup = scan(repoFixture(), {}, recording);
+    expect(git.filter((args) => listingOf(args) !== undefined)).toEqual([]);
+    expect(rollup.base).toBeNull();
+    expect(rollup.monorepo.accounting.projectPasses.total).toBeGreaterThan(0);
+  });
+});
+
+describe('baseScope: which projects hold a changed file', () => {
+  const repoOf = (list: Array<{ packageName: string; projectFolder: string }>): RushRepo => {
+    const rushJsonFolder = tmp();
+    for (const project of list) {
+      fs.mkdirSync(path.join(rushJsonFolder, project.projectFolder), { recursive: true });
+    }
+    return { rushJsonFolder, projects: list };
+  };
+
+  it('a folder prefix is not a match: projects/app does not hold projects/application', () => {
+    const repo = repoOf([
+      { packageName: 'app', projectFolder: 'projects/app' },
+      { packageName: 'application', projectFolder: 'projects/application' },
+    ]);
+    expect(baseScope(repo, repo.projects, ['projects/application/src/x.js'])).toEqual({
+      changedFiles: 1,
+      projectPasses: ['application'],
+      unclaimedFiles: [],
+    });
+  });
+
+  it('a file in a nested project counts for the project around it too', () => {
+    const repo = repoOf([
+      { packageName: 'outer', projectFolder: 'apps/outer' },
+      { packageName: 'inner', projectFolder: 'apps/outer/inner' },
+    ]);
+    expect(baseScope(repo, repo.projects, ['apps/outer/inner/src/x.js']).projectPasses).toEqual([
+      'outer',
+      'inner',
+    ]);
+  });
+
+  it('reads a folder written with a trailing slash or backslashes', () => {
+    const repo = repoOf([{ packageName: 'win', projectFolder: 'projects\\win\\' }]);
+    expect(baseScope(repo, repo.projects, ['projects/win/src/x.js']).projectPasses).toEqual([
+      'win',
+    ]);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'a project folder that is a link counts the files where it points',
+    () => {
+      const repo = repoOf([{ packageName: 'real', projectFolder: 'packages/real' }]);
+      fs.mkdirSync(path.join(repo.rushJsonFolder, 'projects'), { recursive: true });
+      fs.symlinkSync('../packages/real', path.join(repo.rushJsonFolder, 'projects/linked'));
+      const linked = { packageName: 'linked', projectFolder: 'projects/linked' };
+      const withLink: RushRepo = { ...repo, projects: [linked] };
+      for (const file of ['packages/real/src/x.js', 'projects/linked/src/x.js']) {
+        expect(baseScope(withLink, withLink.projects, [file]).projectPasses, file).toEqual([
+          'linked',
+        ]);
+      }
+    },
+  );
+
+  it('a project folder that does not exist claims only its declared path', () => {
+    const repo: RushRepo = {
+      rushJsonFolder: tmp(),
+      projects: [{ packageName: 'gone', projectFolder: 'projects/gone' }],
+    };
+    expect(baseScope(repo, repo.projects, ['projects/gone/x.js', 'other/y.js'])).toEqual({
+      changedFiles: 2,
+      projectPasses: ['gone'],
+      unclaimedFiles: ['other/y.js'],
+    });
   });
 });
 

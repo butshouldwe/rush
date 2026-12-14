@@ -397,6 +397,23 @@ rush fallow-report --base origin/main --fail-on-findings
   dependency categories are kept, as without `--base`.
 - **The change** is everything between the merge base and the working tree,
   uncommitted and untracked files included.
+- **Project passes run only where the change is.** A project pass reports
+  dependency hygiene, and Fallow's audit reports those findings only when the
+  change touches a file in that project: the manifest that declares a
+  dependency, or a file that uses an unlisted one. So a project whose folder
+  holds no changed file has nothing to report. The plugin lists the
+  changed files with git (the commits since the merge base, the working tree
+  against HEAD, untracked files, and both paths of a rename) and runs a
+  project pass only in the projects that hold one. The root pass still runs
+  over the whole repository, and reports the unused files and exports that a
+  change elsewhere (the root Fallow config, say) can cause; a change only to
+  repo-wide files runs no project pass. A changed file in no project's
+  folder, Rush plumbing under `common/` included, is listed on the console and in
+  `monorepo.md`, and the root pass checks it. `base.scope` in the rollup
+  records the projects that had a pass and those files. An untouched
+  project's degraded analysis (a missing `node_modules`, say) is not
+  reported in this mode, because nothing in it is analysed; a run without
+  `--base` reports it.
 - **Inherited findings are counted, not listed**: per pass under
   `monorepo.accounting.*.inherited`, and on the summary line, which names the
   merge base. `--gate new-only` is passed explicitly, so a repository config

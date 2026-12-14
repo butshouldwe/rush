@@ -96,6 +96,9 @@ export function monorepoMarkdown(rollup: Rollup): string {
       ? [
           `- **Introduced only**: findings the change adds since ${markdownCode(rollup.base.mergeBase)}, ` +
             `the merge base of ${markdownCode(rollup.base.ref)} and HEAD. Findings the merge base already has are counted as inherited, not listed; duplication and health are not computed.`,
+          `- Project passes: ${rollup.base.scope.projectPasses.length} of ${rollup.projects.length} project(s), ` +
+            `the ones whose folder holds one of the ${rollup.base.scope.changedFiles} changed file(s). ` +
+            "Fallow reports a project pass's findings only in changed files, so the others had nothing to report.",
         ]
       : []),
     ...(rollup.projectsFilter
@@ -135,6 +138,17 @@ export function monorepoMarkdown(rollup: Rollup): string {
           `- ${project === null ? 'root pass' : `project pass for ${markdownCode(project)}`}: ` +
           `${markdownCode(kind)} at ${markdownCode(where)}. ${markdownText(message)}`,
       ),
+      '',
+    );
+  }
+  const unclaimed = rollup.base?.scope.unclaimedFiles ?? [];
+  if (unclaimed.length > 0) {
+    lines.push(
+      '## Changed files in no project',
+      '',
+      'No Rush project holds these files, so the root pass checks them and no project pass does:',
+      '',
+      ...unclaimed.map((file) => `- ${markdownCode(file)}`),
       '',
     );
   }

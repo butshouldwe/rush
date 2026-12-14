@@ -67,6 +67,27 @@ export interface BaseComparison {
   mergeBase: string;
 }
 
+/**
+ * What an introduced-only run found the change to touch, and where it ran project passes. Fallow
+ * reports a project pass's findings only in the files the change touches, so a project whose folder
+ * holds none of them has nothing to report and gets no pass.
+ */
+export interface BaseScope {
+  /** How many files differ from the merge base: committed since it, staged, unstaged or untracked. */
+  changedFiles: number;
+  /** The selected projects whose folder holds a changed file, in rush.json order. Only these had a
+   * project pass. */
+  projectPasses: string[];
+  /** Changed files in no Rush project's folder, Rush-root-relative and sorted (Rush plumbing under
+   * `common/` included). The root pass checks them; no project pass does. */
+  unclaimedFiles: string[];
+}
+
+/** An introduced-only run's comparison, and the project passes it ran. */
+export interface BaseRun extends BaseComparison {
+  scope: BaseScope;
+}
+
 export interface Rollup {
   generator: string;
   fallowVersion: string;
@@ -78,8 +99,9 @@ export interface Rollup {
   /** Set by an introduced-only run (`--base`), else null. Every finding in
    * the rollup is then one that fallow did not find at `mergeBase`; the ones
    * it did are counted in `accounting.*.inherited`. Dupes and health are not
-   * computed in this mode. */
-  base: BaseComparison | null;
+   * computed in this mode, and project passes run only where the change
+   * touches a file (`base.scope`). */
+  base: BaseRun | null;
   /** Project narrowing in effect (--project), or null for a full-repo run.
    * Consumers must treat a non-null value as a partial view. */
   projectsFilter: string[] | null;

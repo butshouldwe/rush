@@ -5,7 +5,8 @@ import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { run as runFallow } from './cliMain.js';
 import { resolveNativeEngine } from './engine.js';
-import { runProcessAsync } from './scan.js';
+import { findRushRepo } from './rushRepo.js';
+import { runProcessAsync, scanPooled, type ProcessRunner } from './scan.js';
 import type { Finding, Rollup } from './types.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 
@@ -346,6 +347,17 @@ function append(repo: string, file: string, text: string): void {
   fs.appendFileSync(path.join(repo, file), text);
 }
 
+/** A plain synchronous runner, as the CLI's own git calls use. */
+const syncGit: ProcessRunner = (bin, args, cwd) => {
+  const result = spawnSync(bin, args, { cwd, encoding: 'utf8' });
+  return {
+    status: result.status,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+    error: result.error,
+  };
+};
+
 function gitOut(cwd: string, args: string[]): string {
   return spawnSync('git', args, { cwd, encoding: 'utf8' }).stdout.trim();
 }
@@ -372,6 +384,7 @@ describe('introduced-only gate: --base (real fallow)', () => {
       expect(run.rollup?.base).toEqual({
         ref: 'HEAD',
         mergeBase: gitOut(repo, ['rev-parse', 'HEAD']),
+        scope: { changedFiles: 1, projectPasses: ['lib'], unclaimedFiles: [] },
       });
       expect(run.stdout).toContain('1 introduced attributed finding');
       expect(run.stdout).toMatch(/inherited from the merge base, not reported: [1-9]/);
@@ -420,7 +433,11 @@ describe('introduced-only gate: --base (real fallow)', () => {
 
       const run = await runCli(repo, ['--base', 'main', '--fail-on-findings']);
       expect(run.status, run.stderr).toBe(3);
-      expect(run.rollup?.base).toEqual({ ref: 'main', mergeBase: forkPoint });
+      expect(run.rollup?.base).toEqual({
+        ref: 'main',
+        mergeBase: forkPoint,
+        scope: { changedFiles: 1, projectPasses: ['lib'], unclaimedFiles: [] },
+      });
       expect(allFindings(run.rollup).map((f) => f.detail)).toEqual([
         expect.stringContaining('plantedDead'),
       ]);
@@ -506,6 +523,168 @@ describe('introduced-only gate: --base (real fallow)', () => {
       ]);
       // mri was already declared and unused at the base.
       expect(run.rollup?.monorepo.accounting.projectPasses.inherited).toBeGreaterThanOrEqual(1);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'runs project passes only where the change is, and finds what passing every project finds',
+    async () => {
+      const repo = rushRepo(projects, introducedFiles());
+      append(repo, 'projects/lib/src/index.js', PLANTED);
+      fs.mkdirSync(path.join(repo, 'tools'));
+      fs.writeFileSync(path.join(repo, 'tools/stray.js'), 'export const stray = 1;\n');
+
+      const cli = await runCli(repo, ['--base', 'HEAD']);
+      expect(cli.status, cli.stderr).toBe(0);
+      expect(cli.stdout).toContain(
+        '(project passes: 1 of 2 project(s), the ones holding a changed file)',
+      );
+      expect(cli.stdout).toContain(
+        '(changed files in no Rush project, checked by the root pass only: 1)\n    - tools/stray.js\n',
+      );
+
+      const model = findRushRepo(repo);
+      const pool = { passTimeoutMs: PASS_TIMEOUT_S * 1000 };
+      const scoped = await scanPooled(model, { base: 'HEAD' }, { ...pool, gitExec: syncGit });
+      // The same run told that the change touches every project's package.json.
+      const everyProject: ProcessRunner = (bin, args, cwd) => {
+        const result = syncGit(bin, args, cwd);
+        if (!args.includes('diff') || result.status !== 0) return result;
+        const manifests = projects.map((p) => `${p.projectFolder}/package.json\0`).join('');
+        return { ...result, stdout: result.stdout + manifests };
+      };
+      const full = await scanPooled(model, { base: 'HEAD' }, { ...pool, gitExec: everyProject });
+
+      expect(scoped.base?.scope).toEqual({
+        changedFiles: 2,
+        projectPasses: ['lib'],
+        unclaimedFiles: ['tools/stray.js'],
+      });
+      expect(full.base?.scope.projectPasses).toEqual(['app', 'lib']);
+      // Not vacuous: the planted export is found, in the project that holds it.
+      expect(allFindings(scoped).map((f) => `${f.project} ${f.type} ${f.detail}`)).toEqual([
+        expect.stringMatching(/^lib unused-export .*plantedDead/),
+      ]);
+      // Skipping app's pass loses no finding and no count.
+      expect(scoped.monorepo.accounting.rootPass.inherited).toBeGreaterThanOrEqual(1);
+      expect(scoped.projects).toEqual(full.projects);
+      for (const key of [
+        'totalFindings',
+        'byType',
+        'unsupported',
+        'rushPlumbing',
+        'unattributed',
+        'accounting',
+      ] as const) {
+        expect(scoped.monorepo[key], key).toEqual(full.monorepo[key]);
+      }
+      // What it does lose: app's own pass is the one that says its node_modules is missing.
+      expect(full.monorepo.degraded?.map((d) => `${d.project} ${d.kind}`)).toEqual([
+        'app node-modules-missing',
+      ]);
+      expect(scoped.monorepo).not.toHaveProperty('degraded');
+      // The changed file no project holds is still checked, by the root pass.
+      expect(scoped.monorepo.unattributed.map((f) => `${f.source} ${f.type} ${f.path}`)).toEqual([
+        'root-pass unused-file tools/stray.js',
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'runs no project pass for a change only to repo-wide files, though it changes what a project sees',
+    async () => {
+      // app declares mri and never imports it; the root config hides that from every pass.
+      const repo = rushRepo(projects, {
+        ...baseFiles(),
+        '.fallowrc.json': { ignoreDependencies: ['mri'] },
+      });
+      const model = findRushRepo(repo);
+      const pool = { passTimeoutMs: PASS_TIMEOUT_S * 1000 };
+      const unusedDeps = (rollup: Rollup) =>
+        allFindings(rollup)
+          .filter((f) => f.type === 'unused-dependency')
+          .map((f) => `${f.project} ${f.detail}`);
+      expect(unusedDeps(await scanPooled(model, {}, pool))).toEqual([]);
+
+      // The change: the root config, rush.json, a lockfile and a shared tsconfig. No project's
+      // folder holds any of them.
+      fs.writeFileSync(path.join(repo, '.fallowrc.json'), '{}\n');
+      const rushJson = fs.readFileSync(path.join(repo, 'rush.json'), 'utf8');
+      fs.writeFileSync(path.join(repo, 'rush.json'), `${rushJson}\n`);
+      fs.mkdirSync(path.join(repo, 'common/config/rush'), { recursive: true });
+      fs.writeFileSync(
+        path.join(repo, 'common/config/rush/pnpm-lock.yaml'),
+        "lockfileVersion: '9.0'\n",
+      );
+      fs.writeFileSync(path.join(repo, 'tsconfig.base.json'), '{}\n');
+
+      // Positive control: the change does reach app's analysis. A full run now reports mri.
+      expect(unusedDeps(await scanPooled(model, {}, pool))).toEqual([
+        expect.stringMatching(/^app .*mri/),
+      ]);
+
+      const scoped = await scanPooled(model, { base: 'HEAD' }, { ...pool, gitExec: syncGit });
+      const everyProject: ProcessRunner = (bin, args, cwd) => {
+        const result = syncGit(bin, args, cwd);
+        if (!args.includes('diff') || result.status !== 0) return result;
+        const manifests = projects.map((p) => `${p.projectFolder}/package.json\0`).join('');
+        return { ...result, stdout: result.stdout + manifests };
+      };
+      const full = await scanPooled(model, { base: 'HEAD' }, { ...pool, gitExec: everyProject });
+
+      expect(scoped.base?.scope).toEqual({
+        changedFiles: 4,
+        projectPasses: [],
+        unclaimedFiles: [
+          '.fallowrc.json',
+          'common/config/rush/pnpm-lock.yaml',
+          'rush.json',
+          'tsconfig.base.json',
+        ],
+      });
+      expect(full.base?.scope.projectPasses).toEqual(['app', 'lib']);
+      // Fallow's audit reports a dependency finding only when the change touches the manifest
+      // that declares it, so app's own pass, run, reports mri no more than the skipped one does.
+      expect(unusedDeps(full)).toEqual([]);
+      expect(scoped.projects).toEqual(full.projects);
+      for (const key of [
+        'totalFindings',
+        'byType',
+        'unsupported',
+        'rushPlumbing',
+        'unattributed',
+        'accounting',
+      ] as const) {
+        expect(scoped.monorepo[key], key).toEqual(full.monorepo[key]);
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'runs the pass of a project whose package.json alone changed, and finds what that change adds',
+    async () => {
+      const repo = rushRepo(projects, baseFiles());
+      const manifest = path.join(repo, 'projects/app/package.json');
+      const app = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      app.dependencies['left-pad'] = '1.3.0';
+      fs.writeFileSync(manifest, `${JSON.stringify(app, null, 2)}\n`);
+
+      const model = findRushRepo(repo);
+      const pool = { passTimeoutMs: PASS_TIMEOUT_S * 1000 };
+      const scoped = await scanPooled(model, { base: 'HEAD' }, { ...pool, gitExec: syncGit });
+      expect(scoped.base?.scope).toEqual({
+        changedFiles: 1,
+        projectPasses: ['app'],
+        unclaimedFiles: [],
+      });
+      expect(
+        allFindings(scoped)
+          .filter((f) => f.type === 'unused-dependency')
+          .map((f) => `${f.project} ${f.detail}`),
+      ).toEqual([expect.stringMatching(/^app .*left-pad/)]);
     },
     TIMEOUT,
   );

@@ -30,8 +30,11 @@ Options:
                           findings only. A ref with no merge base (unknown
                           ref, shallow clone) exits 2 and writes no report.
                           Dependency findings come from projects whose
-                          package.json changed. Dupes and health are not
-                          computed. Cannot be combined with --changed-since.
+                          package.json changed. Project passes run only in
+                          the projects that hold a changed file; changed
+                          files in no project are listed and checked by the
+                          root pass. Dupes and health are not computed.
+                          Cannot be combined with --changed-since.
   --project <name>        Narrow to the named Rush project(s). Repeatable.
                           Narrows project rollups, aggregate counts, and the
                           --fail-on-findings gate; monorepo-wide dupes/health
@@ -125,6 +128,10 @@ function isControlCode(code: number): boolean {
 /** The degraded passes listed on stderr. An uninstalled checkout degrades nearly every project
  * pass, so the rest are counted and left to the report. */
 const DEGRADED_SHOWN = 10;
+
+/** The changed files in no Rush project listed on stdout under `--base`; the rest are counted and
+ * left to the report. */
+const UNCLAIMED_SHOWN = 10;
 
 function terminalText(text: string): string {
   return [...text.replace(/\r\n|\r|\n/g, ' ')]
@@ -474,6 +481,22 @@ async function report(
         stdout.write(
           `  (inherited from the merge base, not reported: ${rootPass.inherited + projectPasses.inherited})\n`,
         );
+        const { scope } = base;
+        stdout.write(
+          `  (project passes: ${scope.projectPasses.length} of ${rollup.projects.length} project(s), ` +
+            `the ones holding a changed file)\n`,
+        );
+        if (scope.unclaimedFiles.length > 0) {
+          const shown = scope.unclaimedFiles.slice(0, UNCLAIMED_SHOWN);
+          const more = scope.unclaimedFiles.length - shown.length;
+          stdout.write(
+            `  (changed files in no Rush project, checked by the root pass only: ${scope.unclaimedFiles.length})\n` +
+              shown.map((file) => `    - ${terminalText(file)}\n`).join('') +
+              (more > 0
+                ? `    … and ${more} more, listed in ${terminalText(path.join(reportDir, 'monorepo.md'))}\n`
+                : ''),
+          );
+        }
       }
       stdout.write(`reports: ${terminalText(reportDir)}\n`);
     }

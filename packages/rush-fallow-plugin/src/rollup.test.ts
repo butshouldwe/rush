@@ -371,7 +371,11 @@ describe('buildRollup (the fixture acceptance shape)', () => {
 });
 
 describe('buildRollup with a base (introduced findings only)', () => {
-  const base = { ref: 'origin/main', mergeBase: 'b'.repeat(40) };
+  const base = {
+    ref: 'origin/main',
+    mergeBase: 'b'.repeat(40),
+    scope: { changedFiles: 1, projectPasses: ['lib-b'], unclaimedFiles: [] },
+  };
   const flagged = (introduced: boolean, export_name: string) => ({
     path: 'projects/lib-b/src/index.js',
     export_name,

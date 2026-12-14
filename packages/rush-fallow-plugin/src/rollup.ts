@@ -4,7 +4,7 @@ import { DETAIL_TEMPLATES as T, formatDetail } from './detail.js';
 import { FallowRushError } from './errors.js';
 import { compareOrdinal } from './order.js';
 import type {
-  BaseComparison,
+  BaseRun,
   DegradedAnalysis,
   FallowCheckSection,
   FallowCombinedOutput,
@@ -296,7 +296,7 @@ export interface BuildRollupInput {
   /** Set for an introduced-only run: every pass is a `fallow audit` against
    * `mergeBase`, each entry carries `introduced`, and only introduced entries
    * become findings. The others are counted as inherited. */
-  base?: BaseComparison | null;
+  base?: BaseRun | null;
   /** Rush package names whose package.json declares no dependency of any kind. pnpm creates no
    * node_modules for such a project, so fallow's `node-modules-missing` there is expected. */
   projectsWithoutDependencies?: ReadonlySet<string>;
