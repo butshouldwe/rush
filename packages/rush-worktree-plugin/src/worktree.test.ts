@@ -62,6 +62,11 @@ beforeEach(() => {
   repo = path.join(tmp, 'myrepo');
   fs.mkdirSync(repo);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  // No background maintenance. `git commit` starts `git maintenance run
+  // --auto --detach`, and on current git its worktree-prune task deletes any
+  // registration git would prune, so it can delete one a test is still
+  // planting, after the commit has returned.
+  execFileSync('git', ['config', 'maintenance.auto', 'false'], { cwd: repo });
   fs.writeFileSync(path.join(repo, 'rush.json'), '{"projects": []}');
   execFileSync('git', ['add', '-A'], { cwd: repo });
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init'], {
@@ -1487,13 +1492,14 @@ describe('createWorktree (half-written registration, real git)', () => {
   function plantHalfWritten(id: string, locked?: string): string {
     const adminDir = path.join(repo, '.git', 'worktrees', id);
     fs.mkdirSync(adminDir, { recursive: true });
+    // First, as git's add writes it, so a prune never sees this one unlocked.
+    if (locked !== undefined) fs.writeFileSync(path.join(adminDir, 'locked'), locked);
     fs.writeFileSync(
       path.join(adminDir, 'gitdir'),
       `${path.join(tmp, 'never-made', id, '.git')}\n`,
     );
     fs.writeFileSync(path.join(adminDir, 'HEAD'), `${gitOid('HEAD')}\n`);
     fs.writeFileSync(path.join(adminDir, 'commondir'), '');
-    if (locked !== undefined) fs.writeFileSync(path.join(adminDir, 'locked'), locked);
     return adminDir;
   }
 
