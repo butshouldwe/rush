@@ -14,7 +14,7 @@ import { previewCandidates } from './candidates.js';
 import { Effect, Schema } from 'effect';
 import { diagnostic, fail } from './json.js';
 import { compareOrdinal } from './order.js';
-import { loadWorkspace, type Workspace } from './workspace.js';
+import { loadWorkspace, workspaceCache, type Workspace } from './workspace.js';
 import { resolve } from './resolve.js';
 import { rushEngine } from './rush-engine.js';
 import { builtInDomains, isBuiltInName, runRushPack, type PackResult } from './rush-pack.js';
@@ -167,10 +167,16 @@ export function createClient(options: ClientOptions) {
   const repository = () => physicalRoot(lexicalRoot);
   // Only the caller's Rush: one loaded from the repository would run the repository's code.
   const engine = rushEngine(options.rushLib);
+  // get and explain resolve one project each, so a pass over every project would otherwise
+  // read every package.json once per project. See workspaceCache for what it rechecks.
+  const workspaces = workspaceCache();
   const getEffect = (query: Query) =>
     Effect.tryPromise({
       try: () =>
-        resolve(loadWorkspace(repository()), decodeQuery(query, { onExcessProperty: 'error' })),
+        resolve(
+          workspaces(repository(), (query as { project?: unknown } | undefined)?.project),
+          decodeQuery(query, { onExcessProperty: 'error' }),
+        ),
       catch: diagnostic,
     });
   const explainEffect = (query: Query) =>
@@ -180,7 +186,12 @@ export function createClient(options: ClientOptions) {
         const sources: string[] = [];
         const evaluated: Explanation['evaluated'] = [];
         try {
-          const resolved = await resolve(loadWorkspace(repository()), decoded, sources, evaluated);
+          const resolved = await resolve(
+            workspaces(repository(), decoded.project),
+            decoded,
+            sources,
+            evaluated,
+          );
           return {
             project: decoded.project,
             domain: decoded.domain,
