@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import { findRushRepo } from './rushRepo.js';
-import { DEFAULT_PASS_TIMEOUT_MS, scanPooled } from './scan.js';
+import { DEFAULT_PASS_TIMEOUT_MS, DEFAULT_STALL_MS, scanPooled } from './scan.js';
 import { parseConcurrency } from './engine.js';
 import { guardDefaultReportDir, ScopeConflictError, writeReports } from './report.js';
 import { FallowRushError } from './errors.js';
@@ -63,6 +63,12 @@ Options:
   --pass-timeout <s>      Seconds each fallow run may take before it is
                           killed and the scan fails (exit 1,
                           FALLOW_RUSH_TIMEOUT). Default: ${DEFAULT_PASS_TIMEOUT_MS / 1000}.
+  --stall-timeout <s>     Seconds a fallow run may go with no process in its
+                          tree using CPU, starting or exiting, and none
+                          running or waiting on a device, before it is
+                          killed and run once more. A second stall fails the
+                          scan (exit 1, FALLOW_RUSH_TIMEOUT). 0 turns this
+                          off. Default: ${DEFAULT_STALL_MS / 1000}. Not on Windows.
   --json                  Print the rollup JSON on stdout. Rush reads --json
                           as --quiet and prints no banner, so stdout holds
                           the JSON alone.
@@ -96,7 +102,8 @@ Reporting only; fallow's auto-fix is deliberately not exposed.
 Exit codes:
   0  ok
   1  fallow failed or returned no usable result (FALLOW_RUSH_ENGINE_ERROR),
-     a pass ran past --pass-timeout (FALLOW_RUSH_TIMEOUT), a pass's findings
+     a pass ran past --pass-timeout or stalled twice (FALLOW_RUSH_TIMEOUT),
+     a pass's findings
      do not add up to fallow's total (FALLOW_RUSH_ACCOUNTING_MISMATCH), the
      scan/report failed, or the --json-file result could not be written
      (RESULT_PUBLICATION_FAILED, whatever the run's own code was)
@@ -104,6 +111,17 @@ Exit codes:
      --base (FALLOW_RUSH_REF_NOT_APPLIED)
   3  findings with --fail-on-findings (with --base: introduced findings)
 `;
+
+/** `--stall-timeout` in whole seconds, as milliseconds; 0 turns the watch off. */
+function parseStallTimeout(raw: string | undefined): number {
+  if (raw === undefined) return DEFAULT_STALL_MS;
+  if (!/^\d+$/.test(raw.trim())) {
+    throw new RangeError(
+      `invalid --stall-timeout "${raw}": expected a whole number of seconds, or 0 to turn it off`,
+    );
+  }
+  return Number(raw) * 1000;
+}
 
 /** `--pass-timeout` in whole seconds, as milliseconds. */
 function parsePassTimeout(raw: string | undefined): number {
@@ -225,6 +243,7 @@ interface ReportOptions {
   out?: string;
   concurrency?: string;
   'pass-timeout'?: string;
+  'stall-timeout'?: string;
   'fail-on-findings'?: boolean;
   json?: boolean;
   'json-file'?: string;
@@ -319,6 +338,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
         out: { type: 'string' },
         concurrency: { type: 'string' },
         'pass-timeout': { type: 'string' },
+        'stall-timeout': { type: 'string' },
         'fail-on-findings': { type: 'boolean' },
         json: { type: 'boolean' },
         'json-file': { type: 'string' },
@@ -381,9 +401,11 @@ async function report(
 
   let concurrency: number;
   let passTimeoutMs: number;
+  let stallMs: number;
   try {
     concurrency = parseConcurrency(values.concurrency ?? context.parallelism);
     passTimeoutMs = parsePassTimeout(values['pass-timeout']);
+    stallMs = parseStallTimeout(values['stall-timeout']);
   } catch (err) {
     return usageError(err instanceof Error ? err.message : String(err), true);
   }
@@ -413,6 +435,14 @@ async function report(
       {
         concurrency,
         passTimeoutMs,
+        stallMs,
+        onStall: ({ args, cwd, stallMs: after }) => {
+          stderr.write(
+            `fallow-rush: fallow ${terminalText(args.join(' '))} stopped making progress in ` +
+              `${terminalText(cwd)} (no CPU in its process tree for ${after / 1000} s); ` +
+              'killed it and started it again\n',
+          );
+        },
         onEngine: ({ package: used, passedOver }) => {
           if (used === undefined || passedOver === undefined) return;
           stderr.write(

@@ -258,17 +258,21 @@ describe('cli contract (in-process, no build required)', () => {
     }
   });
 
-  it('passes --concurrency and --pass-timeout to the pooled scan, else RUSH_PARALLELISM and the defaults', async () => {
+  it('passes --concurrency, --pass-timeout and --stall-timeout to the pooled scan, else RUSH_PARALLELISM and the defaults', async () => {
     try {
       await withRushRepo(async (dir) => {
         vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
-        const flagged = await runCliInProcess(['--concurrency', '3', '--pass-timeout', '45'], dir, {
-          parallelism: '1',
-        });
+        const flagged = await runCliInProcess(
+          ['--concurrency', '3', '--pass-timeout', '45', '--stall-timeout', '30'],
+          dir,
+          { parallelism: '1' },
+        );
         expect(flagged.status).toBe(0);
         expect(vi.mocked(scanPooled).mock.lastCall?.[2]).toEqual({
           concurrency: 3,
           passTimeoutMs: 45_000,
+          stallMs: 30_000,
+          onStall: expect.any(Function),
           onEngine: expect.any(Function),
         });
 
@@ -277,8 +281,38 @@ describe('cli contract (in-process, no build required)', () => {
         expect(vi.mocked(scanPooled).mock.lastCall?.[2]).toEqual({
           concurrency: os.availableParallelism(),
           passTimeoutMs: 600_000,
+          stallMs: 120_000,
+          onStall: expect.any(Function),
           onEngine: expect.any(Function),
         });
+
+        // 0 turns the watch off.
+        vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+        expect((await runCliInProcess(['--stall-timeout', '0'], dir)).status).toBe(0);
+        expect(vi.mocked(scanPooled).mock.lastCall?.[2]?.stallMs).toBe(0);
+      });
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
+  it('says on stderr which run stalled and was started again, and keeps the exit code', async () => {
+    try {
+      await withRushRepo(async (dir) => {
+        vi.mocked(scanPooled).mockImplementationOnce(async (...args) => {
+          args[2]?.onStall?.({
+            args: ['dead-code', '--threads', '1', '--format', 'json', '--quiet'],
+            cwd: '/repo/projects/lib\u001b[2J',
+            stallMs: 120_000,
+          });
+          return cliRollup({});
+        });
+        const { status, stderr } = await runCliInProcess([], dir);
+        expect(status).toBe(0);
+        expect(stderr.split('\n').filter(Boolean)).toEqual([
+          'fallow-rush: fallow dead-code --threads 1 --format json --quiet stopped making progress in ' +
+            '/repo/projects/lib\\x1B[2J (no CPU in its process tree for 120 s); killed it and started it again',
+        ]);
       });
     } finally {
       vi.mocked(scanPooled).mockClear();
@@ -364,6 +398,8 @@ describe('cli contract (in-process, no build required)', () => {
     [['--concurrency', 'lots'], 'invalid concurrency "lots"'],
     [['--pass-timeout', '0'], 'invalid --pass-timeout "0"'],
     [['--pass-timeout', '1.5'], 'invalid --pass-timeout "1.5"'],
+    [['--stall-timeout', '2.5'], 'invalid --stall-timeout "2.5"'],
+    [['--stall-timeout', 'soon'], 'invalid --stall-timeout "soon"'],
   ])('%j is a usage error (exit 2) and runs no scan', async (args, message) => {
     await withRushRepo(async (dir) => {
       vi.mocked(scanPooled).mockClear();

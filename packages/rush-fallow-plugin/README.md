@@ -75,6 +75,7 @@ rush fallow-report --fail-on-findings --json-file fallow-result.json  # the resu
 rush fallow-report --out reports/fallow     # override report dir (default common/temp/fallow-rush)
 rush fallow-report --concurrency 50%        # project passes at once (default: RUSH_PARALLELISM, else all cores)
 rush fallow-report --pass-timeout 120       # seconds per Fallow run before it is killed (default 600)
+rush fallow-report --stall-timeout 60       # seconds a run may sit idle before it is killed and run again (default 120, 0 = off)
 ```
 
 Run it from any folder in the repository: the scan, the default report
@@ -294,6 +295,26 @@ Semantics worth knowing:
   library's `scan()` is that serial reference, `scanPooled()` is what the CLI
   runs, and a test compares the two on real Fallow output.
   `bench/pooled-scan.mjs` reproduces the timing on a generated repo.
+- **Stalled runs** are killed sooner and started once more. A Fallow run can
+  deadlock: on macOS, Fallow 3.57.0 `--base` passes have been caught with
+  every thread blocked, beside an idle `git cat-file --batch` child, using no
+  CPU until the deadline. A run counts as stalled when, for all of
+  `--stall-timeout` (default 120 s), no process in its tree (Fallow and every
+  process it started) used CPU, started or exited, and none was running or
+  waiting on a device. A pass that is slow but alive does one of these, in
+  Fallow or in its `git` child. One idle wait is not a stall: Fallow opens
+  `fallow-worktrees.lock`, in the repository's git directory, and waits to
+  lock it each time it adds or removes a `--base` worktree, so a pass can
+  queue behind the others. A pass with that file open is never judged
+  stalled; `--pass-timeout` still bounds it. A stalled pass is killed with
+  its tree and started again, and stderr says which; a second stall fails
+  the scan with
+  `FALLOW_RUSH_TIMEOUT`. This is a mitigation, not a fix: the deadlock is in
+  Fallow. The watch reads the process table with `ps`, and open files from
+  `/proc` on Linux and with `lsof` elsewhere, so it does nothing on Windows,
+  or when either cannot be read; `--stall-timeout 0` turns it off. On
+  Linux `ps` counts CPU time in whole seconds, so a run there must use less
+  than a second of CPU across the window to count as stalled.
 
 ## Exit codes
 
@@ -302,7 +323,7 @@ Shared with `@butshouldwe/rush-sbom-plugin` - both tools use one family vocabula
 | Exit | Meaning |
 |---|---|
 | `0` | ok |
-| `1` | runtime failure: Fallow failed or returned no usable result, a pass ran past `--pass-timeout`, a pass's findings do not add up to Fallow's total, the scan or report write failed, or the `--json-file` result could not be written (`RESULT_PUBLICATION_FAILED`, whatever the run's own code was) |
+| `1` | runtime failure: Fallow failed or returned no usable result, a pass ran past `--pass-timeout` or stalled twice, a pass's findings do not add up to Fallow's total, the scan or report write failed, or the `--json-file` result could not be written (`RESULT_PUBLICATION_FAILED`, whatever the run's own code was) |
 | `2` | usage/config error (bad flags or `RUSH_PARALLELISM`, outside a Rush repo, `--out`+`--report` both given, `--base`+`--changed-since` both given, scope-clobber refusal, a `--json-file` path that exists or whose folder does not), or Fallow could not apply `--changed-since` or `--base` |
 | `3` | gate tripped - `--fail-on-findings` found attributed findings (with `--base`: introduced ones) or nonempty unsupported categories |
 
@@ -315,7 +336,7 @@ a `FallowRushError` with `code` and `exitCode`:
 | `FALLOW_RUSH_ENGINE_ERROR` | 1 | Fallow's binary is missing or failed verification, or Fallow failed, printed no JSON, exited with a code other than 0 or 1, or returned the wrong kind of report or an unknown schema version | Read Fallow's message; fix the config it names, or reinstall so the installed Fallow is the pinned, verified one |
 | `FALLOW_RUSH_REF_NOT_APPLIED` | 2 | Fallow ignored `--changed-since`; or `--base` has no merge base with HEAD, or Fallow skipped its base snapshot | Fetch the ref (CI: full history), or drop the flag |
 | `FALLOW_RUSH_ACCOUNTING_MISMATCH` | 1 | A pass's categories do not add up to Fallow's total | The installed Fallow does not match the pin; reinstall the autoinstaller |
-| `FALLOW_RUSH_TIMEOUT` | 1 | A Fallow run took longer than `--pass-timeout` and was killed | Raise `--pass-timeout`; the message names the run and directory |
+| `FALLOW_RUSH_TIMEOUT` | 1 | A Fallow run took longer than `--pass-timeout`, or stalled twice under `--stall-timeout`, and was killed | Raise `--pass-timeout`, or `--stall-timeout`; the message names the run and directory |
 
 ## The two-pass model (why not just run fallow once?)
 

@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Rollup } from './types.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 
-vi.mock('./scan.js', () => ({ scanPooled: vi.fn(), DEFAULT_PASS_TIMEOUT_MS: 600_000 }));
+vi.mock('./scan.js', () => ({
+  scanPooled: vi.fn(),
+  DEFAULT_PASS_TIMEOUT_MS: 600_000,
+  DEFAULT_STALL_MS: 120_000,
+}));
 vi.mock('./fallowBin.js', () => ({ fallowVersion: () => '3.54.0', fallowMcpBin: vi.fn() }));
 import { scanPooled } from './scan.js';
 import { run as runFallow } from './cliMain.js';
