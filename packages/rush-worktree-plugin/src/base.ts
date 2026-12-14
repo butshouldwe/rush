@@ -500,6 +500,15 @@ export function readRecordedBase(
   return value.length > 0 ? value : undefined;
 }
 
+/** True when either key is recorded for the branch: a base given as a fixed
+ * commit records only `worktreeBaseOid`. */
+export function hasRecordedBase(repoRoot: string, branch: string, exec: ProcessRunner): boolean {
+  return [BASE_CONFIG_KEY, BASE_OID_CONFIG_KEY].some((key) => {
+    const r = exec('git', ['config', '--local', '--get', configKey(branch, key)], repoRoot);
+    return r.status === 0 && r.stdout.trim().length > 0;
+  });
+}
+
 /** Remove only the keys this plugin wrote; the rest of the branch's config
  * section belongs to the user. Exit 5 means the key was already absent. */
 export function forgetBase(

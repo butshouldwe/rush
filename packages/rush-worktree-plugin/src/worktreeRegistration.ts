@@ -184,6 +184,79 @@ export function lockOf(sourceRoot: string, worktreeRoot: string): { reason?: str
   return undefined;
 }
 
+/** How git reports a registration whose `commondir` it cannot read. */
+const COMMONDIR_READ_FAILURE = /failed to read (.+?)[\\/]commondir(?=[:\s]|$)/m;
+
+/** The administrative directory named in git's "failed to read
+ * <dir>/commondir", resolved against the directory git ran in, or undefined
+ * when `stderr` says something else. git dies this way when a `commondir`
+ * exists but is empty (setup.c, `get_common_dir_noenv`), and every command
+ * that lists worktrees reads them all, so one such entry fails every add. */
+export function commondirReadFailure(stderr: string, cwd: string): string | undefined {
+  const match = COMMONDIR_READ_FAILURE.exec(stderr);
+  return match ? path.resolve(cwd, match[1]!) : undefined;
+}
+
+export type HalfWrittenOutcome =
+  | { action: 'deleted'; detail: string }
+  | { action: 'kept'; detail: string }
+  | { action: 'none' };
+
+/**
+ * Delete a half-written registration (its `commondir` exists but is empty)
+ * when git's own `prune` rule would delete it: it is not locked and the
+ * working tree its `gitdir` names is gone. `git worktree add` writes `locked`
+ * before `gitdir` and `commondir` (builtin/worktree.c), so an add that is
+ * still writing one holds the lock and its entry is kept. Anything outside
+ * the source checkout's `.git/worktrees` is never touched; `none` means there
+ * is nothing half-written there any more.
+ */
+export function clearHalfWritten(sourceRoot: string, adminDir: string): HalfWrittenOutcome {
+  try {
+    const sourceGitDir = sourceGitDirOf(sourceRoot);
+    if (sourceGitDir === undefined || !directory(adminDir)) return { action: 'none' };
+    const real = fs.realpathSync(adminDir);
+    if (path.dirname(real) !== fs.realpathSync(worktreesDirOf(sourceGitDir))) {
+      return {
+        action: 'kept',
+        detail: `${adminDir} is not under ${sourceRoot}'s .git/worktrees; kept`,
+      };
+    }
+    const commonDirFile = path.join(real, 'commondir');
+    if (!regularFile(commonDirFile) || fs.statSync(commonDirFile).size > 0)
+      return { action: 'none' };
+    const half = `${real} is half-written (its commondir is empty)`;
+    if (fs.existsSync(path.join(real, 'locked'))) {
+      return {
+        action: 'kept',
+        detail: `${half} and locked: if no git worktree add is still running, delete that directory and re-run`,
+      };
+    }
+    const backlink = backlinkOf(real);
+    if (backlink === undefined) {
+      return {
+        action: 'kept',
+        detail: `${half} and has no gitdir: delete that directory and re-run`,
+      };
+    }
+    const registration: Registration = {
+      adminDir: real,
+      worktreeRoot: path.dirname(backlink),
+      locked: false,
+      stale: fs.lstatSync(backlink, { throwIfNoEntry: false }) === undefined,
+    };
+    if (!registration.stale) {
+      return { action: 'kept', detail: `${half}, but ${registration.worktreeRoot} exists; kept` };
+    }
+    const gone = deregister(registration);
+    return gone.ok
+      ? { action: 'deleted', detail: `deleted the half-written registration ${real}` }
+      : { action: 'kept', detail: `${half}: ${gone.detail}` };
+  } catch (err) {
+    return { action: 'kept', detail: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export type Deregistration = { ok: true } | { ok: false; detail: string };
 
 /**

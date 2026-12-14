@@ -8,6 +8,7 @@ import {
 } from './claudeState.js';
 import {
   basePolicyFrom,
+  hasRecordedBase,
   parseBaseSpec,
   recordBase,
   resolveBase,
@@ -18,6 +19,7 @@ import {
 import {
   GIT_RETRY_ATTEMPTS,
   GIT_RETRY_DELAY_MS,
+  gitErrorLine,
   isLockContention,
   resolveCommitOid,
   sleepMs,
@@ -56,7 +58,11 @@ import {
   type Hydration,
   type SpawnRefresh,
 } from './template.js';
-import { isAuthenticatedLinkedWorktree } from './worktreeRegistration.js';
+import {
+  clearHalfWritten,
+  commondirReadFailure,
+  isAuthenticatedLinkedWorktree,
+} from './worktreeRegistration.js';
 import {
   formatStageReport,
   makeStageRunner,
@@ -178,6 +184,111 @@ function classifyExisting(
     };
   }
   return { detail: `${worktreePath} already exists on ${branch} — converging`, ok: true };
+}
+
+interface AddOutcome {
+  ok: boolean;
+  error?: Error;
+  detail: string;
+  /** What the retries did, one " · " clause each; empty without a retry. */
+  notes: string;
+}
+
+/**
+ * `git worktree add`, retried in-process on the two failures that pass: lock
+ * contention, and a registration whose `commondir` is still empty (git reads
+ * every registration's commondir before it adds one). Before a retry, a
+ * half-written registration that git's own prune rule would delete is
+ * deleted; any other is kept and named. git makes a new branch before it
+ * adds the worktree, so when a failed attempt left the branch at its base,
+ * the retry checks that branch out instead of failing on `-b`. Every retry
+ * is reported.
+ */
+function addWorktree(
+  from: string,
+  worktreePath: string,
+  branch: string,
+  createAt: string | undefined,
+  exec: ProcessRunner,
+): AddOutcome {
+  const checkout = ['worktree', 'add', worktreePath, branch];
+  let args =
+    createAt === undefined ? checkout : ['worktree', 'add', worktreePath, '-b', branch, createAt];
+  const notes: string[] = [];
+  for (let attempt = 1; ; attempt += 1) {
+    const r = exec('git', args, from);
+    if (r.error) return { ok: false, error: r.error, detail: '', notes: notes.join('') };
+    if (r.status === 0) return { ok: true, detail: '', notes: notes.join('') };
+    const failure = (r.stderr || r.stdout).trim().slice(0, 400);
+    const halfWritten = commondirReadFailure(r.stderr, from);
+    let kept: string | undefined;
+    if (halfWritten !== undefined) {
+      const cleared = clearHalfWritten(from, halfWritten);
+      kept = cleared.action === 'kept' ? cleared.detail : undefined;
+      if (cleared.action === 'deleted') notes.push(` · ${cleared.detail}`);
+    }
+    const retriable = halfWritten !== undefined || isLockContention(r.stderr);
+    if (!retriable || attempt >= GIT_RETRY_ATTEMPTS) {
+      return {
+        ok: false,
+        detail: `${failure}${kept === undefined ? '' : ` · ${kept}`}`,
+        notes: notes.join(''),
+      };
+    }
+    notes.push(` · git worktree add retried after: ${gitErrorLine(r.stderr)}`);
+    sleepMs(GIT_RETRY_DELAY_MS * attempt);
+    if (args !== checkout) {
+      const made = exec('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], from);
+      if (made.status === 0) {
+        const at = made.stdout.trim();
+        if (at !== createAt) {
+          return {
+            ok: false,
+            detail: `${failure} · ${branch} now exists at ${at}, not at its base ${createAt}; kept`,
+            notes: notes.join(''),
+          };
+        }
+        args = checkout;
+        notes.push(` · the failed attempt had made ${branch} at its base; checked it out`);
+      }
+    }
+  }
+}
+
+/**
+ * Record a base for a branch this run checked out or converged on, when none
+ * is recorded: an earlier create can fail after git made the branch, and a
+ * worktree made by git alone has none. It is the base this run would have
+ * created the branch from, resolved without fetching (converging never
+ * touches the network), at the commit where the branch forked from it. A
+ * recorded base is never overwritten. Returns a " · " clause, or "".
+ */
+function recordMissingBase(
+  from: string,
+  branch: string,
+  chosen: { startPoint: string; oid: string } | { raw: string | undefined },
+  pluginOptions: ReturnType<typeof loadPluginOptions>,
+  exec: ProcessRunner,
+): string {
+  if (hasRecordedBase(from, branch, exec)) return '';
+  let base: { ref: string; oid: string };
+  if ('startPoint' in chosen) {
+    base = { ref: chosen.startPoint, oid: chosen.oid };
+  } else {
+    const spec: BaseSpec = chosen.raw === undefined ? { kind: 'auto' } : parseBaseSpec(chosen.raw);
+    const resolution = resolveBase(from, spec, basePolicyFrom(pluginOptions.base, true), exec);
+    if (!resolution.ok) return ` · warning: no base recorded (${resolution.detail})`;
+    base = resolution.base;
+  }
+  const fork = exec('git', ['merge-base', `refs/heads/${branch}`, base.oid], from);
+  const forkPoint = fork.status === 0 ? fork.stdout.trim() : '';
+  if (forkPoint === '') {
+    return ` · warning: no base recorded (${branch} shares no history with ${base.ref})`;
+  }
+  const recorded = recordBase(from, branch, { ref: base.ref, oid: forkPoint }, exec);
+  return recorded.ok
+    ? ` · recorded base ${base.ref} @ ${forkPoint} (where ${branch} forked from it; none was recorded)`
+    : ` · warning: base not recorded in git config (${recorded.detail})`;
 }
 
 /** The in-repo layout puts the worktree inside the source checkout. Unless the
@@ -337,12 +448,27 @@ export function createWorktree(
     (flag) => ` · ${flag} is creation-only and was not reapplied`,
   );
 
+  // The base a converge records when none is: the same choice a create makes.
+  const convergeBase =
+    resolvedStartPoint !== undefined
+      ? { startPoint: options.startPoint!, oid: resolvedStartPoint }
+      : { raw: options.base ?? pluginOptions.base.ref };
+
   let sweep: ReturnType<typeof sweepRecycler>;
   const created = stage('git-worktree-add', () => {
     if (pathExists) {
       const outcome = classifyExisting(from, worktreePath, options.branch, exec);
       result.converged = outcome.ok;
-      if (outcome.ok) outcome.detail += notReapplied.join('');
+      if (outcome.ok) {
+        outcome.detail += notReapplied.join('');
+        outcome.detail += recordMissingBase(
+          from,
+          options.branch,
+          convergeBase,
+          pluginOptions,
+          exec,
+        );
+      }
       return outcome;
     }
     // A worktree dir deleted by hand (rm -rf, no `git worktree remove`)
@@ -365,21 +491,22 @@ export function createWorktree(
     // If the branch already exists (e.g. a previous worktree of it was
     // removed), check it out instead of -b creating it — converge semantics
     // extend to the branch, not just the directory.
-    const addArgs = branchExists
-      ? ['worktree', 'add', worktreePath, options.branch]
-      : ['worktree', 'add', worktreePath, '-b', options.branch, creationOid!];
-    let r = exec('git', addArgs, from);
-    for (let attempt = 1; attempt < GIT_RETRY_ATTEMPTS; attempt += 1) {
-      if (r.status === 0 || r.error || !isLockContention(r.stderr)) break;
-      sleepMs(GIT_RETRY_DELAY_MS * attempt);
-      r = exec('git', addArgs, from);
+    const added = addWorktree(
+      from,
+      worktreePath,
+      options.branch,
+      branchExists ? undefined : creationOid!,
+      exec,
+    );
+    if (added.error) return { detail: String(added.error.message), ok: false };
+    if (!added.ok) return { detail: `${added.detail}${added.notes}${cleared}`, ok: false };
+    if (branchExists) {
+      const base = recordMissingBase(from, options.branch, convergeBase, pluginOptions, exec);
+      return {
+        detail: `${worktreePath}${notReapplied.join('')}${base}${added.notes}${cleared}`,
+        ok: true,
+      };
     }
-    if (r.error) return { detail: String(r.error.message), ok: false };
-    if (r.status !== 0) {
-      return { detail: `${(r.stderr || r.stdout).trim().slice(0, 400)}${cleared}`, ok: false };
-    }
-    if (branchExists)
-      return { detail: `${worktreePath}${notReapplied.join('')}${cleared}`, ok: true };
     // The new branch is NOT set to track its base (the OID, not the ref, was
     // passed), so `git push` never targets the default branch. The base goes
     // in git config instead, where remove and other tools can read it.
@@ -389,7 +516,7 @@ export function createWorktree(
         recorded.ok
           ? `${worktreePath} · based on ${result.base!.ref} @ ${creationOid}`
           : `${worktreePath} · warning: base not recorded in git config (${recorded.detail})`
-      }${cleared}`,
+      }${added.notes}${cleared}`,
       ok: true,
     };
   });

@@ -12,6 +12,18 @@ export function isLockContention(stderr: string): boolean {
   return /\.lock['"]?[:.]?\s|File exists|another git process|cannot lock ref/i.test(stderr);
 }
 
+/** The line of git's stderr that says what failed: its first `fatal:` or
+ * `error:` line (git prints progress such as "Preparing worktree" first),
+ * else its first line. */
+export function gitErrorLine(stderr: string): string {
+  const lines = stderr
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const failure = lines.find((line) => /^(fatal|error):/.test(line)) ?? lines[0] ?? '';
+  return failure.slice(0, 200);
+}
+
 export function sleepMs(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
