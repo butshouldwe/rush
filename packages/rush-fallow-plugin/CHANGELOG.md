@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-fallow-plugin
 
-This log was last generated on Mon, 14 Dec 2026 19:40:54 GMT and should not be manually modified.
+This log was last generated on Mon, 14 Dec 2026 22:21:23 GMT and should not be manually modified.
+
+## 0.6.1
+Mon, 14 Dec 2026 22:21:23 GMT
+
+### Patches
+
+- Keep the root pass's config at one path from run to run: common/temp/fallow-rush-config-<hash>/fallow-rush.json, where the hash comes from the file's bytes, and keep it after the run. fallow keys the base snapshot it saves for audit --base on the config's path, so the new folder each run made every --base run analyse the base again. A second --base run with the same tree, base and config now reuses the snapshot. An existing file with the same bytes is used as it is; otherwise the file is written beside it and renamed into place.
 
 ## 0.6.0
 Mon, 14 Dec 2026 19:40:54 GMT
