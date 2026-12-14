@@ -76,12 +76,23 @@ export interface InstallOptions {
   hints: InstallHints;
 }
 
+/** A command create runs in every worktree it makes or converges on, after
+ * every other stage succeeded (see postCreate.ts). */
+export interface PostCreateOptions {
+  /** The program, then its arguments, each passed exactly as given: no shell
+   * starts it. Absent: no post-create stage. */
+  command?: string[];
+  /** Stop the command, with every process it started, after this long. */
+  timeoutSeconds: number;
+}
+
 export interface PluginOptions {
   layout: Layout;
   claude: ClaudeBootstrapOptions;
   base: BaseOptions;
   hydrate: HydrateOptions;
   install: InstallOptions;
+  postCreate: PostCreateOptions;
   /** The options file that was read, or undefined when none exists. */
   source?: string;
 }
@@ -98,8 +109,16 @@ export function defaultPluginOptions(): PluginOptions {
     base: { fetch: true, fetchMaxAgeSeconds: 600, fetchTimeoutSeconds: 10 },
     hydrate: { enabled: false, refresh: 'background' },
     install: { timeoutSeconds: DEFAULT_INSTALL_TIMEOUT_SECONDS, hints: {} },
+    postCreate: { timeoutSeconds: DEFAULT_POST_CREATE_TIMEOUT_SECONDS },
   };
 }
+
+/** 10 minutes: room for a setup script that builds a little, short enough
+ * that a hung one ends with a reason. */
+export const DEFAULT_POST_CREATE_TIMEOUT_SECONDS = 600;
+/** Most elements a post-create command may have: a program and its
+ * arguments, not a generated list. */
+const MAX_POST_CREATE_ARGS = 64;
 
 /** 20 minutes: well past a cold install of a large monorepo, short enough
  * that a stalled one ends with a reason inside a long agent-hook timeout. */
@@ -135,6 +154,39 @@ function parseInstallOptions(raw: unknown, where: string): InstallOptions {
     }
   }
   return install;
+}
+
+function parsePostCreateOptions(raw: unknown, where: string): PostCreateOptions {
+  const postCreate = defaultPluginOptions().postCreate;
+  if (!isRecord(raw)) throw new UsageError(`${where}: expected an object`);
+  rejectUnknownKeys(raw, ['command', 'timeoutSeconds'], where);
+  if (raw.command !== undefined) {
+    const commandWhere = `${where}.command`;
+    const { command } = raw;
+    if (
+      !Array.isArray(command) ||
+      command.length === 0 ||
+      command.length > MAX_POST_CREATE_ARGS ||
+      !command.every((part) => typeof part === 'string' && !part.includes('\0'))
+    ) {
+      throw new UsageError(
+        `${commandWhere}: expected an array of 1 to ${MAX_POST_CREATE_ARGS} strings, the program and then its arguments (no shell starts it, so give each argument as its own string)`,
+      );
+    }
+    if ((command[0] as string).trim().length === 0) {
+      throw new UsageError(`${commandWhere}: the first element, the program, is empty`);
+    }
+    postCreate.command = [...(command as string[])];
+  }
+  if (raw.timeoutSeconds !== undefined) {
+    postCreate.timeoutSeconds = parseWholeSeconds(
+      raw.timeoutSeconds,
+      `${where}.timeoutSeconds`,
+      1,
+      MAX_INSTALL_TIMEOUT_SECONDS,
+    );
+  }
+  return postCreate;
 }
 
 function parseHydrateOptions(raw: unknown, where: string): HydrateOptions {
@@ -235,7 +287,14 @@ function rejectUnknownKeys(
 export function parsePluginOptions(raw: unknown, where: string): PluginOptions {
   const options = defaultPluginOptions();
   if (!isRecord(raw)) throw new UsageError(`${where}: expected a JSON object`);
-  rejectUnknownKeys(raw, ['$schema', 'layout', 'claude', 'base', 'hydrate', 'install'], where);
+  rejectUnknownKeys(
+    raw,
+    ['$schema', 'layout', 'claude', 'base', 'hydrate', 'install', 'postCreate'],
+    where,
+  );
+  if (raw.postCreate !== undefined) {
+    options.postCreate = parsePostCreateOptions(raw.postCreate, `${where} → postCreate`);
+  }
   if (raw.base !== undefined) options.base = parseBaseOptions(raw.base, `${where} → base`);
   if (raw.install !== undefined) {
     options.install = parseInstallOptions(raw.install, `${where} → install`);

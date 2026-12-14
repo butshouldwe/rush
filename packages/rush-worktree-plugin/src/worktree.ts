@@ -31,6 +31,7 @@ import {
   tempFolderOf,
 } from './hydrate.js';
 import { linkSharedState, runRushInstall, type InstallReport } from './install.js';
+import { runPostCreate, type PostCreateReport } from './postCreate.js';
 import {
   loadPluginOptions,
   PLUGIN_OPTIONS_FILE,
@@ -116,6 +117,9 @@ export interface CreateOptions {
   /** Starts a background refresh of the template (tests). Default: a
    * detached run of this package's bin. */
   spawnRefresh?: SpawnRefresh;
+  /** Run `postCreate.command` from the options file. Default true;
+   * `--no-post-create` turns it off for one run. */
+  postCreate?: boolean;
 }
 
 export interface CreateResult {
@@ -142,6 +146,9 @@ export interface CreateResult {
   /** Where the install's complete output went and, when it failed, why
    * (`failure.class`) and what to do. Absent when no install ran. */
   install?: InstallReport;
+  /** What the post-create command was, its exit status and its log. Absent
+   * when none is configured, or it did not run. */
+  postCreate?: PostCreateReport;
 }
 
 export interface CreatedBase extends ResolvedBase {
@@ -536,6 +543,20 @@ export function createWorktree(
       }
       const hydrateStage = stages.find((s) => s.name === 'hydrate');
       if (hydrateStage !== undefined) hydrateStage.detail = result.hydration.detail;
+    }
+  }
+
+  // Last, and only on a worktree every earlier stage completed: the command
+  // may expect installed dependencies. A converge re-run runs it again.
+  const postCreate = pluginOptions.postCreate;
+  if (postCreate.command !== undefined && options.postCreate !== false) {
+    if (stages.every((s) => s.ok)) {
+      const command = postCreate.command;
+      stage('post-create', () => {
+        const run = runPostCreate(worktreePath, command, postCreate.timeoutSeconds, exec);
+        result.postCreate = run.report;
+        return run.outcome;
+      });
     }
   }
 

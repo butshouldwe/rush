@@ -58,6 +58,14 @@ autoinstaller name works; this example uses `rush-plugins`:
 Then `rush update-autoinstaller --name rush-plugins` and one `rush update`
 (plugin manifests load on the next update).
 
+Do the same `rush update` whenever you move to a newer release, in the same
+change. Rush defines the commands' parameters from the copy of
+`command-line.json` it cached in
+`common/autoinstallers/rush-plugins/rush-plugins/`, and only `rush update`
+refreshes that copy. Until then a parameter added since your last update is
+not available: Rush refuses it on the command line, and the command runs
+without it and prints a line naming it.
+
 The commands run inside the Rush process, through Rush's `globalPlugin`
 command API. Rush loads the plugin's entry point, `dist/plugin.cjs`, only
 when one of its commands runs, and hands the
@@ -78,7 +86,8 @@ Optional. One plain-JSON file (no comments) at
     "seedKeys": ["hasTrustDialogAccepted", "enabledMcpjsonServers"],
     "copySettingsLocal": false
   },
-  "hydrate": { "enabled": true, "refresh": "background" }
+  "hydrate": { "enabled": true, "refresh": "background" },
+  "postCreate": { "command": ["node", "scripts/worktree-setup.mjs", "--quiet"] }
 }
 ```
 
@@ -95,6 +104,8 @@ Optional. One plain-JSON file (no comments) at
 | `hydrate.refresh` | `background`: a create that finds the template missing, built with another Rush, pnpm or Node, or on another lockfile refreshes it after its own install, detached · `manual`: only `rush worktree-template --refresh` does | `background` |
 | `install.timeoutSeconds` | `1`–`86400`: stop `rush install`, with every process it started, after this long ([When the install fails](#when-the-install-fails)) | `1200` |
 | `install.hints` | a sentence per failure class (`timeout`, `store-path`, `lockfile`, `registry-auth`, `release-age`, `network`, `unknown`), at most 500 characters, added to that class's remedy: say how *this* repository renews a token or reaches its registry | `{}`: none |
+| `postCreate.command` | the program, then each argument as its own string (1 to 64 strings), run in every worktree after the other stages ([A command after create](#a-command-after-create)); `--no-post-create` skips it for one create | unset: nothing runs |
+| `postCreate.timeoutSeconds` | `1`–`86400`: stop the command, with every process it started, after this long | `600` |
 
 A missing file means the defaults. A file that exists but doesn't parse, or
 holds an unknown key or value, stops the command with exit 2 before
@@ -261,6 +272,9 @@ timed and reported:
    the template's path. A hit, or a hidden folder still missing, deletes the
    install state and installs from nothing, so a hydrated worktree is never
    one a fresh install would not produce.
+8. **post-create** — with `postCreate.command` only, and only when every
+   stage before it succeeded: runs that command in the worktree
+   ([A command after create](#a-command-after-create)).
 
 ### The recorded base
 
@@ -439,6 +453,36 @@ With `--json`, the report carries `install.log`, and after a failure
 `install.failure` with `class`, `evidence` and `remedy`, so a caller can
 branch on the class instead of parsing text. `rush worktree-template
 --refresh` reports its own install the same way.
+
+### A command after create
+
+`postCreate.command` names a command for every worktree to run once it
+exists, its agent state is in place and its dependencies are installed: a
+setup script, a codegen step, a warm-up build. It runs last, in the
+worktree, and only when every stage before it succeeded.
+
+```json
+{ "postCreate": { "command": ["node", "scripts/worktree-setup.mjs", "--quiet"] } }
+```
+
+The first string is the program and each later one is an argument, passed
+to it exactly as given: no shell starts the command. Give each argument as
+its own string, and run a script through its interpreter, as above. A program
+given as a relative path (`./scripts/setup`) resolves against the worktree;
+a bare name (`node`, `make`) is looked up on `PATH`. For more than one
+step, point the command at a script that runs them.
+
+The output goes to `common/temp/rush-worktree-plugin/post-create.log` in
+the worktree (mode `0600`, started over on every run). A command that exits
+non-zero, cannot start, or is still running after
+`postCreate.timeoutSeconds` (stopped together with every process it
+started) fails the stage: the create exits 1, the detail quotes the last
+lines of output and the log's path, and the worktree is kept. Fix the
+command and run the create again; it converges and runs the command again.
+So does every converge re-run, so write it to be safe to repeat.
+`--no-post-create` skips it for one create. With `--json`, the report
+carries `postCreate.command`, `postCreate.status` (the exit status) and
+`postCreate.log`.
 
 ### Listing worktrees
 
@@ -762,6 +806,9 @@ Best-effort, honestly labeled:
   front on every platform.
 - Hook wiring needs the `node -e` import-guard form (above) — the POSIX `sh`
   snippet does not run under cmd.exe.
+- `postCreate.command` starts the same way, from an argument array: name an
+  `.exe` (or a script's interpreter, such as `node`) as its program, not a
+  `.cmd` or `.bat` file.
 
 ## Requirements
 

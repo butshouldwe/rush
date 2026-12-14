@@ -41,12 +41,19 @@ interface FakeCommand {
 }
 
 /** A Rush global command whose parameters hold `values`, recording the order
- * of the plugin's calls into it. */
-function fakeCommand(commandName: string, values: Record<string, Value>): FakeCommand {
+ * of the plugin's calls into it. `undefinedInRush` names parameters Rush does
+ * not define, as when its cached command-line.json is from an older release. */
+function fakeCommand(
+  commandName: string,
+  values: Record<string, Value>,
+  undefinedInRush: readonly string[] = [],
+): FakeCommand {
   const calls: string[] = [];
   const kinds = new Map(
     commandLine.parameters
-      .filter((p) => p.associatedCommands.includes(commandName))
+      .filter(
+        (p) => p.associatedCommands.includes(commandName) && !undefinedInRush.includes(p.longName),
+      )
       .map((p) => [p.longName, p.parameterKind]),
   );
   const command = {
@@ -266,6 +273,53 @@ describe('RushWorktreePlugin', () => {
       expect(process.exitCode).toBe(code);
     },
   );
+
+  it('runs without a parameter Rush does not define, and says how to refresh its copy', async () => {
+    // A repository that moved to this release without a `rush update` still has
+    // the older command-line.json in its autoinstaller's cache, so Rush defines
+    // neither --no-post-create nor --no-hydrate for worktree-create.
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const { load, recorded } = recordingRun(0);
+      const fake = fakeCommand('worktree-create', { '--branch': 'feat/x', '--offline': true }, [
+        '--no-hydrate',
+        '--no-post-create',
+      ]);
+      await expect(
+        applyPlugin(load).get('worktree-create')!(fake.command),
+      ).resolves.toBeUndefined();
+
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]!.argv).toEqual(['create', '--branch', 'feat/x', '--offline']);
+      expect(fake.calls.slice(1)).toEqual(
+        PARAMETERS['worktree-create']!.filter(
+          (name) => name !== '--no-hydrate' && name !== '--no-post-create',
+        ),
+      );
+      const written = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
+      expect(written).toBe(
+        "rush-worktree-plugin: Rush's cached copy of this plugin's command-line.json has no " +
+          '--no-hydrate, --no-post-create, so worktree-create runs without them. ' +
+          'Run "rush update" to refresh the copy.\n',
+      );
+      expect(process.exitCode).toBeUndefined();
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it('writes nothing to stderr when Rush defines every parameter', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const { load } = recordingRun(0);
+      await applyPlugin(load).get('worktree-create')!(
+        fakeCommand('worktree-create', { '--branch': 'b' }).command,
+      );
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+    }
+  });
 });
 
 describe('--json-file through the globalPlugin path', () => {

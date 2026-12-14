@@ -77,6 +77,8 @@ Options (create):
                      virtual store required). Default: "hydrate.enabled" in
                      the options file.
   --no-hydrate       Do not copy from the template this time.
+  --no-post-create   Do not run "postCreate.command" from the options file
+                     this time.
   --json             Print the stage-timing report as JSON on stdout.
   --json-file <file> Also write the result to <file> as one JSON document,
                      { status, exitCode, data }, and print its path. The
@@ -208,6 +210,7 @@ export function cliMain(argv: string[], context: RunContext): number {
     'no-warm-claude'?: boolean;
     hydrate?: boolean;
     'no-hydrate'?: boolean;
+    'no-post-create'?: boolean;
     refresh?: boolean;
     remove?: boolean;
     layout?: string;
@@ -239,6 +242,7 @@ export function cliMain(argv: string[], context: RunContext): number {
         'no-warm-claude': { type: 'boolean' },
         hydrate: { type: 'boolean' },
         'no-hydrate': { type: 'boolean' },
+        'no-post-create': { type: 'boolean' },
         refresh: { type: 'boolean' },
         remove: { type: 'boolean' },
         layout: { type: 'string' },
@@ -317,10 +321,13 @@ export function cliMain(argv: string[], context: RunContext): number {
       return 2;
     }
   }
-  if (verb === 'remove' && (values.hydrate || values['no-hydrate'])) {
-    stderr.write(
-      `--${values.hydrate ? 'hydrate' : 'no-hydrate'} is valid only for create\n\n${HELP}`,
-    );
+  if (verb === 'remove' && (values.hydrate || values['no-hydrate'] || values['no-post-create'])) {
+    const flag = values.hydrate
+      ? 'hydrate'
+      : values['no-hydrate']
+        ? 'no-hydrate'
+        : 'no-post-create';
+    stderr.write(`--${flag} is valid only for create\n\n${HELP}`);
     return 2;
   }
   if (values.hydrate && values['no-hydrate']) {
@@ -452,6 +459,7 @@ export function cliMain(argv: string[], context: RunContext): number {
       shareStore: !values['no-share-store'],
       warmClaude: !values['no-warm-claude'],
       ...(values.hydrate ? { hydrate: true } : values['no-hydrate'] ? { hydrate: false } : {}),
+      ...(values['no-post-create'] ? { postCreate: false } : {}),
       layout,
       ...(context.invokingRush === undefined ? {} : { invokingRush: context.invokingRush }),
     });
