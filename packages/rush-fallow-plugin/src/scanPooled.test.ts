@@ -31,6 +31,7 @@ import {
   type AsyncProcessRunner,
   type ProcessResult,
   type ProcessRunner,
+  type StepTiming,
 } from './scan.js';
 import type { RushRepo } from './types.js';
 
@@ -188,6 +189,83 @@ describe('scanPooled', () => {
     );
     expect(exec).not.toHaveBeenCalled();
     expect(resolveNativeEngine).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells onTiming how long each step took, in order, a restarted run included', async () => {
+    const repo = repoOf(2);
+    let now = 0;
+    const clock = (): number => (now += 5);
+    let rootTries = 0;
+    const exec: AsyncProcessRunner = async (_command, args, cwd) => {
+      // The root pass (`--config <file> …`) stalls once; the watch starts it again.
+      if (args[0] === '--config' && rootTries++ === 0) {
+        return { status: null, stdout: '', stderr: '', stalledAfterMs: 120_000 };
+      }
+      return resultFor(args, cwd);
+    };
+    const timings: StepTiming[] = [];
+    await scanPooled(
+      repo,
+      {},
+      {
+        concurrency: 4,
+        engine: STUB_ENGINE,
+        exec,
+        gitExec,
+        clock,
+        onTiming: (timing) => timings.push(timing),
+      },
+    );
+    expect(timings.map(({ step }) => step)).toEqual([
+      'git-scope',
+      'engine',
+      'config-path',
+      'root-pass',
+      'project-pass',
+      'project-pass',
+      'project-passes',
+      'rollup',
+    ]);
+    expect(timings.every(({ ms }) => ms > 0)).toBe(true);
+    expect(timings.find(({ step }) => step === 'root-pass')?.restarted).toBe(true);
+    expect(timings.filter(({ restarted }) => restarted)).toHaveLength(1);
+    expect(
+      timings
+        .filter(({ step }) => step === 'project-pass')
+        .map(({ project }) => project)
+        .toSorted(),
+    ).toEqual(['p0', 'p1']);
+    // The pool's own entry says how many passes ran and at most how many at once.
+    expect(timings.find(({ step }) => step === 'project-passes')).toMatchObject({
+      passes: 2,
+      concurrency: 2,
+    });
+  });
+
+  it('still times a pass that fails, before the failure reaches the caller', async () => {
+    const repo = repoOf(2);
+    const exec: AsyncProcessRunner = async (_command, args, cwd) => {
+      if (path.basename(cwd) === 'p1') throw new Error('spawn failed');
+      return resultFor(args, cwd);
+    };
+    const timings: StepTiming[] = [];
+    await expect(
+      scanPooled(
+        repo,
+        {},
+        {
+          concurrency: 1,
+          engine: STUB_ENGINE,
+          exec,
+          gitExec,
+          onTiming: (timing) => timings.push(timing),
+        },
+      ),
+    ).rejects.toThrow('spawn failed');
+    expect(
+      timings.filter(({ step }) => step === 'project-pass').map(({ project }) => project),
+    ).toEqual(['p0', 'p1']);
+    expect(timings.at(-1)?.step).toBe('project-passes');
   });
 
   it('kills a pass that runs past its deadline and fails with FALLOW_RUSH_TIMEOUT', async () => {

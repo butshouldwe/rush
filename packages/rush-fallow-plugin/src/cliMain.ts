@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import { findRushRepo } from './rushRepo.js';
-import { DEFAULT_PASS_TIMEOUT_MS, DEFAULT_STALL_MS, scanPooled } from './scan.js';
+import {
+  DEFAULT_PASS_TIMEOUT_MS,
+  DEFAULT_STALL_MS,
+  scanPooled,
+  type ScanStep,
+  type StepTiming,
+} from './scan.js';
 import { parseConcurrency } from './engine.js';
 import {
   guardDefaultReportDir,
@@ -16,6 +22,9 @@ import { FallowRushError } from './errors.js';
 import { fallowMcpBin, fallowVersion } from './fallowBin.js';
 import { publish } from './publish.js';
 import type { Rollup } from './types.js';
+
+/** `--timings` names this many of the slowest project passes. HELP reads it, so it comes first. */
+const TIMINGS_SLOWEST = 5;
 
 const HELP = `fallow-rush: Fallow codebase intelligence across a Rush monorepo
 
@@ -85,6 +94,10 @@ Options:
                           path is refused (exit 2) before anything runs.
                           Relative paths resolve from the folder you ran the
                           command in, not from the Rush root as --out does.
+  --timings               Print on stderr how long each step took: the git
+                          scope, the engine check, the root pass, the project
+                          passes (the slowest ${TIMINGS_SLOWEST} by name) and the report
+                          write. Printed when the scan fails, too.
   -h, --help              Show this help.
 
 Subcommand:
@@ -255,6 +268,7 @@ export const REPORT_OPTIONS = {
   'fail-on-findings': { type: 'boolean' },
   json: { type: 'boolean' },
   'json-file': { type: 'string' },
+  timings: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const;
 
@@ -271,7 +285,62 @@ interface ReportOptions {
   'fail-on-findings'?: boolean;
   json?: boolean;
   'json-file'?: string;
+  timings?: boolean;
   help?: boolean;
+}
+
+const STEP_LABELS: Readonly<Record<ScanStep, string>> = {
+  'git-scope': 'git scope',
+  engine: 'engine check',
+  'config-path': 'config path',
+  'resolved-config': 'resolved config',
+  'root-pass': 'root pass',
+  'project-pass': 'project pass',
+  'project-passes': 'project passes',
+  'list-files': 'file list',
+  rollup: 'rollup',
+};
+
+/** `--timings`: each step's wall time on stderr, the project passes as one line. */
+function writeTimings(
+  stderr: Writable,
+  timings: readonly StepTiming[],
+  reportsMs: number | undefined,
+  totalMs: number,
+): void {
+  const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)} s`;
+  const line = (label: string, text: string): string => `  ${label.padEnd(16)} ${text}`;
+  const passes = timings.filter(({ step }) => step === 'project-pass');
+  const lines: string[] = [];
+  for (const timing of timings) {
+    if (timing.step === 'project-pass') continue;
+    let text = seconds(timing.ms);
+    if (timing.restarted) text += ' (stalled once, started again)';
+    if (timing.step === 'project-passes') {
+      const summed = passes.reduce((sum, pass) => sum + pass.ms, 0);
+      const slowest = passes.toSorted((a, b) => b.ms - a.ms).slice(0, TIMINGS_SLOWEST);
+      text +=
+        `: ${timing.passes ?? passes.length} pass(es), at most ${timing.concurrency ?? 1} at once, ` +
+        `${seconds(summed)} summed`;
+      if (slowest.length > 0) {
+        text += `; slowest: ${slowest
+          .map(
+            (pass) =>
+              `${terminalText(pass.project ?? '?')} ${seconds(pass.ms)}` +
+              `${pass.restarted ? ' (started again)' : ''}`,
+          )
+          .join(', ')}`;
+      }
+    }
+    lines.push(line(STEP_LABELS[timing.step], text));
+  }
+  // A scan that failed inside the pool never reaches its project-passes line: list what ran.
+  if (passes.length > 0 && !timings.some(({ step }) => step === 'project-passes')) {
+    lines.push(line(STEP_LABELS['project-passes'], `${passes.length} pass(es) finished or failed`));
+  }
+  if (reportsMs !== undefined) lines.push(line('reports written', seconds(reportsMs)));
+  lines.push(line('total', seconds(totalMs)));
+  stderr.write(`fallow-rush: timings (wall time)\n${lines.join('\n')}\n`);
 }
 
 /** How a report run ended: its exit code, the rollup `--json` prints, and why it stopped early. */
@@ -434,6 +503,12 @@ async function report(
 
   const output = values.out ?? values.report;
   const explicitOut = output !== undefined;
+  const timings: StepTiming[] = [];
+  const started = performance.now();
+  let reportsMs: number | undefined;
+  const flushTimings = (): void => {
+    if (values.timings) writeTimings(stderr, timings, reportsMs, performance.now() - started);
+  };
   try {
     const reportDir =
       output !== undefined
@@ -465,6 +540,7 @@ async function report(
               'killed it and started it again\n',
           );
         },
+        ...(values.timings ? { onTiming: (timing: StepTiming) => timings.push(timing) } : {}),
         onEngine: ({ package: used, passedOver }) => {
           if (used === undefined || passedOver === undefined) return;
           stderr.write(
@@ -482,7 +558,9 @@ async function report(
           .join(', ')}\n`,
       );
     }
+    const writing = performance.now();
     writeReports(rollup, reportDir, { explicitOut });
+    reportsMs = performance.now() - writing;
     const degraded = rollup.monorepo.degraded ?? [];
     if (degraded.length > 0) {
       // A project pass is listed before the root pass. The root pass's entries are notes on the
@@ -561,8 +639,10 @@ async function report(
     const gated =
       values['fail-on-findings'] &&
       (rollup.monorepo.totalFindings > 0 || rollup.monorepo.unsupported.length > 0);
+    flushTimings();
     return { exitCode: gated ? 3 : 0, data: rollup };
   } catch (err) {
+    flushTimings();
     if (err instanceof FallowRushError) {
       stderr.write(`fallow-rush: ${err.code}: ${terminalText(err.message)}\n`);
       return { exitCode: err.exitCode, data: null, error: `${err.code}: ${err.message}` };

@@ -76,6 +76,7 @@ rush fallow-report --out reports/fallow     # override report dir (default commo
 rush fallow-report --concurrency 50%        # project passes at once (default: RUSH_PARALLELISM, else all cores)
 rush fallow-report --pass-timeout 120       # seconds per Fallow run before it is killed (default 600)
 rush fallow-report --stall-timeout 60       # seconds a run may sit idle before it is killed and run again (default 120, 0 = off)
+rush fallow-report --base origin/main --timings  # how long each step took, on stderr (also when the scan fails)
 ```
 
 Run it from any folder in the repository: the scan, the default report
