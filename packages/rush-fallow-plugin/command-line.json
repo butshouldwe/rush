@@ -67,6 +67,13 @@
       "associatedCommands": ["fallow-report"]
     },
     {
+      "parameterKind": "string",
+      "longName": "--stall-timeout",
+      "argumentName": "SECONDS",
+      "description": "Seconds a fallow run may go with no CPU in its process tree before it is killed and run once more; a second stall fails the scan with FALLOW_RUSH_TIMEOUT. 0 turns the watch off (default 120; not on Windows).",
+      "associatedCommands": ["fallow-report"]
+    },
+    {
       "parameterKind": "flag",
       "longName": "--fail-on-findings",
       "description": "Exit 3 when any attributed finding or unsupported Fallow category exists; with --base, when the change introduces one.",

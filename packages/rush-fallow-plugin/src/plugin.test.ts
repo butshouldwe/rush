@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 
 vi.mock('./loadRun.js', () => ({ loadRun: vi.fn() }));
 
-import type { run } from './cliMain.js';
+import { REPORT_OPTIONS, type run } from './cliMain.js';
 import { loadRun } from './loadRun.js';
 import RushFallowPlugin, { PARAMETERS, VERB_ARGS, type CommandName } from './plugin.js';
 
@@ -228,6 +228,21 @@ describe('the plugin constants match the shipped definitions', () => {
           .map((parameter) => parameter.longName),
       );
     }
+  });
+
+  // Rush rejects a parameter command-line.json does not declare before the plugin runs, so an
+  // option the CLI parses but Rush does not know is reachable only through the fallow-rush bin.
+  // --stall-timeout was one (0.6.0 and 0.6.1).
+  it('declares for fallow-report every option the fallow-rush CLI parses, help aside', () => {
+    const declared = commandLine.parameters
+      .filter((parameter) => parameter.associatedCommands.includes('fallow-report'))
+      .map((parameter) => parameter.longName)
+      .toSorted();
+    const parsed = Object.keys(REPORT_OPTIONS)
+      .filter((name) => name !== 'help')
+      .map((name) => `--${name}`)
+      .toSorted();
+    expect(declared).toEqual(parsed);
   });
 
   it('every command is a globalPlugin command, and the manifest associates each one', () => {

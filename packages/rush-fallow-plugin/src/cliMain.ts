@@ -234,6 +234,25 @@ function envelopeOf({ exitCode, data, error }: Outcome): ResultEnvelope {
   };
 }
 
+/**
+ * The options `fallow-report` parses. Every one but `help` must also be declared in
+ * `command-line.json`, or Rush rejects it before the plugin sees it (a test holds the two equal).
+ */
+export const REPORT_OPTIONS = {
+  'changed-since': { type: 'string' },
+  base: { type: 'string' },
+  project: { type: 'string', multiple: true },
+  report: { type: 'string' },
+  out: { type: 'string' },
+  concurrency: { type: 'string' },
+  'pass-timeout': { type: 'string' },
+  'stall-timeout': { type: 'string' },
+  'fail-on-findings': { type: 'boolean' },
+  json: { type: 'boolean' },
+  'json-file': { type: 'string' },
+  help: { type: 'boolean', short: 'h' },
+} as const;
+
 /** The options `fallow-report` takes, as `parseArgs` returns them. */
 interface ReportOptions {
   'changed-since'?: string;
@@ -330,20 +349,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
   try {
     ({ values } = parseArgs({
       args: argv,
-      options: {
-        'changed-since': { type: 'string' },
-        base: { type: 'string' },
-        project: { type: 'string', multiple: true },
-        report: { type: 'string' },
-        out: { type: 'string' },
-        concurrency: { type: 'string' },
-        'pass-timeout': { type: 'string' },
-        'stall-timeout': { type: 'string' },
-        'fail-on-findings': { type: 'boolean' },
-        json: { type: 'boolean' },
-        'json-file': { type: 'string' },
-        help: { type: 'boolean', short: 'h' },
-      },
+      options: REPORT_OPTIONS,
     }));
   } catch (err) {
     stderr.write(`${err instanceof Error ? err.message : String(err)}\n\n${HELP}`);
