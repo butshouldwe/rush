@@ -6,7 +6,12 @@ import type { Writable } from 'node:stream';
 import { findRushRepo } from './rushRepo.js';
 import { DEFAULT_PASS_TIMEOUT_MS, DEFAULT_STALL_MS, scanPooled } from './scan.js';
 import { parseConcurrency } from './engine.js';
-import { guardDefaultReportDir, ScopeConflictError, writeReports } from './report.js';
+import {
+  guardDefaultReportDir,
+  guardScopeConflict,
+  ScopeConflictError,
+  writeReports,
+} from './report.js';
 import { FallowRushError } from './errors.js';
 import { fallowMcpBin, fallowVersion } from './fallowBin.js';
 import { publish } from './publish.js';
@@ -435,6 +440,17 @@ async function report(
         ? path.resolve(repo.rushJsonFolder, output)
         : path.join(repo.rushJsonFolder, 'common', 'temp', 'fallow-rush');
     if (!explicitOut) guardDefaultReportDir(reportDir);
+    // Refuse a scope clash now, from the arguments, rather than after the scan: the same check
+    // runs again under the report lock before anything is written.
+    const narrowed = values.project !== undefined && values.project.length > 0;
+    guardScopeConflict(
+      {
+        projectsFilter: narrowed ? [...values.project!].toSorted() : null,
+        scoped: narrowed || values['changed-since'] !== undefined || values.base !== undefined,
+      },
+      reportDir,
+      { explicitOut },
+    );
     const rollup = await scanPooled(
       repo,
       { changedSince: values['changed-since'], base: values.base, projects: values.project },

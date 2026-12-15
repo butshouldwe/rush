@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Refuse a scoped run (--project, --changed-since or --base) onto a report folder recorded for a different project scope before the scan, not after it. The refusal used to come only when the reports were written, so the whole scan ran first and its result was thrown away; the check still runs again under the report lock before anything is written.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

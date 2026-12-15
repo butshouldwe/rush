@@ -296,6 +296,40 @@ describe('cli contract (in-process, no build required)', () => {
     }
   });
 
+  it('refuses a scoped run onto a differently scoped report before it scans', async () => {
+    try {
+      await withRushRepo(async (dir) => {
+        const reportDir = path.join(dir, 'common', 'temp', 'fallow-rush');
+        fs.mkdirSync(reportDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(reportDir, 'monorepo.json'),
+          JSON.stringify({ projectsFilter: ['@x/a'] }),
+        );
+        vi.mocked(scanPooled).mockClear();
+        // One after another: each run reads the same report folder.
+        const projectRun = await runCliInProcess(['--project', '@x/b'], dir);
+        const changedRun = await runCliInProcess(['--changed-since', 'HEAD~1'], dir);
+        const baseRun = await runCliInProcess(['--base', 'main'], dir);
+        for (const refused of [projectRun, changedRun, baseRun]) {
+          expect(refused.status).toBe(2);
+          expect(refused.stderr).toContain('this run is scoped to');
+        }
+        expect(vi.mocked(scanPooled)).not.toHaveBeenCalled();
+
+        // The same scope, and an explicit --out, still reach the scan.
+        vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+        expect((await runCliInProcess(['--project', '@x/a'], dir)).status).toBe(0);
+        vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+        expect(
+          (await runCliInProcess(['--project', '@x/b', '--out', 'elsewhere'], dir)).status,
+        ).toBe(0);
+        expect(vi.mocked(scanPooled)).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
   it('says on stderr which run stalled and was started again, and keeps the exit code', async () => {
     try {
       await withRushRepo(async (dir) => {
