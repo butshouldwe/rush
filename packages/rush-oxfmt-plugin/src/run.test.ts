@@ -620,7 +620,11 @@ describe('process seam', () => {
         oxfmt: OXFMT_INSTALLS[1]!.install,
         ...request,
       });
-    const gitCommands = () => calls.filter((call) => call.bin === 'git').map((call) => call.args);
+    // A `-c key=value` prefix is config, not the command: drop it so callers compare subcommands.
+    const gitCommands = () =>
+      calls
+        .filter((call) => call.bin === 'git')
+        .map((call) => (call.args[0] === '-c' ? call.args.slice(2) : call.args));
     return { remote, runWith, gitCommands };
   }
 

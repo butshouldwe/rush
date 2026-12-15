@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { argBudget, chunkArgs } from './chunk.js';
-import { parseRawDiff } from './git.js';
+import { Git, parseRawDiff } from './git.js';
 import { compileGlobs, globToRegExp } from './glob.js';
 import { Oxfmt } from './oxfmt.js';
 import type { ProcessRunner } from './types.js';
@@ -101,5 +101,39 @@ describe('parseRawDiff', () => {
 
   it('returns nothing for empty output', () => {
     expect(parseRawDiff(Buffer.alloc(0))).toEqual([]);
+  });
+});
+
+const fails: ProcessRunner = () => ({
+  status: 128,
+  stdout: Buffer.alloc(0),
+  stderr: Buffer.from('fatal: bad revision'),
+});
+
+describe('Git', () => {
+  // Failure class: a config prefix before the subcommand makes the error name `-c` instead of
+  // the command that failed.
+  it('names the subcommand when a working-tree diff fails', () => {
+    expect(() => new Git(fails, '/repo').changedEntries('abc')).toThrow(
+      'git diff failed (exit 128): fatal: bad revision',
+    );
+    expect(() => new Git(fails, '/repo').unstagedPaths()).toThrow('git diff failed (exit 128)');
+  });
+
+  it('runs both working-tree diffs on one stat thread, and the index-only diff without it', () => {
+    const calls: (readonly string[])[] = [];
+    const ok: ProcessRunner = (_bin, args) => {
+      calls.push(args);
+      return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    };
+    const git = new Git(ok, '/repo');
+    git.changedEntries('abc');
+    git.unstagedPaths();
+    git.stagedEntries();
+    expect(calls.map((args) => args.slice(0, 3))).toEqual([
+      ['-c', 'core.preloadIndex=false', 'diff'],
+      ['-c', 'core.preloadIndex=false', 'diff'],
+      ['diff', '--cached', '--raw'],
+    ]);
   });
 });
