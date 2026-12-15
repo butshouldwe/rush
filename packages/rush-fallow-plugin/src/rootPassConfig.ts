@@ -29,14 +29,21 @@ export const TEST_FILE_PATTERNS: readonly string[] = [
   `**/__tests__/**/*.${SOURCE_EXTENSIONS}`,
 ];
 
+/**
+ * When the plugin turns on: whenever fallow discovers any file. Turning on adds nothing by itself, since in a
+ * repository with no test file the entry patterns match nothing, so the check need not look for tests.
+ *
+ * It used to be the entry patterns themselves, as `fileExists` conditions. fallow 3.57.0 spent most of a large
+ * monorepo's root pass evaluating those brace-set globs, about seven-eighths of its wall time and nine-tenths of its
+ * CPU time, against under a second with this one plain glob, for the same entry points and findings.
+ */
+export const TEST_FILES_DETECTION = { type: 'fileExists', pattern: '**/*' } as const;
+
 /** The framework plugin the root pass adds (fallow's `framework` config key). */
 export function testFilesPlugin(): Record<string, unknown> {
   return {
     name: TEST_FILES_PLUGIN_NAME,
-    detection: {
-      type: 'any',
-      conditions: TEST_FILE_PATTERNS.map((pattern) => ({ type: 'fileExists', pattern })),
-    },
+    detection: { ...TEST_FILES_DETECTION },
     entryPoints: [...TEST_FILE_PATTERNS],
     entryPointRole: 'test',
   };
