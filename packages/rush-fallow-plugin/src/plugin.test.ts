@@ -259,15 +259,19 @@ describe('the plugin constants match the shipped definitions', () => {
 
 // The built bundle as Rush loads it: require() of dist/plugin.cjs, which
 // imports the ESM implementation when a command runs. Skips when dist/ has
-// not been built, so a build-free `vitest run` still passes.
+// not been built, so a build-free `vitest run` still passes. The bundle is
+// loaded inside each test, not in the describe body: vitest still runs a
+// skipped describe's body to collect its tests, so a load there throws.
 describe.skipIf(!fs.existsSync(distPlugin))('dist/plugin.cjs', () => {
-  const loaded = createRequire(import.meta.url)(distPlugin) as {
-    default: typeof RushFallowPlugin;
-    VERB_ARGS: unknown;
-    PARAMETERS: unknown;
-  };
+  const load = () =>
+    createRequire(import.meta.url)(distPlugin) as {
+      default: typeof RushFallowPlugin;
+      VERB_ARGS: unknown;
+      PARAMETERS: unknown;
+    };
 
   it('default-exports the plugin class with the same constants', () => {
+    const loaded = load();
     expect(typeof loaded.default).toBe('function');
     expect(typeof loaded.default.prototype.apply).toBe('function');
     expect(loaded.VERB_ARGS).toEqual(VERB_ARGS);
@@ -281,7 +285,7 @@ describe.skipIf(!fs.existsSync(distPlugin))('dist/plugin.cjs', () => {
       return true;
     });
     const { session, handlers } = fakeSession();
-    new loaded.default().apply(session, { rushJsonFolder: pkgDir } as RushConfiguration);
+    new (load().default)().apply(session, { rushJsonFolder: pkgDir } as RushConfiguration);
     const failure = await handlers.get('fallow-report')!(
       fakeCommand({ ...unset('fallow-report'), '--pass-timeout': AWKWARD }),
     ).then(
