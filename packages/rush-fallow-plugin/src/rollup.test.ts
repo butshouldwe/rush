@@ -514,7 +514,7 @@ describe('ordering is ordinal, not locale-sensitive', () => {
 });
 
 /** fallow's own text for the diagnostic (a Rush-layout fixture run with no install), the same in
- * 3.55.0 and 3.57.0. */
+ * 3.55.0, 3.57.0 and 3.58.0. */
 const NODE_MODULES_MISSING =
   "'node_modules' does not exist. Package exports and conditional exports cannot be read, " +
   'framework plugins that activate on an installed package stay inactive, and dependency ' +
@@ -631,7 +631,7 @@ describe('degradedAnalyses (fallow workspace_diagnostics)', () => {
 
   it('buildRollup records them under monorepo.degraded, and leaves the field out when there are none', () => {
     const input: BuildRollupInput = {
-      fallowVersion: '3.57.0',
+      fallowVersion: '3.58.0',
       gitSha: 'a'.repeat(40),
       changedSince: null,
       projectsFilter: null,

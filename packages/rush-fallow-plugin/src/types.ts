@@ -252,8 +252,8 @@ export interface DegradedAnalysis {
 /** `fallow --format json` (kind "combined", schema_version 16 as of 3.57.0). */
 export interface FallowCombinedOutput extends FallowEnvelope {
   check?: FallowCheckSection | null;
-  /** Real shape through fallow 3.57.0: no `summary`; numbers live in `stats`
-   * (see __fixtures__/fallow-3.57.0-combined.json). */
+  /** Real shape through fallow 3.58.0: no `summary`; numbers live in `stats`
+   * (see __fixtures__/fallow-3.58.0-combined.json). */
   dupes?: {
     clone_groups?: unknown[];
     clone_families?: unknown[];
