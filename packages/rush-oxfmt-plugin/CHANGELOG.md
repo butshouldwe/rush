@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-oxfmt-plugin
 
-This log was last generated on Mon, 14 Dec 2026 18:09:42 GMT and should not be manually modified.
+This log was last generated on Wed, 16 Dec 2026 04:27:08 GMT and should not be manually modified.
+
+## 0.3.1
+Wed, 16 Dec 2026 04:27:08 GMT
+
+### Patches
+
+- Use less CPU on `--changed` and staged checks: both working-tree diffs now stat files on one thread (`-c core.preloadIndex=false`) instead of git's parallel index preload. On a large repository that cut the `--changed` check's CPU by about a third and made it about 0.16 s (9%) slower. What the diffs report is unchanged.
 
 ## 0.3.0
 Mon, 14 Dec 2026 18:09:42 GMT
