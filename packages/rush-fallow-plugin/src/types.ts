@@ -103,7 +103,8 @@ export interface Rollup {
    * touches a file (`base.scope`). */
   base: BaseRun | null;
   /** Project narrowing in effect (--project), or null for a full-repo run.
-   * Consumers must treat a non-null value as a partial view. */
+   * Consumers must treat a non-null value as a partial view. A narrowed run
+   * computes neither duplication nor health. */
   projectsFilter: string[] | null;
   monorepo: {
     /** Distinct problems across attributed findings: a cross-project finding
@@ -111,11 +112,13 @@ export interface Rollup {
      * here and in byType. With `base` set, introduced findings only. */
     totalFindings: number;
     byType: Record<string, number>;
-    /** Duplication metrics from fallow's dupes.stats (monorepo-wide; not
-     * narrowed by --project). */
+    /** Duplication metrics from fallow's dupes.stats (monorepo-wide). Empty in a
+     * narrowed run (projectsFilter set) and an introduced-only run (base set),
+     * which do not compute duplication. */
     dupes: Record<string, number>;
     /** Numeric health metrics from fallow's health.summary (monorepo-wide;
-     * config thresholds and strings dropped). */
+     * config thresholds and strings dropped). Empty in a narrowed or an
+     * introduced-only run, which do not compute health. */
     health: Record<string, number>;
     /** Nonempty Fallow categories this plugin does not yet map into attributed findings. */
     unsupported: Array<{ category: string; count: number }>;

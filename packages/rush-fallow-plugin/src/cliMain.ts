@@ -51,9 +51,10 @@ Options:
                           Cannot be combined with --changed-since.
   --project <name>        Narrow to the named Rush project(s). Repeatable.
                           Narrows project rollups, aggregate counts, and the
-                          --fail-on-findings gate; monorepo-wide dupes/health
-                          and the root pass are unaffected. The rollup records
-                          the filter in "projectsFilter".
+                          --fail-on-findings gate. The root pass still covers
+                          the whole repo, for dead code only: dupes and health
+                          are not computed. The rollup records the filter in
+                          "projectsFilter".
   --out <dir>             Report directory (default: common/temp/fallow-rush;
                           relative paths resolve from the repo root). Writes
                           monorepo.{json,md} + projects/<name>.{json,md}

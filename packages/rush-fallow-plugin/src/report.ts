@@ -103,7 +103,7 @@ export function monorepoMarkdown(rollup: Rollup): string {
       : []),
     ...(rollup.projectsFilter
       ? [
-          `- **Narrowed to project(s): ${rollup.projectsFilter.map((project) => markdownCode(project)).join(', ')}** — not a full-repo view`,
+          `- **Narrowed to project(s): ${rollup.projectsFilter.map((project) => markdownCode(project)).join(', ')}** — not a full-repo view; duplication and health are not computed`,
         ]
       : []),
     `- Attributed findings: **${rollup.monorepo.totalFindings}**`,

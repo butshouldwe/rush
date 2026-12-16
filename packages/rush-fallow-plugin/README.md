@@ -244,9 +244,12 @@ Semantics worth knowing:
   it leaves code spans alone. The JSON reports keep each value as Fallow gave
   it.
 - **`--project` narrows** the project rollups, the aggregate counts, and the
-  `--fail-on-findings` gate. The monorepo-wide sections (dupes, health,
-  plumbing) and the root pass's cost are unaffected; the rollup records the
-  narrowing in `projectsFilter`, so a partial view is always labeled.
+  `--fail-on-findings` gate. The root pass still scans the whole repo, so
+  exports and cycles are judged against every importer, but for dead code
+  only: duplication and health are monorepo-wide and attributed to no project,
+  so a narrowed run leaves them out (as `--base` does). Run without
+  `--project` for those. The rollup records the narrowing in
+  `projectsFilter`, so a partial view is always labeled.
 - **Clobber guard (closes [issue #5](https://github.com/butshouldwe/rush/issues/5))**:
   a scoped run (`--project` and/or `--changed-since`) that would land on top
   of a report recorded for a *different* `--project` scope refuses (exit 2)

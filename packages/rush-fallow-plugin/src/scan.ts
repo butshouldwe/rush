@@ -640,6 +640,8 @@ function assertRequestsApplied(
 interface PassPlan {
   changedSince: string | undefined;
   base: BaseComparison | undefined;
+  /** A run narrowed with `--project` (and not `--base`): the root pass runs the dead-code analysis only. */
+  deadCodeOnly: boolean;
 }
 
 /**
@@ -651,9 +653,20 @@ function auditArgs(mergeBase: string, only: string): string[] {
   return ['audit', '--base', mergeBase, '--gate', 'new-only', '--only', only];
 }
 
+/**
+ * What a narrowed root pass asks fallow for. Duplication and health are monorepo-wide and attributed to no
+ * project, and health is most of a cold root pass's cost: its hotspots, targets and change coupling read the git
+ * history. A narrowed run reports on its projects, so it leaves both out, as an introduced-only run does. The
+ * dead-code section is the same either way.
+ */
+export const DEAD_CODE_ONLY_ARGS: readonly string[] = ['--only', 'dead-code'];
+
 function rootPassArgs(plan: PassPlan): string[] {
   if (plan.base) return auditArgs(plan.base.mergeBase, 'dead-code,architecture');
-  return plan.changedSince ? ['--changed-since', plan.changedSince] : [];
+  return [
+    ...(plan.deadCodeOnly ? DEAD_CODE_ONLY_ARGS : []),
+    ...(plan.changedSince ? ['--changed-since', plan.changedSince] : []),
+  ];
 }
 
 function rootPassKind(plan: PassPlan): ReportKind {
@@ -754,7 +767,8 @@ function checkRootPass(document: Record<string, unknown>, plan: PassPlan): Fallo
       'the root pass returned no dead-code section ("check"), so there is nothing to attribute',
     );
   }
-  return combined;
+  // A narrowed root pass asked for dead code only; it reports no duplication or health.
+  return plan.deadCodeOnly ? { ...combined, dupes: null, health: null } : combined;
 }
 
 /**
@@ -971,13 +985,19 @@ function passProjects(
   return selected.filter((project) => scanned.has(project.packageName));
 }
 
-function passPlan(exec: ProcessRunner, root: string, options: ScanOptions): PassPlan {
+function passPlan(
+  exec: ProcessRunner,
+  root: string,
+  options: ScanOptions,
+  narrowed: boolean,
+): PassPlan {
   if (options.base !== undefined && options.changedSince !== undefined) {
     throw new RangeError('--base and --changed-since cannot be combined');
   }
   return {
     changedSince: options.changedSince,
     base: options.base === undefined ? undefined : resolveBase(exec, root, options.base),
+    deadCodeOnly: narrowed && options.base === undefined,
   };
 }
 
@@ -1137,8 +1157,9 @@ function finishRollup(
  *
  *  Pass 1 — fallow at the repo root: monorepo-aware reachability. This is the
  *  only pass that can correctly judge exports ("is this imported anywhere?")
- *  and cross-package cycles. It always scans the whole repo — `--project`
- *  narrows reporting and the per-project pass, not this cost. It loads the
+ *  and cross-package cycles. It always scans the whole repo; `--project`
+ *  narrows reporting and the per-project pass, and leaves out duplication and
+ *  health, which it would not report on (DEAD_CODE_ONLY_ARGS). It loads the
  *  repository's own config plus test files as entry points, so code that
  *  only tests use is reachable (rootPassConfig.ts).
  *
@@ -1163,7 +1184,7 @@ export function scan(
   exec: ProcessRunner = runProcess,
 ): Rollup {
   const { narrowed, selected } = selectProjects(repo, options);
-  const plan = passPlan(exec, repo.rushJsonFolder, options);
+  const plan = passPlan(exec, repo.rushJsonFolder, options, narrowed);
   const scope = plan.base
     ? baseScope(repo, selected, changedFiles(exec, repo.rushJsonFolder, plan.base.mergeBase))
     : undefined;
@@ -1348,7 +1369,7 @@ export async function scanPooled(
   // A --base fallow could not compare with refuses before the engine is
   // verified or any pass runs.
   const { plan, scope } = timedSync('git-scope', () => {
-    const planned = passPlan(gitExec, repo.rushJsonFolder, options);
+    const planned = passPlan(gitExec, repo.rushJsonFolder, options, narrowed);
     return {
       plan: planned,
       scope: planned.base

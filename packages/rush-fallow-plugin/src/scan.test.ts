@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { baseScope, scan, type ProcessRunner } from './scan.js';
+import { baseScope, DEAD_CODE_ONLY_ARGS, scan, type ProcessRunner } from './scan.js';
 import { PROJECT_PASS_FILTER_ARGS } from './categories.js';
 import { FallowRushError } from './errors.js';
 import { fallowBin } from './fallowBin.js';
@@ -92,6 +92,11 @@ const fakeExec: ProcessRunner = (bin, args, cwd) => {
   };
 };
 
+/** A flag and the argument after it, as a run passed them. */
+function pair(args: string[], flag: string): string[] {
+  return args.slice(args.indexOf(flag), args.indexOf(flag) + 2);
+}
+
 describe('scan (orchestration via injected runner)', () => {
   it('full run: distinct-problem aggregates, real dupes/health shapes, null filter', () => {
     const rollup = scan(repoFixture(), {}, fakeExec);
@@ -104,15 +109,41 @@ describe('scan (orchestration via injected runner)', () => {
     expect(rollup.gitSha).toBe('c'.repeat(40));
   });
 
-  it('narrowed run records the filter, narrows counts, keeps monorepo-wide sections', () => {
+  it('narrowed run records the filter, narrows counts, computes no dupes or health', () => {
     const rollup = scan(repoFixture(), { projects: ['web-app'] }, fakeExec);
     expect(rollup.projectsFilter).toEqual(['web-app']);
     expect(rollup.projects.map((p) => p.project)).toEqual(['web-app']);
     expect(rollup.monorepo.totalFindings).toBe(1);
     expect(rollup.monorepo.byType).toEqual({ 'unused-dependency': 1 });
-    // monorepo-wide sections are not project-attributed and survive narrowing
-    expect(rollup.monorepo.dupes['clone-groups']).toBe(2);
-    expect(rollup.monorepo.health['files-analyzed']).toBe(9);
+    // Duplication and health are monorepo-wide and attributed to no project:
+    // a narrowed run does not compute them, even when fallow returns them.
+    expect(rollup.monorepo.dupes).toEqual({});
+    expect(rollup.monorepo.health).toEqual({});
+  });
+
+  it('a narrowed root pass asks fallow for dead code only; a full one for everything', () => {
+    const rootArgs = (filter: string[] | undefined, changedSince?: string): string[] => {
+      const seen: string[][] = [];
+      const applied = changedSince
+        ? { 'changed-since': { status: 'applied', affects: 'scope', requested: changedSince } }
+        : undefined;
+      const runner: ProcessRunner = (bin, args, cwd) => {
+        const result = fakeExec(bin, args, cwd);
+        if (bin === 'git' || noRepoConfig(args) || args[1] === 'list') return result;
+        if (args[1] !== 'dead-code') seen.push(args.slice(1));
+        if (!applied) return result;
+        const document = JSON.parse(result.stdout) as Record<string, unknown>;
+        return { ...result, stdout: JSON.stringify({ ...document, request_outcomes: applied }) };
+      };
+      scan(repoFixture(), { projects: filter, changedSince }, runner);
+      expect(seen).toHaveLength(1);
+      return seen[0]!;
+    };
+    expect(pair(rootArgs(['web-app']), '--only')).toEqual([...DEAD_CODE_ONLY_ARGS]);
+    expect(rootArgs(undefined)).not.toContain('--only');
+    const narrowedSince = rootArgs(['web-app'], 'HEAD');
+    expect(pair(narrowedSince, '--only')).toEqual(['--only', 'dead-code']);
+    expect(pair(narrowedSince, '--changed-since')).toEqual(['--changed-since', 'HEAD']);
   });
 
   it('narrowed to both cycle members still counts the cycle once in aggregates', () => {

@@ -528,6 +528,7 @@ describe('markdown tables', () => {
     rollup.projectsFilter = ['util-lib'];
     const md = monorepoMarkdown(rollup);
     expect(md).toContain('Narrowed to project(s): `util-lib`');
+    expect(md).toContain('not a full-repo view; duplication and health are not computed');
   });
 
   it('labels an introduced-only rollup with its merge base and the inherited counts', () => {
