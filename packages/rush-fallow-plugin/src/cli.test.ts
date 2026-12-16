@@ -395,6 +395,43 @@ describe('cli contract (in-process, no build required)', () => {
     }
   });
 
+  it('--timings prints the steps in the scan’s order, and marks those that ran alongside the root pass', async () => {
+    try {
+      await withRushRepo(async (dir) => {
+        vi.mocked(scanPooled).mockImplementationOnce(async (...args) => {
+          const onTiming = args[2]?.onTiming;
+          // A --base run: the listing and the pool end before the root pass does.
+          onTiming?.({ step: 'git-scope', ms: 40 });
+          onTiming?.({ step: 'changed-files', ms: 800, alongsideRootPass: true });
+          onTiming?.({ step: 'project-pass', ms: 1_000, project: '@x/docs' });
+          onTiming?.({
+            step: 'project-passes',
+            ms: 1_010,
+            passes: 1,
+            concurrency: 1,
+            alongsideRootPass: true,
+          });
+          onTiming?.({ step: 'root-pass', ms: 5_200 });
+          onTiming?.({ step: 'rollup', ms: 40 });
+          return cliRollup({});
+        });
+        const timed = await runCliInProcess(['--timings'], dir);
+        expect(timed.status).toBe(0);
+        expect(timed.stderr.split('\n').filter(Boolean).slice(0, 6)).toEqual([
+          'fallow-rush: timings (wall time)',
+          '  git scope        0.04 s',
+          '  root pass        5.20 s',
+          '  changed files    0.80 s, alongside the root pass',
+          '  project passes   1.01 s, alongside the root pass: 1 pass(es), at most 1 at once, 1.00 s summed; ' +
+            'slowest: @x/docs 1.00 s',
+          '  rollup           0.04 s',
+        ]);
+      });
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
   it('says on stderr which fallow build it used when it passed one over, and nothing otherwise', async () => {
     try {
       await withRushRepo(async (dir) => {

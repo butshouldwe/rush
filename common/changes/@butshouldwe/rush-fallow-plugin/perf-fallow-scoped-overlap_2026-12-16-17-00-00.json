@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "A scoped run (--base or --project) runs its project passes, and --base's listing of the changed files, while the root pass runs instead of after it; none of them needs the root pass's result. A full or --changed-since run keeps the old order, so its root pass and pool never hold memory at once. The reports are unchanged. --timings prints its steps in the scan's order and marks the ones that ran alongside the root pass, and --base's listing is its own step, \"changed files\".",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

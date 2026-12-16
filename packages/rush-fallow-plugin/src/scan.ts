@@ -1236,6 +1236,7 @@ export type ScanStep =
   | 'config-path'
   | 'resolved-config'
   | 'root-pass'
+  | 'changed-files'
   | 'project-pass'
   | 'project-passes'
   | 'list-files'
@@ -1253,6 +1254,8 @@ export interface StepTiming {
   /** For `project-passes`: how many passes the pool ran, and at most how many at once. */
   passes?: number;
   concurrency?: number;
+  /** For `changed-files` and `project-passes`: the step ran while the root pass did. */
+  alongsideRootPass?: boolean;
 }
 
 /** Pooled project passes each get one thread (the pool supplies the
@@ -1346,12 +1349,12 @@ export async function scanPooled(
   // Each step tells onTiming how long it took when it ends, whether or not it throws.
   const tell = (step: ScanStep, started: number, extra?: () => Partial<StepTiming>): void =>
     pool.onTiming?.({ step, ms: clock() - started, ...extra?.() });
-  const timedSync = <T>(step: ScanStep, work: () => T): T => {
+  const timedSync = <T>(step: ScanStep, work: () => T, extra?: () => Partial<StepTiming>): T => {
     const started = clock();
     try {
       return work();
     } finally {
-      tell(step, started);
+      tell(step, started, extra);
     }
   };
   const timed = async <T>(
@@ -1368,17 +1371,14 @@ export async function scanPooled(
   };
   // A --base fallow could not compare with refuses before the engine is
   // verified or any pass runs.
-  const { plan, scope } = timedSync('git-scope', () => {
-    const planned = passPlan(gitExec, repo.rushJsonFolder, options, narrowed);
-    return {
-      plan: planned,
-      scope: planned.base
-        ? baseScope(repo, all, changedFiles(gitExec, repo.rushJsonFolder, planned.base.mergeBase))
-        : undefined,
-    };
-  });
-  const selected = passProjects(all, scope);
-  const projectDirs = selected.map((project) => dirs.get(project.packageName)!);
+  const plan = timedSync('git-scope', () =>
+    passPlan(gitExec, repo.rushJsonFolder, options, narrowed),
+  );
+  // A scoped run (--base or --project) usually has few project passes, and none of them needs the root
+  // pass's result, so they run while it does, and so does --base's listing of the changed files,
+  // which picks them. A full or --changed-since run, hundreds of passes, waits for the root pass,
+  // so the root pass and the pool never hold memory at the same time.
+  const alongside = plan.base !== undefined || narrowed;
   const engine = timedSync('engine', () => pool.engine ?? resolveNativeEngine());
   pool.onEngine?.(engine);
   const exec = pool.exec ?? runProcessAsync;
@@ -1434,30 +1434,63 @@ export async function scanPooled(
           root,
         );
   const config = writeRootPassConfig(root, found, framework);
-  const rootPass = checkRootPass(
-    await run([...rootPassArgs(plan), '--config', config], root, rootPassKind(plan), 'root-pass'),
-    plan,
-  );
+  // The root pass starts here; an async function runs up to its first await, so fallow is
+  // spawned before the next line. The no-op handler keeps a failure that lands while the project
+  // passes run from counting as unhandled; the result is awaited below either way.
+  const rootRun = run(
+    [...rootPassArgs(plan), '--config', config],
+    root,
+    rootPassKind(plan),
+    'root-pass',
+  ).then((document) => checkRootPass(document, plan));
+  rootRun.catch(() => undefined);
+  const rootFirst = alongside ? undefined : await rootRun;
+  const marked = (): Partial<StepTiming> => (alongside ? { alongsideRootPass: true } : {});
 
-  const outputs = await timed(
-    'project-passes',
-    () =>
-      runPool(selected, concurrency, async (project) => {
-        const index = selected.indexOf(project);
-        return checkProjectPass(
-          await run(
-            [...projectPassArgs(plan), ...POOLED_PROJECT_ARGS],
-            projectDirs[index]!,
-            projectPassKind(plan),
-            'project-pass',
+  let scope: BaseScope | undefined;
+  let selected: RushRepo['projects'];
+  let outputs: FallowDeadCodeOutput[];
+  try {
+    scope = plan.base
+      ? timedSync(
+          'changed-files',
+          () => baseScope(repo, all, changedFiles(gitExec, root, plan.base!.mergeBase)),
+          marked,
+        )
+      : undefined;
+    const chosen = passProjects(all, scope);
+    selected = chosen;
+    const projectDirs = chosen.map((project) => dirs.get(project.packageName)!);
+    outputs = await timed(
+      'project-passes',
+      () =>
+        runPool(chosen, concurrency, async (project) => {
+          const index = chosen.indexOf(project);
+          return checkProjectPass(
+            await run(
+              [...projectPassArgs(plan), ...POOLED_PROJECT_ARGS],
+              projectDirs[index]!,
+              projectPassKind(plan),
+              'project-pass',
+              project.packageName,
+            ),
+            plan,
             project.packageName,
-          ),
-          plan,
-          project.packageName,
-        );
+          );
+        }),
+      () => ({
+        passes: chosen.length,
+        concurrency: Math.min(concurrency, chosen.length),
+        ...marked(),
       }),
-    () => ({ passes: selected.length, concurrency: Math.min(concurrency, selected.length) }),
-  );
+    );
+  } catch (error) {
+    // The root pass is not left running behind a failed listing or project pass. Its own
+    // failure, the earlier step, is the one reported.
+    if (alongside) await rootRun;
+    throw error;
+  }
+  const rootPass = rootFirst ?? (await rootRun);
   const projectPasses = new Map<string, FallowDeadCodeOutput>();
   for (const [index, project] of selected.entries()) {
     projectPasses.set(project.packageName, outputs[index]!);

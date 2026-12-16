@@ -286,11 +286,16 @@ Semantics worth knowing:
   binary that fails is never run (`FALLOW_RUSH_ENGINE_ERROR`). It must then
   answer `fallow --version` with the pinned version; on Linux, a build that
   cannot load is passed over for the next installed one (see "Old glibc").
-  The root pass
-  then runs alone, and the per-project passes run in a bounded pool
-  (`--concurrency`, parsed like Rush's `--parallelism`: an integer, `50%`, or
-  `max`; default `RUSH_PARALLELISM`, else the core count, less one on
-  Windows), each with one thread and no incremental cache, so projects no
+  In a full or `--changed-since` run the root pass
+  then runs alone, and the per-project passes run after it in a bounded pool,
+  so the two never hold memory at once. A scoped run (`--base` or
+  `--project`) usually has few project passes, and none needs the root pass's result:
+  they run while it does, and so does `--base`'s listing of the changed files
+  (`--timings` marks those steps "alongside the root pass"). The pool is
+  bounded by `--concurrency` (parsed like Rush's `--parallelism`: an integer,
+  `50%`, or `max`; default `RUSH_PARALLELISM`, else the core count, less one
+  on Windows), and each project pass runs with one thread and no incremental
+  cache, so projects no
   longer get a `.fallow/` directory (the root pass still writes one at the
   repository root). Every Fallow run has a deadline (`--pass-timeout`,
   default 600 s); a run past it is killed together with the processes it

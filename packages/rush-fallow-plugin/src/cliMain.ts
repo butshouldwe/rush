@@ -296,11 +296,15 @@ const STEP_LABELS: Readonly<Record<ScanStep, string>> = {
   'config-path': 'config path',
   'resolved-config': 'resolved config',
   'root-pass': 'root pass',
+  'changed-files': 'changed files',
   'project-pass': 'project pass',
   'project-passes': 'project passes',
   'list-files': 'file list',
   rollup: 'rollup',
 };
+
+/** The order `--timings` prints the steps in: the scan's own, whichever step ends first. */
+const STEP_ORDER: readonly ScanStep[] = Object.keys(STEP_LABELS) as ScanStep[];
 
 /** `--timings`: each step's wall time on stderr, the project passes as one line. */
 function writeTimings(
@@ -313,10 +317,14 @@ function writeTimings(
   const line = (label: string, text: string): string => `  ${label.padEnd(16)} ${text}`;
   const passes = timings.filter(({ step }) => step === 'project-pass');
   const lines: string[] = [];
-  for (const timing of timings) {
+  const ordered = timings.toSorted(
+    (a, b) => STEP_ORDER.indexOf(a.step) - STEP_ORDER.indexOf(b.step),
+  );
+  for (const timing of ordered) {
     if (timing.step === 'project-pass') continue;
     let text = seconds(timing.ms);
     if (timing.restarted) text += ' (stalled once, started again)';
+    if (timing.alongsideRootPass) text += ', alongside the root pass';
     if (timing.step === 'project-passes') {
       const summed = passes.reduce((sum, pass) => sum + pass.ms, 0);
       const slowest = passes.toSorted((a, b) => b.ms - a.ms).slice(0, TIMINGS_SLOWEST);

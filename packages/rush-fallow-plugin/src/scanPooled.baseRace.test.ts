@@ -85,8 +85,9 @@ function findRealGit(): string {
 }
 
 /**
- * The `git` double, on PATH from the moment the root pass has returned (the
- * `armed` marker), so it sees only the project passes. The first `worktree add`
+ * The `git` double, on PATH from the moment the root pass starts (the `armed`
+ * marker), so it sees the root pass and the project passes, which a --base run
+ * runs at the same time. The first `worktree add`
  * takes the hold: it writes the half-registered entry, marks it `planted`, and
  * keeps it open until the test asks for its release (`release`, decided by
  * {@link watchHold}). Then it removes the entry, marks `released`, and runs the
@@ -230,20 +231,21 @@ afterAll(() => {
 /** How long each fallow run of the scan took, in start order, for the timing line. */
 let runs: Array<{ dir: string; ms: number }> = [];
 
-/** The real runner, which arms the double and puts it on PATH once the root
- * pass (the root's audit, after its config lookups) has returned, so the hold
- * falls on the project passes, which run together, and the root pass's git
- * calls do not go through the double. */
+/** The real runner, which arms the double and puts it on PATH as the root pass
+ * (the root's audit, after its config lookups) starts. The root pass and the
+ * project passes run together, so the hold falls on whichever of them registers
+ * its snapshot first, and every other pass meets it. The config lookups before
+ * the root pass do not go through the double. */
 const armingExec: AsyncProcessRunner = async (command, args, cwd, timeoutMs) => {
   const run = { dir: path.relative(root, cwd) || '.', ms: 0 };
   runs.push(run);
-  const started = Date.now();
-  const result = await runProcessAsync(command, args, cwd, timeoutMs);
-  run.ms = Date.now() - started;
   if (cwd === repo.rushJsonFolder && args.includes('audit')) {
     fs.writeFileSync(path.join(state, 'armed'), '');
     process.env.PATH = `${shimDir}${path.delimiter}${savedEnv.PATH ?? ''}`;
   }
+  const started = Date.now();
+  const result = await runProcessAsync(command, args, cwd, timeoutMs);
+  run.ms = Date.now() - started;
   return result;
 };
 
@@ -356,10 +358,12 @@ describe.skipIf(process.platform === 'win32')(
         expect.stringMatching(/^p1 unused-dependency .*added-1/),
       ]);
 
-      // The race was set up: the other pass reached its own registration while
-      // the half-registered entry was open (the hold did not end at its ceiling).
+      // The race was set up: the other passes (the root pass among them, since a
+      // --base run runs it alongside the project passes) reached their own
+      // registration while the half-registered entry was open (the hold did not
+      // end at its ceiling).
       expect(hold.result().release).toBe('waiting');
-      // And it was serialized: the other pass registered only after the hold.
+      // And it was serialized: the other passes registered only after the hold.
       const holder = fs.readFileSync(path.join(state, 'holder'), 'utf8').trim();
       const otherAdds = calls()
         .filter((c) => c.pid !== holder && c.add)
