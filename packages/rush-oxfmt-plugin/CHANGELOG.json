@@ -2,6 +2,18 @@
   "name": "@butshouldwe/rush-oxfmt-plugin",
   "entries": [
     {
+      "version": "0.3.1",
+      "tag": "@butshouldwe/rush-oxfmt-plugin_v0.3.1",
+      "date": "Wed, 16 Dec 2026 04:27:08 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Use less CPU on `--changed` and staged checks: both working-tree diffs now stat files on one thread (`-c core.preloadIndex=false`) instead of git's parallel index preload. On a large repository that cut the `--changed` check's CPU by about a third and made it about 0.16 s (9%) slower. What the diffs report is unchanged."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.3.0",
       "tag": "@butshouldwe/rush-oxfmt-plugin_v0.3.0",
       "date": "Mon, 14 Dec 2026 18:09:42 GMT",
