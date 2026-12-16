@@ -5,6 +5,17 @@ import { ExitCode, OxfmtPluginError, type ProcessRunner } from './types.js';
 /** Regular files only: symlinks (120000) and submodules (160000) are never formatted. */
 const REGULAR_FILE_MODES = new Set(['100644', '100755']);
 
+/**
+ * Comparing the working tree with the index stats every tracked file. With `core.preloadIndex`
+ * on, git's default (git-config(1)), git runs those stats in parallel: one thread per 500 index
+ * entries, at most 20 (preload-index.c). On a tree of about 39,000 files on macOS that cost
+ * 0.50 s of CPU, almost all of it in the kernel, for a 68 ms diff; on one thread the same diff
+ * took 0.08 s of CPU and 95 ms. A format check runs beside other work, so the CPU matters more
+ * than the 27 ms. The setting changes how git stats the tree, not what a diff reports
+ * (git.test.ts). Only the two working-tree diffs take this.
+ */
+const ONE_STAT_THREAD = ['-c', 'core.preloadIndex=false'] as const;
+
 /** One staged or changed entry: a repo-relative path plus its blob in the index. */
 export interface IndexEntry {
   path: string;
@@ -44,8 +55,9 @@ export class Git {
     }
     if (result.status !== 0) {
       const detail = result.stderr.toString('utf8').trim();
+      const command = args[0] === ONE_STAT_THREAD[0] ? args[ONE_STAT_THREAD.length] : args[0];
       throw new OxfmtPluginError(
-        `git ${args[0]} failed (exit ${result.status ?? 'signal'})${detail ? `: ${detail}` : ''}`,
+        `git ${command} failed (exit ${result.status ?? 'signal'})${detail ? `: ${detail}` : ''}`,
       );
     }
     return result.stdout;
@@ -83,7 +95,9 @@ export class Git {
   /** Paths whose working-tree content differs from the index. */
   unstagedPaths(): Set<string> {
     return new Set(
-      splitNul(this.run(['diff', '--name-only', '-z', '--relative', '--no-ext-diff'])),
+      splitNul(
+        this.run([...ONE_STAT_THREAD, 'diff', '--name-only', '-z', '--relative', '--no-ext-diff']),
+      ),
     );
   }
 
@@ -91,6 +105,7 @@ export class Git {
   changedEntries(base: string): IndexEntry[] {
     return parseRawDiff(
       this.run([
+        ...ONE_STAT_THREAD,
         'diff',
         '--raw',
         '-z',

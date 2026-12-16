@@ -1,0 +1,45 @@
+name: codspeed
+# Speed of the oxfmt plugin's in-process work, reported by CodSpeed on pull requests and on main.
+# Report only. A workflow of its own: no job depends on it and it is not a required check, so an
+# action setup, measurement or upload failure cannot block a merge. Keep it out of ci.yml's
+# `verify` and `integration` jobs.
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: codspeed-${{ github.ref }}
+  # Cancel superseded PR runs only: every push to main keeps its measurement for the baseline.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions: {}
+jobs:
+  codspeed:
+    name: CodSpeed (report only)
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # CodSpeed's OIDC upload, this job only: no static token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 26
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            common/temp/pnpm-store
+            ~/.rush
+          key: rush-${{ runner.os }}-${{ hashFiles('common/config/rush/pnpm-lock.yaml') }}
+          restore-keys: rush-${{ runner.os }}-
+      - run: node common/scripts/install-run-rush.js install
+      # Simulation counts the benchmark process only. The benchmarks fake every git and oxfmt
+      # child, and subprocess tracking stays off (the action's default).
+      - uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
+        with:
+          mode: simulation
+          working-directory: packages/rush-oxfmt-plugin
+          run: node node_modules/vitest/vitest.mjs bench --run --config vitest.bench.config.ts
