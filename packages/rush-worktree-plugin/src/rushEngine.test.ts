@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  globalRushInstall,
   installRunEngineFolder,
   requestedRushVersion,
   resolveRushEngine,
+  rushLauncherOnPath,
   rushLauncherScript,
 } from './rushEngine.js';
 import { realTmpDir } from './testing/realTmpDir.js';
@@ -34,12 +36,41 @@ function writeRushJson(root: string, version: string): void {
 }
 
 /** A `@microsoft/rush` package with its launcher script. */
-function rushPackage(folder: string, name: string = '@microsoft/rush'): string {
+function rushPackage(
+  folder: string,
+  name: string = '@microsoft/rush',
+  version: string = '5.100.0',
+): string {
   const bin = path.join(folder, 'bin', 'rush');
   fs.mkdirSync(path.dirname(bin), { recursive: true });
-  fs.writeFileSync(bin, '#!/usr/bin/env node\n');
-  fs.writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ name }));
+  fs.writeFileSync(bin, '#!/usr/bin/env node\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ name, version }));
   return bin;
+}
+
+/** A global install of the version selector, as `npm install -g` lays it
+ * out: `<prefix>/bin/rush` links to the package's launcher. Returns the PATH
+ * folder and the launcher. */
+function globalRush(version: string): { folder: string; launcher: string } {
+  const prefix = path.join(tmp, `global-${version}`);
+  const launcher = rushPackage(
+    path.join(prefix, 'lib', 'node_modules', '@microsoft', 'rush'),
+    '@microsoft/rush',
+    version,
+  );
+  const folder = path.join(prefix, 'bin');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.symlinkSync(launcher, path.join(folder, 'rush'));
+  return { folder, launcher };
+}
+
+/** Marks `version` installed for `node` in a Rush global folder, as
+ * RushVersionSelector does after its npm install. */
+function selectorInstalled(globalFolder: string, version: string, node: string): string {
+  const folder = path.join(globalFolder, `node-${process.version}`, `rush-${version}`);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'last-install.flag'), JSON.stringify({ node }));
+  return folder;
 }
 
 /** An install-run engine for `version`, installed for `node`. */
@@ -216,6 +247,188 @@ describe('resolveRushEngine', () => {
         env: { RUSH_PREVIEW_VERSION: '5.999.0' },
       });
       expect(engine.kind).toBe('invoking-rush');
+    });
+  });
+
+  describe('the running checkout (a linked worktree of the source)', () => {
+    let running: string;
+    beforeEach(() => {
+      running = path.join(tmp, 'running');
+      fs.mkdirSync(running);
+      writeRushJson(running, '5.177.2');
+    });
+
+    it("is looked in before the source checkout, with its engine's bin folder on PATH", () => {
+      const bin = installEngine(running, '5.177.2');
+      installEngine(source, '5.177.2');
+      const engine = resolveRushEngine({
+        worktreePath: worktree,
+        sourceRoot: source,
+        runningRoot: running,
+        env: { PATH: '/usr/bin' },
+      });
+      expect(engine.kind).toBe('source-checkout');
+      expect(engine.prefixArgs).toEqual([bin]);
+      const folder = installRunEngineFolder(running, '5.177.2');
+      expect(engine.env).toEqual({
+        PATH: `${path.join(folder, 'node_modules', '.bin')}${path.delimiter}/usr/bin`,
+      });
+      expect(engine.detail).toBe(`the running checkout's Rush 5.177.2 (${folder})`);
+    });
+
+    it('falls through to the source checkout when its engine is for another Node', () => {
+      installEngine(running, '5.177.2', 'v20.0.0');
+      const bin = installEngine(source, '5.177.2');
+      const engine = resolveRushEngine({
+        worktreePath: worktree,
+        sourceRoot: source,
+        runningRoot: running,
+        env: NO_ENV,
+      });
+      expect(engine.prefixArgs).toEqual([bin]);
+      expect(engine.detail).toContain("the source checkout's Rush 5.177.2");
+    });
+
+    it('is the source checkout itself when the command ran from the main checkout', () => {
+      installEngine(source, '5.177.2');
+      const engine = resolveRushEngine({
+        worktreePath: worktree,
+        sourceRoot: source,
+        runningRoot: source,
+        env: NO_ENV,
+      });
+      expect(engine.detail).toContain("the source checkout's Rush");
+    });
+  });
+
+  describe('the Rush on PATH', () => {
+    let globalFolder: string;
+    beforeEach(() => {
+      globalFolder = path.join(tmp, 'rush-global');
+    });
+
+    it('is reused, started with this Node, when it is the version the worktree asks for', () => {
+      const { folder, launcher } = globalRush('5.177.2');
+      const engine = resolveRushEngine({
+        worktreePath: worktree,
+        sourceRoot: source,
+        env: { PATH: folder, RUSH_GLOBAL_FOLDER: globalFolder },
+      });
+      expect(engine).toEqual({
+        kind: 'global-rush',
+        bin: process.execPath,
+        prefixArgs: [launcher],
+        detail: `the Rush on PATH, which is Rush 5.177.2 (${path.dirname(path.dirname(launcher))})`,
+      });
+    });
+
+    it('is reused when it has installed that version for this Node', () => {
+      const { folder, launcher } = globalRush('5.182.1');
+      const installed = selectorInstalled(globalFolder, '5.177.2', process.versions.node);
+      const engine = resolveRushEngine({
+        worktreePath: worktree,
+        sourceRoot: source,
+        env: { PATH: folder, RUSH_GLOBAL_FOLDER: globalFolder },
+      });
+      expect(engine.kind).toBe('global-rush');
+      expect(engine.prefixArgs).toEqual([launcher]);
+      expect(engine.detail).toBe(
+        `the Rush on PATH, which has installed Rush 5.177.2 (${installed})`,
+      );
+    });
+
+    it('finds the global folder in the home folder without RUSH_GLOBAL_FOLDER', () => {
+      const { folder } = globalRush('5.182.1');
+      const home = path.join(tmp, 'home');
+      selectorInstalled(path.join(home, '.rush'), '5.177.2', process.versions.node);
+      const posix = resolveRushEngine({
+        worktreePath: worktree,
+        sourceRoot: source,
+        env: { PATH: folder, HOME: home },
+      });
+      expect(posix.kind).toBe('global-rush');
+      expect(globalRushInstall('5.177.2', { USERPROFILE: home }, 'win32')).toBeDefined();
+      expect(globalRushInstall('5.177.2', { HOME: home }, 'win32')).toBeUndefined();
+      expect(globalRushInstall('5.177.2', {}, 'linux')).toBeUndefined();
+    });
+
+    it('is skipped when it would install the version first: bootstrap, as before', () => {
+      const { folder } = globalRush('5.182.1');
+      const engine = resolveRushEngine({
+        worktreePath: worktree,
+        sourceRoot: source,
+        env: { PATH: folder, RUSH_GLOBAL_FOLDER: globalFolder },
+      });
+      expect(engine.kind).toBe('bootstrap');
+    });
+
+    it('is skipped when its install is for another Node, or its flag holds anything else', () => {
+      const { folder } = globalRush('5.182.1');
+      const env = { PATH: folder, RUSH_GLOBAL_FOLDER: globalFolder };
+      const installed = selectorInstalled(globalFolder, '5.177.2', '20.0.0');
+      expect(resolveRushEngine({ worktreePath: worktree, sourceRoot: source, env }).kind).toBe(
+        'bootstrap',
+      );
+      const flag = path.join(installed, 'last-install.flag');
+      for (const state of ['null', '{}', JSON.stringify({ node: process.versions.node, x: 1 })]) {
+        fs.writeFileSync(flag, state);
+        expect(globalRushInstall('5.177.2', env)).toBeUndefined();
+      }
+    });
+
+    it('comes after an installed engine in a checkout', () => {
+      const { folder } = globalRush('5.177.2');
+      const bin = installEngine(source, '5.177.2');
+      const engine = resolveRushEngine({
+        worktreePath: worktree,
+        sourceRoot: source,
+        env: { PATH: folder },
+      });
+      expect(engine.kind).toBe('source-checkout');
+      expect(engine.prefixArgs).toEqual([bin]);
+    });
+
+    it('respects a wrapper first on PATH: a launcher behind it is not used', () => {
+      const wrappers = path.join(tmp, 'wrappers');
+      fs.mkdirSync(wrappers);
+      fs.writeFileSync(path.join(wrappers, 'rush'), '#!/bin/sh\nexec rush "$@"\n', { mode: 0o755 });
+      const { folder } = globalRush('5.177.2');
+      const PATH = [wrappers, folder].join(':');
+      expect(rushLauncherOnPath({ PATH }, 'linux')).toBeUndefined();
+      const engine = resolveRushEngine({
+        worktreePath: worktree,
+        sourceRoot: source,
+        env: { PATH },
+        platform: 'linux',
+      });
+      expect(engine.kind).toBe('bootstrap');
+    });
+
+    it('skips a rush that is not executable, as a shell does', () => {
+      const plain = path.join(tmp, 'plain');
+      fs.mkdirSync(plain);
+      fs.writeFileSync(path.join(plain, 'rush'), '', { mode: 0o644 });
+      const { folder, launcher } = globalRush('5.177.2');
+      expect(rushLauncherOnPath({ PATH: [plain, folder].join(':') }, 'linux')).toBe(launcher);
+    });
+
+    it("on Windows, is the launcher beside npm's rush.cmd", () => {
+      const prefix = path.join(tmp, 'npm-global');
+      const launcher = rushPackage(
+        path.join(prefix, 'node_modules', '@microsoft', 'rush'),
+        '@microsoft/rush',
+        '5.177.2',
+      );
+      fs.writeFileSync(path.join(prefix, 'rush.cmd'), '@node "%~dp0\\node_modules\\..." %*\r\n');
+      expect(rushLauncherOnPath({ Path: prefix }, 'win32')).toBe(launcher);
+      const engine = resolveRushEngine({
+        worktreePath: worktree,
+        sourceRoot: source,
+        env: { Path: prefix },
+        platform: 'win32',
+      });
+      expect(engine.kind).toBe('global-rush');
+      expect(engine.prefixArgs).toEqual([launcher]);
     });
   });
 });

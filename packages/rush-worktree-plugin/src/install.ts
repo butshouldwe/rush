@@ -158,11 +158,15 @@ export function runRushInstall(
   invokingRush: InvokingRush | undefined,
   exec: ProcessRunner,
   policy: InstallPolicy = DEFAULT_INSTALL_POLICY,
+  /** The checkout the command ran from, when it is a linked worktree of
+   * `sourceRoot` (see resolveRushEngine). */
+  runningRoot?: string,
 ): RushInstallRun {
   const filters = to.flatMap((project) => ['--to', project]);
   const engine = resolveRushEngine({
     worktreePath: checkout,
     sourceRoot,
+    ...(runningRoot === undefined ? {} : { runningRoot }),
     ...(invokingRush === undefined ? {} : { invokingRush }),
   });
   const args = [...engine.prefixArgs, 'install', '--bypass-policy', ...filters];

@@ -1778,4 +1778,33 @@ describe('createWorktree (Rush engine reuse, recording runner)', () => {
       path.join(result.worktreePath, 'common', 'scripts', 'install-run-rush.js'),
     );
   });
+
+  it('run from a linked worktree, reuses its engine ahead of the main checkout', () => {
+    const engineIn = (root: string): { folder: string; bin: string } => {
+      const folder = path.join(root, 'common', 'temp', 'install-run', `@microsoft+rush@${VERSION}`);
+      const bin = rushPackage(path.join(folder, 'node_modules', '@microsoft', 'rush'));
+      fs.writeFileSync(path.join(folder, 'installed.flag'), process.version);
+      return { folder, bin };
+    };
+    const linked = path.join(tmp, 'linked-running');
+    gitIn(repo, 'worktree', 'add', '-q', '-b', 'feat/running', linked);
+    engineIn(repo);
+    const running = engineIn(linked);
+    const { exec, installs } = recordingRunner();
+
+    const result = createWorktree(
+      linked,
+      { branch: 'feat/from-linked', warmClaude: false, shareStore: false },
+      exec,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.engine).toEqual({
+      kind: 'source-checkout',
+      detail: `the running checkout's Rush ${VERSION} (${running.folder})`,
+    });
+    expect(installs[0]!.args).toEqual([running.bin, 'install', '--bypass-policy']);
+    // The worktree itself still derives from the main checkout.
+    expect(result.worktreePath.startsWith(linked)).toBe(false);
+  });
 });
