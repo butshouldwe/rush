@@ -33,7 +33,8 @@ export interface PluginOptions {
   baseRef?: string;
   /**
    * Skip files Rush generates or rewrites itself (change files, Rush config,
-   * installer scripts, `common/temp`, pnpm lockfiles). Default `true`.
+   * installer scripts, `common/temp`, pnpm lockfiles, the plugin files cached
+   * in an autoinstaller). Default `true`.
    */
   excludeRushManaged?: boolean;
   /** Extra repo-relative globs to skip (`*` within a segment, `**` across segments). */
@@ -49,6 +50,10 @@ export const RUSH_MANAGED_GLOBS: readonly string[] = [
   'common/scripts/**',
   'common/temp/**',
   '**/pnpm-lock.yaml',
+  // Each autoinstaller's plugin store. `rush update` empties it and copies every plugin's
+  // rush-plugin-manifest.json and command-line.json into it byte for byte, so the files keep
+  // the plugin author's formatting, and formatting them here lasts only until the next update.
+  'common/autoinstallers/*/rush-plugins/**',
 ];
 
 export interface ProcessResult {

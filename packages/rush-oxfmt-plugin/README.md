@@ -237,7 +237,7 @@ repository stays formatted.
 | Option | Default | Meaning |
 |---|---|---|
 | `baseRef` | the branch `origin/HEAD` points at | Base for `--changed` when `--base` is absent, for example `"origin/main"` |
-| `excludeRushManaged` | `true` | Skip `common/changes/**`, `common/config/**`, `common/scripts/**`, `common/temp/**` and `**/pnpm-lock.yaml` |
+| `excludeRushManaged` | `true` | Skip `common/changes/**`, `common/config/**`, `common/scripts/**`, `common/temp/**`, `**/pnpm-lock.yaml` and each autoinstaller's plugin store, `common/autoinstallers/*/rush-plugins/**`, which `rush update` rewrites from the plugin packages |
 | `exclude` | `[]` | Extra repo-relative globs to skip: `*` within a segment, `**` across segments, `?` one character |
 | `config` | oxfmt's own discovery | Path to an oxfmt config file, relative to `rush.json`, passed as `--config` |
 
