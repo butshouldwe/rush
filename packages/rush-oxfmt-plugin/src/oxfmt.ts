@@ -102,6 +102,7 @@ export class Oxfmt {
    * Format files in place. Files oxfmt does not support, or that its ignore
    * rules exclude, are skipped by oxfmt itself
    * (`--no-error-on-unmatched-pattern`), so an all-ignored batch succeeds.
+   * `written` holds every file of a batch that exited 0, changed or not.
    */
   write(files: readonly string[]): { written: string[]; failures: OxfmtResult[] } {
     const written: string[] = [];

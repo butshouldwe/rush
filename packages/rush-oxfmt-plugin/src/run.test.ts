@@ -26,6 +26,31 @@ function newRepo(): TestRepo {
   return repo;
 }
 
+/** A process runner that records every call and runs it for real. */
+function spy(): { exec: ProcessRunner; calls: Array<{ bin: string; args: readonly string[] }> } {
+  const calls: Array<{ bin: string; args: readonly string[] }> = [];
+  const exec: ProcessRunner = (bin, args, options) => {
+    calls.push({ bin, args });
+    return defaultRunner(bin, args, options);
+  };
+  return { exec, calls };
+}
+
+/** The mode flag of each oxfmt launch, in order. */
+function oxfmtModes(calls: ReadonlyArray<{ bin: string; args: readonly string[] }>): string[] {
+  const modes = ['--write', '--list-different', '--stdin-filepath'];
+  return calls
+    .filter((call) => call.bin !== 'git')
+    .map((call) => call.args.find((arg) => modes.includes(arg)) ?? '?');
+}
+
+/** The paths of each `git add`. */
+function gitAdds(calls: ReadonlyArray<{ bin: string; args: readonly string[] }>): string[][] {
+  return calls
+    .filter((call) => call.bin === 'git' && call.args.includes('add'))
+    .map((call) => call.args.slice(call.args.indexOf('--') + 1));
+}
+
 describe.each(OXFMT_INSTALLS)('with oxfmt $install.version ($label)', ({ install }) => {
   function run(repo: TestRepo, request: Partial<RunRequest>) {
     const io = captureIo();
@@ -202,6 +227,51 @@ describe.each(OXFMT_INSTALLS)('with oxfmt $install.version ($label)', ({ install
       expect(run(repo, { mode: 'write', scope: 'staged' }).code).toBe(ExitCode.Ok);
       expect(repo.staged('new.ts')).toBe(TIDY_TS);
     });
+
+    // Failure class: a pre-commit hook that starts oxfmt three times (preflight, list, write)
+    // where one `--write` does the job.
+    it('starts oxfmt once and re-stages only the files it changed', () => {
+      const repo = newRepo();
+      repo.write('src/messy.ts', MESSY_TS);
+      repo.write('src/tidy.ts', TIDY_TS);
+      repo.git('add', 'src');
+      const { exec, calls } = spy();
+      const { code, io } = run(repo, { mode: 'write', scope: 'staged', exec });
+      expect(code).toBe(ExitCode.Ok);
+      expect(repo.staged('src/messy.ts')).toBe(TIDY_TS);
+      expect(repo.git('diff', '--name-only')).toBe('');
+      expect(oxfmtModes(calls)).toEqual(['--write']);
+      expect(gitAdds(calls)).toEqual([['src/messy.ts']]);
+      expect(io.outLines).toEqual([
+        'rush-oxfmt-plugin: formatted 1 of 2 file(s):',
+        '  src/messy.ts',
+      ]);
+    });
+
+    it('stages nothing when every staged file is already formatted', () => {
+      const repo = newRepo();
+      repo.write('src/tidy.ts', TIDY_TS);
+      repo.git('add', 'src');
+      const { exec, calls } = spy();
+      const { code, io } = run(repo, { mode: 'write', scope: 'staged', exec });
+      expect(code).toBe(ExitCode.Ok);
+      expect(oxfmtModes(calls)).toEqual(['--write']);
+      expect(gitAdds(calls)).toEqual([]);
+      expect(io.text()).toContain('all formatted');
+    });
+
+    it('skips the preflight for a partially staged file once a write has run', () => {
+      const repo = newRepo();
+      repo.write('src/full.ts', MESSY_TS);
+      repo.write('src/part.ts', MESSY_TS);
+      repo.git('add', 'src');
+      repo.write('src/part.ts', `${MESSY_TS}const   unstaged=1\n`);
+      const { exec, calls } = spy();
+      expect(run(repo, { mode: 'write', scope: 'staged', exec }).code).toBe(ExitCode.Ok);
+      expect(repo.staged('src/full.ts')).toBe(TIDY_TS);
+      expect(repo.staged('src/part.ts')).toBe(TIDY_TS);
+      expect(oxfmtModes(calls)).toEqual(['--write', '--stdin-filepath']);
+    });
   });
 
   describe('scope: changed', () => {
@@ -366,6 +436,32 @@ describe.each(OXFMT_INSTALLS)('with oxfmt $install.version ($label)', ({ install
       expect(run(repo, { mode: 'write', scope: 'staged' }).code).toBe(ExitCode.FormatterError);
     });
 
+    it('exits 3 and names the configuration when a staged write cannot load it', () => {
+      const repo = newRepo();
+      repo.write('.oxfmtrc.json', '{ not json');
+      repo.write('a.ts', MESSY_TS);
+      repo.git('add', 'a.ts');
+      const { code, io } = run(repo, { mode: 'write', scope: 'staged' });
+      expect(code).toBe(ExitCode.FormatterError);
+      expect(io.errLines).toContain('rush-oxfmt-plugin: oxfmt could not load its configuration.');
+      expect(repo.read('a.ts')).toBe(MESSY_TS);
+      expect(repo.staged('a.ts')).toBe(MESSY_TS);
+      expect(io.outLines).toEqual([]);
+    });
+
+    it('leaves a failed staged batch unstaged and names what oxfmt formatted on disk', () => {
+      const repo = newRepo();
+      repo.write('broken.ts', 'const = = ;\n');
+      repo.write('messy.ts', MESSY_TS);
+      repo.git('add', 'broken.ts', 'messy.ts');
+      const { code, io } = run(repo, { mode: 'write', scope: 'staged' });
+      expect(code).toBe(ExitCode.FormatterError);
+      expect(repo.staged('messy.ts')).toBe(MESSY_TS);
+      const formattedOnDisk = repo.read('messy.ts') !== MESSY_TS;
+      expect(io.errLines.includes('  messy.ts')).toBe(formattedOnDisk);
+      expect(io.outLines).toEqual([]);
+    });
+
     it('exits 3 when the oxfmt configuration cannot be loaded', () => {
       const repo = newRepo();
       repo.write('.oxfmtrc.json', '{ not json');
@@ -417,12 +513,17 @@ function checkStaged({ stdin, list }: { stdin?: ProcessResult; list?: ProcessRes
   return runStaged('check', { stdin, list });
 }
 
-// p.ts is partially staged and read from the index. a.ts is formatted by path.
+// p.ts is partially staged and read from the index. a.ts, staged when `list` is given, is
+// formatted by path: it exists on disk, because a staged write compares its bytes before and
+// after `--write`, and a fake `--write` that exits 0 formats it.
 function runStaged(
   mode: RunRequest['mode'],
   { stdin, list, write }: { stdin?: ProcessResult; list?: ProcessResult; write?: ProcessResult },
 ) {
   const original = mode === 'write' ? MESSY_TS : TIDY_TS;
+  const dir = new TestRepo();
+  repos.push(dir);
+  dir.write('a.ts', original);
   const gitWrites: (readonly string[])[] = [];
   const exec: ProcessRunner = (bin, args, { input }) => {
     if (bin === 'git') {
@@ -450,13 +551,14 @@ function runStaged(
       return stdin;
     } else if (write && args.includes('--write')) {
       expect(args.slice(1)).toEqual(['--write', '--no-error-on-unmatched-pattern', 'a.ts']);
+      if (write.status === 0) dir.write('a.ts', TIDY_TS);
       return write;
     }
     throw new Error('Unexpected process call: ' + args.join(' '));
   };
   const io = captureIo();
   const code = runOxfmt({
-    repoRoot: '.',
+    repoRoot: dir.root,
     mode,
     scope: 'staged',
     io,

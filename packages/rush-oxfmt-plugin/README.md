@@ -258,10 +258,11 @@ with exit 1 rather than the configuration exit code 2.
 - **Whole repo:** `git ls-files` (tracked regular files, plus untracked files that are not
   ignored). Symlinks and submodules are skipped.
 - **Staged:** `git diff --cached`, additions and modifications, with renames counted as
-  additions. A file whose working tree matches the index is formatted on disk and
-  re-staged. A partially staged file is formatted from its index blob and written back to
-  the index only. To tell the two apart, git compares only the staged files with the
-  working tree, so a commit's cost follows what it stages, not the size of the tree.
+  additions. A file whose working tree matches the index is formatted on disk by a single
+  `oxfmt --write`, and re-staged if that changed it. A partially staged file is formatted
+  from its index blob and written back to the index only. To tell the two apart, git
+  compares only the staged files with the working tree, so a commit's cost follows what it
+  stages, not the size of the tree.
 - **Changed:** `git diff <merge-base>` against the working tree, additions and
   modifications to tracked files. Untracked files are not included; stage them first.
 - Paths are relative to the folder holding `rush.json`, which may sit below the git root.
@@ -289,9 +290,13 @@ const exitCode = runOxfmt({
 
 ## Known limits
 
-- A partially staged file goes through `oxfmt --stdin-filepath`. Before any formatting
-  the plugin checks that oxfmt can load its configuration, so a later exit 1 from that
-  mode can only mean "no parser for this file type", and such a file is left as it is.
+- A partially staged file goes through `oxfmt --stdin-filepath`. Before formatting one, the
+  plugin makes sure oxfmt can load its configuration (a `--write` that succeeded in the same
+  run shows that), so an exit 1 from that mode can only mean "no parser for this file type",
+  and such a file is left as it is.
+- If oxfmt fails on a batch in `rush oxfmt --staged` (a file it cannot parse, say), the
+  files it formatted in that batch stay formatted on disk but unstaged, and the plugin
+  lists them. The commit stops either way; fix the file and commit again.
 - CI runs on Linux. The code is written for macOS, Linux and Windows (no POSIX path
   assumptions, `node` launches oxfmt's bin, batches sized for the Windows command line), and the suite passes
   on macOS locally. There is no Windows CI lane yet; see the 1.0 path.

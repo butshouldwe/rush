@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Start oxfmt once on `rush oxfmt --staged`, where a commit that needed formatting started it three times: one `--write` now formats the staged files, with no configuration check or `--list-different` pass first, and only the files it changed are re-staged. If oxfmt fails on a batch, the files it formatted there stay unstaged and are listed.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-oxfmt-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-oxfmt-plugin",
+  "email": "chief@butshouldwe.com"
+}
