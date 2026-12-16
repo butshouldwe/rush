@@ -123,9 +123,10 @@ function runUnsafe(request: RunRequest): ExitCode {
       .filter(inScope)
       .filter((file) => isFile(repoRoot, file));
   } else {
-    const unstaged = git.unstagedPaths();
-    for (const entry of git.stagedEntries()) {
-      if (!inScope(entry.path)) continue;
+    // Ask only about the staged files in scope: those are the only ones whose answer is used.
+    const staged = git.stagedEntries().filter((entry) => inScope(entry.path));
+    const unstaged = git.unstagedPaths(staged.map((entry) => entry.path));
+    for (const entry of staged) {
       if (unstaged.has(entry.path)) indexEntries.push(entry);
       else worktreeFiles.push(entry.path);
     }

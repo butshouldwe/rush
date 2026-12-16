@@ -56,6 +56,13 @@ describe('working-tree diffs on one stat thread (real git)', () => {
     return { git: new Git(runner, repo.root), calls };
   };
 
+  /** Every path in the index. */
+  const tracked = (): string[] =>
+    repo
+      .git('ls-files', '-z')
+      .split('\0')
+      .filter((p) => p.length > 0);
+
   /** Whether git entered its threaded index preload while running `args`. */
   const preloadThreadsRan = (args: readonly string[]): boolean => {
     const trace = path.join(repo.root, '.git', `trace-${Math.random().toString(36).slice(2)}.json`);
@@ -130,7 +137,7 @@ describe('working-tree diffs on one stat thread (real git)', () => {
   it('reports byte-identical output to the preloaded diff, for both working-tree diffs', () => {
     const { git, calls } = recordingGit();
     git.changedEntries(base);
-    git.unstagedPaths();
+    git.unstagedPaths(tracked());
     const oneThread = calls.filter((args) => args[0] === '-c' && args[1] === ONE_THREAD[1]);
     expect(oneThread).toHaveLength(2);
     for (const args of oneThread) {
@@ -162,11 +169,28 @@ describe('working-tree diffs on one stat thread (real git)', () => {
       'pkg-5/f5.ts',
       'pkg-9/f9.ts',
     ]);
-    expect([...git.unstagedPaths()].toSorted()).toEqual([
+    expect([...git.unstagedPaths(tracked())].toSorted()).toEqual([
       'pkg-1/f1.ts',
       'pkg-10/f10.ts',
       'pkg-11/f11.ts',
       'pkg-9/f9.ts',
     ]);
+  });
+
+  // Failure class: limiting the unstaged check to the staged paths changes its answer for them.
+  it('answers for the given paths exactly as the whole-tree diff does', () => {
+    const { git } = recordingGit();
+    const all = git.unstagedPaths(tracked());
+    const subsets = [
+      ['pkg-1/f1.ts', 'pkg-2/f2.ts', 'pkg-11/f11.ts', 'pkg-12/f12.ts', 'added/staged.ts'],
+      ['pkg-10/f10.ts'],
+      tracked().filter((_, i) => i % 7 === 0),
+    ];
+    for (const subset of subsets) {
+      const expected = subset.filter((file) => all.has(file)).toSorted();
+      expect([...git.unstagedPaths(subset)].toSorted()).toEqual(expected);
+    }
+    // Literal: `pkg-1/*` is a file name, not a glob over pkg-1's unstaged f1.ts.
+    expect(git.unstagedPaths(['pkg-1/*', 'pkg-1/f*.ts'])).toEqual(new Set());
   });
 });
