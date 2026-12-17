@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "",
+      "type": "none",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

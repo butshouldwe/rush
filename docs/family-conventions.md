@@ -34,7 +34,7 @@ README.
 | `rush.json` discovery | `rush-sbom-plugin` and `rush-fallow-plugin` walk up, parse and validate; `rush-config-plugin` walks up and checks existence only; `rush-worktree-plugin` starts from the git toplevel | documented here; no shared pin yet | intended: each plugin needs different facts from the repo. `rush-operation-priority-plugin` reads no `rush.json` at runtime (Rush hands it the parsed configuration); only its contract test reads `rushVersion`, by pattern, to find the installed rush-lib |
 | Ordinal string order | `compareOrdinal` in `src/order.ts` of `rush-config-plugin` (source of truth), `rush-fallow-plugin`, `rush-sbom-plugin` and `rush-operation-priority-plugin` (operations that tie on priority, in its `Longest first` log line) | `scripts/family-conventions.test.mjs`: the copies are byte-identical; no shipped source calls `localeCompare` or `Intl.Collator`; and in a child process under `LC_ALL=cs_CZ.UTF-8` every copy orders a corpus by code unit (the test fails by name if Czech collation did not take effect) | `rush-worktree-plugin` and `rush-oxfmt-plugin` sort no strings into their output, so they carry no copy; the ban still covers them |
 | Temp directories in tests | `realTmpDir(prefix)` in `rush-config-plugin` `tests/realTmpDir.ts` (source of truth), `src/testing/realTmpDir.ts` in the other plugins, and `rush-testbed` `harness/realTmpDir.ts` | `scripts/family-conventions.test.mjs`: the copies are byte-identical, and no code in any package (tests, setup files, test helpers) calls `mkdtemp` on the OS temp folder directly | exempt by name in the test, each with its reason: `rush-worktree-plugin` `src/proof.ts` (a throwaway git object store whose path is never compared), three standalone scripts (`rush-fallow-plugin` `src/defaultReportDir.property.mjs`, `rush-testbed` `harness/benchmark.mjs` and `harness/worktree-benchmark.mjs`) and every `bench/` script |
-| Test budget | `testTimeout: 30_000` in every plugin's vitest config, under the same comment giving the reason; `rush-config-plugin` `vitest.config.mjs` is the source of truth | `scripts/family-conventions.test.mjs`: each published plugin has one vitest config, and its `testTimeout` line, with the comment lines above it, matches the source of truth | `rush-testbed` runs Rush end to end and keeps its own larger budget. A test that needs more than 30 s passes its own larger timeout (the `rush-fallow-plugin` parity tests do); none passes a smaller one |
+| Test budget | `testTimeout: 30_000`, with `hookTimeout: 30_000` on the line below it, in every plugin's vitest config, under the same comment giving the reason; `rush-config-plugin` `vitest.config.mjs` is the source of truth | `scripts/family-conventions.test.mjs`: each published plugin has one vitest config, and its `testTimeout` and `hookTimeout` lines, with the comment lines above them, match the source of truth | `rush-testbed` runs Rush end to end and keeps its own larger budget. A test or hook that needs more than 30 s passes its own larger timeout (the `rush-fallow-plugin` parity tests do); none passes a smaller one |
 
 Ordering and temp directories have one rule each. Anything that reaches
 output, a plan or a hash is sorted with `compareOrdinal` (UTF-16 code units),
@@ -106,9 +106,9 @@ processes. Windows quoting is part of that seam.
 7. If you sort strings for output, copy `rush-config-plugin/src/order.ts` to
    your `src/order.ts`. If your tests need temp directories, copy
    `rush-config-plugin/tests/realTmpDir.ts` beside them. Copy the files
-   whole; the family test compares bytes. Copy the `testTimeout` line of
-   `rush-config-plugin/vitest.config.mjs`, with its comment, into your
-   vitest config; the family test compares that too.
+   whole; the family test compares bytes. Copy the `testTimeout` and
+   `hookTimeout` lines of `rush-config-plugin/vitest.config.mjs`, with their
+   comment, into your vitest config; the family test compares those too.
 8. CLI contract: `2` is the usage and configuration exit code across the
    family, `0` is success. Other codes are per package and belong in the
    README. `-h` and `--help` print a help block and exit `0`.

@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "",
+      "type": "none",
+      "packageName": "@butshouldwe/rush-oxfmt-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-oxfmt-plugin",
+  "email": "chief@butshouldwe.com"
+}
