@@ -92,7 +92,6 @@ function runUnsafe(request: RunRequest): ExitCode {
   // unstaged edits are never staged by accident.
   let worktreeFiles: string[] = [];
   let indexEntries: IndexEntry[] = [];
-  let restage = false;
 
   if (scope === 'all') {
     worktreeFiles = git
@@ -130,7 +129,6 @@ function runUnsafe(request: RunRequest): ExitCode {
       if (unstaged.has(entry.path)) indexEntries.push(entry);
       else worktreeFiles.push(entry.path);
     }
-    restage = mode === 'write';
   }
 
   const total = worktreeFiles.length + indexEntries.length;
@@ -145,24 +143,13 @@ function runUnsafe(request: RunRequest): ExitCode {
     repoRoot,
     options.config,
   );
-  const preflight = oxfmt.preflight();
-  if (preflight) {
-    reportFailures(io, [preflight]);
-    io.err('rush-oxfmt-plugin: oxfmt could not load its configuration.');
-    return ExitCode.FormatterError;
+  if (mode === 'write' && scope === 'staged') {
+    return writeStaged({ repoRoot, io, git, oxfmt, worktreeFiles, indexEntries, total });
   }
+  if (configUnreadable(io, oxfmt)) return ExitCode.FormatterError;
 
   const { unformatted, failures } = oxfmt.listDifferent(worktreeFiles);
-  const indexChanges: Array<{ entry: IndexEntry; output: Buffer }> = [];
-  for (const entry of indexEntries) {
-    const original = git.readBlob(entry.oid);
-    const outcome = oxfmt.formatText(entry.path, original);
-    if (outcome.kind === 'error') failures.push(outcome.result);
-    else if (outcome.kind === 'ok' && !outcome.output.equals(original)) {
-      indexChanges.push({ entry, output: outcome.output });
-    }
-    // 'unsupported': oxfmt has no parser for this file type; leave it alone.
-  }
+  const indexChanges = formatIndexEntries(git, oxfmt, indexEntries, failures);
 
   if (mode === 'check') {
     reportFailures(io, failures);
@@ -179,27 +166,134 @@ function runUnsafe(request: RunRequest): ExitCode {
     return ExitCode.Ok;
   }
 
-  // write
+  // write, whole repository or changed files: nothing was staged, so nothing is re-staged.
   const { written, failures: writeFailures } = oxfmt.write(unformatted);
   failures.push(...writeFailures);
-  for (const { entry, output } of indexChanges) git.replaceIndexBlob(entry, output);
-  if (restage) git.add(written);
+  reportWrite(io, total, written, [], failures, oxfmt.version);
+  return failures.length > 0 ? ExitCode.FormatterError : ExitCode.Ok;
+}
 
-  const changed = [...written, ...indexChanges.map(({ entry }) => entry.path)];
+interface StagedWrite {
+  repoRoot: string;
+  io: Io;
+  git: Git;
+  oxfmt: Oxfmt;
+  worktreeFiles: readonly string[];
+  indexEntries: readonly IndexEntry[];
+  total: number;
+}
+
+/**
+ * `--staged` in write mode, the pre-commit path, starting oxfmt as few times as it can. One
+ * `--write` formats the files whose working tree matches the index. It leaves formatted files
+ * alone, and by exiting 0 it shows the configuration loads, so neither `--list-different` nor
+ * the preflight runs before it. Which files it changed comes from their bytes before and after,
+ * and only those are re-staged.
+ */
+function writeStaged(request: StagedWrite): ExitCode {
+  const { repoRoot, io, git, oxfmt, worktreeFiles, indexEntries, total } = request;
+  const before = new Map(worktreeFiles.map((file) => [file, readIfFile(repoRoot, file)]));
+  const changedOnDisk = (file: string): boolean => {
+    const was = before.get(file);
+    const now = readIfFile(repoRoot, file);
+    return was !== undefined && now !== undefined && !was.equals(now);
+  };
+
+  // `written` holds every file of a batch that exited 0. A failed batch gives no guarantee about
+  // which of its files were fully written, so none of them is re-staged.
+  const { written: inCleanBatches, failures } = oxfmt.write(worktreeFiles);
+  // With `--write`, oxfmt exits 1 only when it cannot load its configuration: confirm, and say so.
+  if (failures.some((failure) => failure.status === 1) && configUnreadable(io, oxfmt)) {
+    return ExitCode.FormatterError;
+  }
+  const clean = new Set(inCleanBatches);
+  const written = inCleanBatches.filter(changedOnDisk);
+  const leftUnstaged = worktreeFiles.filter((file) => !clean.has(file) && changedOnDisk(file));
+
+  // A batch that exited 0 already showed the configuration loads. Without one, ask before reading
+  // stdin's exit 1 as "no parser for this file type".
+  if (indexEntries.length > 0 && clean.size === 0 && configUnreadable(io, oxfmt)) {
+    return ExitCode.FormatterError;
+  }
+  const indexChanges = formatIndexEntries(git, oxfmt, indexEntries, failures);
+  for (const { entry, output } of indexChanges) git.replaceIndexBlob(entry, output);
+  git.add(written);
+
+  const indexOnly = indexChanges.map(({ entry }) => entry.path);
+  reportWrite(io, total, written, indexOnly, failures, oxfmt.version);
+  if (leftUnstaged.length > 0) {
+    io.err(
+      `rush-oxfmt-plugin: ${leftUnstaged.length} file(s) were formatted on disk ` +
+        'in a batch oxfmt failed, and left unstaged:',
+    );
+    reportPaths(io.err, leftUnstaged);
+  }
+  return failures.length > 0 ? ExitCode.FormatterError : ExitCode.Ok;
+}
+
+/**
+ * Whether oxfmt cannot load its configuration, with the reason written to `io.err` if so. It
+ * asks about a path that matches no file: a clean no-op when the configuration loads. It costs a
+ * whole oxfmt process, so it runs only where an exit 1 would otherwise be misread.
+ */
+function configUnreadable(io: Io, oxfmt: Oxfmt): boolean {
+  const preflight = oxfmt.preflight();
+  if (!preflight) return false;
+  reportFailures(io, [preflight]);
+  io.err('rush-oxfmt-plugin: oxfmt could not load its configuration.');
+  return true;
+}
+
+/** Format partially staged files from their index blobs; failures are appended to `failures`. */
+function formatIndexEntries(
+  git: Git,
+  oxfmt: Oxfmt,
+  entries: readonly IndexEntry[],
+  failures: OxfmtResult[],
+): Array<{ entry: IndexEntry; output: Buffer }> {
+  const changes: Array<{ entry: IndexEntry; output: Buffer }> = [];
+  for (const entry of entries) {
+    const original = git.readBlob(entry.oid);
+    const outcome = oxfmt.formatText(entry.path, original);
+    if (outcome.kind === 'error') failures.push(outcome.result);
+    else if (outcome.kind === 'ok' && !outcome.output.equals(original)) {
+      changes.push({ entry, output: outcome.output });
+    }
+    // 'unsupported': oxfmt has no parser for this file type; leave it alone.
+  }
+  return changes;
+}
+
+function reportWrite(
+  io: Io,
+  total: number,
+  written: readonly string[],
+  indexOnly: readonly string[],
+  failures: readonly OxfmtResult[],
+  version: string,
+): void {
+  const changed = [...written, ...indexOnly];
   if (changed.length > 0) {
     io.out(`rush-oxfmt-plugin: formatted ${changed.length} of ${total} file(s):`);
     reportPaths(io.out, changed);
   } else if (failures.length === 0) {
-    io.out(`rush-oxfmt-plugin: ${total} file(s) in scope, all formatted (oxfmt ${oxfmt.version}).`);
+    io.out(`rush-oxfmt-plugin: ${total} file(s) in scope, all formatted (oxfmt ${version}).`);
   }
-  if (indexChanges.length > 0) {
+  if (indexOnly.length > 0) {
     io.out(
       'rush-oxfmt-plugin: partially staged file(s) were formatted in the index only; ' +
         'their unstaged edits are untouched.',
     );
   }
   reportFailures(io, failures);
-  return failures.length > 0 ? ExitCode.FormatterError : ExitCode.Ok;
+}
+
+function readIfFile(root: string, file: string): Buffer | undefined {
+  try {
+    return fs.readFileSync(path.join(root, file));
+  } catch {
+    return undefined;
+  }
 }
 
 function isFile(root: string, file: string): boolean {
