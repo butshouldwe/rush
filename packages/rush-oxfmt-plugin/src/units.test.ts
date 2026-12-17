@@ -3,7 +3,7 @@ import { argBudget, chunkArgs } from './chunk.js';
 import { Git, parseRawDiff } from './git.js';
 import { compileGlobs, globToRegExp } from './glob.js';
 import { Oxfmt } from './oxfmt.js';
-import type { ProcessRunner } from './types.js';
+import { RUSH_MANAGED_GLOBS, type ProcessRunner } from './types.js';
 
 describe('globToRegExp', () => {
   const cases: Array<[string, string, boolean]> = [
@@ -32,6 +32,60 @@ describe('globToRegExp', () => {
   it('matches any of several globs', () => {
     const excluded = compileGlobs(['a/**', 'b/*.ts']);
     expect(['a/x', 'b/y.ts', 'c/z.ts'].map(excluded)).toEqual([true, true, false]);
+  });
+
+  it('matches nothing when given no globs', () => {
+    expect(compileGlobs([])('a/b.ts')).toBe(false);
+  });
+
+  it("answers as each glob's regular expression does", () => {
+    // compileGlobs checks a glob's literal start and end before its regular expression. Those
+    // checks may only skip work: on every glob and path here the answer must be the same.
+    const globs = [
+      ...cases.map(([glob]) => glob),
+      ...RUSH_MANAGED_GLOBS,
+      'README.md',
+      'docs/',
+      'a\\b/*.md',
+      '/abs/*',
+      '**/x/**',
+      'a**b',
+      'ab*b',
+      '?',
+      '*',
+      'x/?/y',
+    ];
+    const files = [
+      ...cases.map(([, file]) => file),
+      '',
+      'a',
+      'ab',
+      'abb',
+      'a/b',
+      'a/b/c.md',
+      'b',
+      'x',
+      'x/y',
+      'x/a/y',
+      'docs',
+      'docs/',
+      'docs/a.md',
+      'README.md',
+      'abs/x',
+      '/abs/x',
+      'common/autoinstallers/rush-plugins/x',
+      'common/autoinstallers/a/rush-plugins',
+      'common/autoinstallers/a/rush-plugins/b/command-line.json',
+      'common/autoinstallers/a/package.json',
+      'common/autoinstallers/a/b/rush-plugins/x',
+    ];
+    for (const glob of globs) {
+      const pattern = globToRegExp(glob);
+      const matches = compileGlobs([glob]);
+      for (const file of files) {
+        expect([glob, file, matches(file)]).toEqual([glob, file, pattern.test(file)]);
+      }
+    }
   });
 });
 
