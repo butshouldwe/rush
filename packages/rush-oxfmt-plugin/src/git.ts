@@ -55,9 +55,8 @@ export class Git {
     }
     if (result.status !== 0) {
       const detail = result.stderr.toString('utf8').trim();
-      const command = args[0] === ONE_STAT_THREAD[0] ? args[ONE_STAT_THREAD.length] : args[0];
       throw new OxfmtPluginError(
-        `git ${command} failed (exit ${result.status ?? 'signal'})${detail ? `: ${detail}` : ''}`,
+        `git ${subcommand(args)} failed (exit ${result.status ?? 'signal'})${detail ? `: ${detail}` : ''}`,
       );
     }
     return result.stdout;
@@ -92,13 +91,29 @@ export class Git {
     );
   }
 
-  /** Paths whose working-tree content differs from the index. */
-  unstagedPaths(): Set<string> {
-    return new Set(
-      splitNul(
-        this.run([...ONE_STAT_THREAD, 'diff', '--name-only', '-z', '--relative', '--no-ext-diff']),
-      ),
-    );
+  /**
+   * Those of `paths` whose working-tree content differs from the index. The diff is limited to
+   * `paths`, so git stats those files and not every tracked file: a commit that stages a few
+   * files in a large tree no longer pays for the rest. Literal pathspecs, so a file named
+   * `*.ts` or `:(glob)x` names only itself. No paths, no git call.
+   */
+  unstagedPaths(paths: readonly string[]): Set<string> {
+    const unstaged = new Set<string>();
+    for (const chunk of chunkArgs(paths)) {
+      const out = this.run([
+        ...ONE_STAT_THREAD,
+        '--literal-pathspecs',
+        'diff',
+        '--name-only',
+        '-z',
+        '--relative',
+        '--no-ext-diff',
+        '--',
+        ...chunk,
+      ]);
+      for (const file of splitNul(out)) unstaged.add(file);
+    }
+    return unstaged;
   }
 
   /** Files that differ between the working tree and `base`, added or modified. */
@@ -230,6 +245,15 @@ export class Git {
       this.run(['--literal-pathspecs', 'add', '--', ...chunk]);
     }
   }
+}
+
+/** The subcommand in a git argument list: past `-c <name>=<value>` pairs and global options. */
+export function subcommand(args: readonly string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-c') i++;
+    else if (!args[i]!.startsWith('-')) return args[i]!;
+  }
+  return args[0] ?? '';
 }
 
 export function splitNul(buffer: Buffer): string[] {

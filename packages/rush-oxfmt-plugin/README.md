@@ -260,7 +260,8 @@ with exit 1 rather than the configuration exit code 2.
 - **Staged:** `git diff --cached`, additions and modifications, with renames counted as
   additions. A file whose working tree matches the index is formatted on disk and
   re-staged. A partially staged file is formatted from its index blob and written back to
-  the index only.
+  the index only. To tell the two apart, git compares only the staged files with the
+  working tree, so a commit's cost follows what it stages, not the size of the tree.
 - **Changed:** `git diff <merge-base>` against the working tree, additions and
   modifications to tracked files. Untracked files are not included; stage them first.
 - Paths are relative to the folder holding `rush.json`, which may sit below the git root.

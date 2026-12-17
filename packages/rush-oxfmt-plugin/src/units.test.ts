@@ -117,7 +117,10 @@ describe('Git', () => {
     expect(() => new Git(fails, '/repo').changedEntries('abc')).toThrow(
       'git diff failed (exit 128): fatal: bad revision',
     );
-    expect(() => new Git(fails, '/repo').unstagedPaths()).toThrow('git diff failed (exit 128)');
+    expect(() => new Git(fails, '/repo').unstagedPaths(['a.ts'])).toThrow(
+      'git diff failed (exit 128)',
+    );
+    expect(() => new Git(fails, '/repo').add(['a.ts'])).toThrow('git add failed (exit 128)');
   });
 
   it('runs both working-tree diffs on one stat thread, and the index-only diff without it', () => {
@@ -128,12 +131,39 @@ describe('Git', () => {
     };
     const git = new Git(ok, '/repo');
     git.changedEntries('abc');
-    git.unstagedPaths();
+    git.unstagedPaths(['a.ts']);
     git.stagedEntries();
     expect(calls.map((args) => args.slice(0, 3))).toEqual([
       ['-c', 'core.preloadIndex=false', 'diff'],
-      ['-c', 'core.preloadIndex=false', 'diff'],
+      ['-c', 'core.preloadIndex=false', '--literal-pathspecs'],
       ['diff', '--cached', '--raw'],
     ]);
+  });
+
+  // Failure class: the staged path's unstaged check stats every tracked file to answer for a
+  // handful, or a path such as `*.ts` widens into a glob.
+  it('asks about the given paths only, as literal pathspecs, in budget-sized batches', () => {
+    const calls: (readonly string[])[] = [];
+    const ok: ProcessRunner = (_bin, args) => {
+      calls.push(args);
+      return { status: 0, stdout: Buffer.from('b.ts\0'), stderr: Buffer.alloc(0) };
+    };
+    const git = new Git(ok, '/repo');
+    expect(git.unstagedPaths([])).toEqual(new Set());
+    expect(calls).toHaveLength(0);
+    const paths = Array.from({ length: 30_000 }, (_, i) => `packages/p${i}/src/file-${i}.ts`);
+    expect(git.unstagedPaths(['*.ts', ...paths])).toEqual(new Set(['b.ts']));
+    expect(calls.length).toBeGreaterThan(1);
+    const asked: string[] = [];
+    for (const args of calls) {
+      expect(args.slice(0, 4)).toEqual([
+        '-c',
+        'core.preloadIndex=false',
+        '--literal-pathspecs',
+        'diff',
+      ]);
+      asked.push(...args.slice(args.indexOf('--') + 1));
+    }
+    expect(asked).toEqual(['*.ts', ...paths]);
   });
 });
