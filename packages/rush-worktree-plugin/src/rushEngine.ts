@@ -19,14 +19,20 @@ import path from 'node:path';
  *     launcher (an install-run engine or the global version selector) picks
  *     the engine by the worktree's `rush.json`, so it lands on the engine
  *     that is running now.
- *  3. `source-checkout`: the source checkout's install-run engine for the
- *     worktree's Rush version, installed for this Node.
- *  4. `bootstrap`: `install-run-rush.js` in the worktree, which installs the
+ *  3. `source-checkout`: an install-run engine for the worktree's Rush
+ *     version, installed for this Node, in the checkout the command ran from
+ *     (a linked worktree has its own), then in its main checkout.
+ *  4. `global-rush`: the first `rush` on PATH, when it is the `@microsoft/rush`
+ *     launcher (the version selector `npm install -g @microsoft/rush`
+ *     installs) and will start the worktree's Rush version without
+ *     installing anything: that version is its own, or it already installed
+ *     it for this Node in Rush's global folder.
+ *  5. `bootstrap`: `install-run-rush.js` in the worktree, which installs the
  *     engine there with npm.
- *  5. `path`: no `install-run-rush.js` in the worktree; `rush` from PATH
+ *  6. `path`: no `install-run-rush.js` in the worktree; `rush` from PATH
  *     (see `rushOnPath`: on Windows, the launcher behind npm's `rush.cmd`).
  *
- * Rungs 2 and 3 leave the worktree's own install-run folder empty: the first
+ * Rungs 2 to 4 leave the worktree's own install-run folder empty: the first
  * `node common/scripts/install-run-rush.js` typed inside the worktree still
  * installs an engine there. The global `rush` never needs one.
  */
@@ -34,6 +40,7 @@ export type RushEngineKind =
   | 'worktree'
   | 'invoking-rush'
   | 'source-checkout'
+  | 'global-rush'
   | 'bootstrap'
   | 'path';
 
@@ -172,6 +179,78 @@ export function rushOnPath(
   return { ...fromPath, bin: 'rush', detail: 'rush from PATH' };
 }
 
+/**
+ * The launcher script of the first `rush` on PATH, the one a shell would
+ * start, when it is the `@microsoft/rush` launcher. A wrapper that comes
+ * first on PATH is respected: nothing behind it is considered.
+ *
+ * Off Windows that is the first executable file named `rush`. On Windows it
+ * is what `rushOnPath` finds: the launcher behind npm's `rush.cmd`; a
+ * `rush.com` or `rush.exe` is not a launcher this can read.
+ */
+export function rushLauncherOnPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (platform === 'win32') return rushOnPath(env, platform).prefixArgs[0];
+  for (const folder of (env.PATH ?? '').split(':').filter(Boolean)) {
+    const candidate = path.join(folder, 'rush');
+    try {
+      if (!fs.statSync(candidate).isFile()) continue;
+      fs.accessSync(candidate, fs.constants.X_OK);
+    } catch {
+      continue;
+    }
+    return rushLauncherScript(candidate);
+  }
+  return undefined;
+}
+
+/** The version of the `@microsoft/rush` package a launcher script is in. */
+function launcherVersion(script: string): string | undefined {
+  try {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(path.dirname(script)), 'package.json'), 'utf8'),
+    ) as { version?: unknown };
+    return typeof manifest.version === 'string' ? manifest.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The folder where the Rush version selector installs `version` for this
+ * Node, when it has: mirrors `RushGlobalFolder` and `RushVersionSelector`.
+ * The global folder is `RUSH_GLOBAL_FOLDER`, else `.rush` in the home folder
+ * (`HOME`, on Windows `USERPROFILE`), and an install is complete when
+ * `node-<process.version>/rush-<version>/last-install.flag` in it holds
+ * exactly `{"node": "<process.versions.node>"}`.
+ */
+export function globalRushInstall(
+  version: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const home = env[platform === 'win32' ? 'USERPROFILE' : 'HOME'];
+  const root = env.RUSH_GLOBAL_FOLDER
+    ? path.resolve(env.RUSH_GLOBAL_FOLDER)
+    : home
+      ? path.join(path.resolve(home), '.rush')
+      : undefined;
+  if (root === undefined) return undefined;
+  const node = /^[a-z0-9\-.]+$/i.test(process.version) ? process.version : 'unknown-version';
+  const folder = path.join(root, `node-${node}`, `rush-${version}`);
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(folder, 'last-install.flag'), 'utf8')) as {
+      node?: unknown;
+    };
+    const exact = Object.keys(state).length === 1 && state.node === process.versions.node;
+    return exact ? folder : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** PATH with `folder` first, under whatever spelling of the key the
  * environment already uses (Windows treats `Path` and `PATH` as one). */
 function prependToPath(folder: string, env: NodeJS.ProcessEnv): Record<string, string> {
@@ -182,7 +261,11 @@ function prependToPath(folder: string, env: NodeJS.ProcessEnv): Record<string, s
 
 export function resolveRushEngine(input: {
   worktreePath: string;
+  /** The main checkout the worktree is created from. */
   sourceRoot: string;
+  /** The checkout the command ran from, when it is a linked worktree of
+   * `sourceRoot`: its own engine is looked for first. */
+  runningRoot?: string;
   invokingRush?: InvokingRush;
   env?: NodeJS.ProcessEnv;
   /** Default: `process.platform`. */
@@ -224,18 +307,41 @@ export function resolveRushEngine(input: {
     }
   }
 
-  const sourceFolder = installRunEngineFolder(input.sourceRoot, version);
-  const sourceBin = installedEngineBin(sourceFolder);
-  if (sourceBin !== undefined) {
+  const checkouts: Array<[root: string, label: string]> = [];
+  if (input.runningRoot !== undefined && input.runningRoot !== input.sourceRoot) {
+    checkouts.push([input.runningRoot, 'the running checkout']);
+  }
+  checkouts.push([input.sourceRoot, 'the source checkout']);
+  for (const [root, label] of checkouts) {
+    const folder = installRunEngineFolder(root, version);
+    const bin = installedEngineBin(folder);
+    if (bin === undefined) continue;
     return {
       kind: 'source-checkout',
       bin: process.execPath,
-      prefixArgs: [sourceBin],
+      prefixArgs: [bin],
       // install-run.js puts the engine's bin folder first on PATH for the
       // engine it starts; the engine reused here gets the same.
-      env: prependToPath(path.join(sourceFolder, 'node_modules', '.bin'), env),
-      detail: `the source checkout's Rush ${version} (${sourceFolder})`,
+      env: prependToPath(path.join(folder, 'node_modules', '.bin'), env),
+      detail: `${label}'s Rush ${version} (${folder})`,
     };
+  }
+
+  // The launcher picks the engine by the worktree's rush.json, as it does
+  // for `rush install` typed there; reused only when that starts no install.
+  const launcher = rushLauncherOnPath(env, input.platform);
+  if (launcher !== undefined) {
+    const own = launcherVersion(launcher) === version;
+    const installed = own ? undefined : globalRushInstall(version, env, input.platform);
+    if (own || installed !== undefined) {
+      const where = own ? path.dirname(path.dirname(launcher)) : installed;
+      return {
+        kind: 'global-rush',
+        bin: process.execPath,
+        prefixArgs: [launcher],
+        detail: `the Rush on PATH, ${own ? 'which is' : 'which has installed'} Rush ${version} (${where})`,
+      };
+    }
   }
   return viaInstallRun('bootstrap', `install-run-rush.js installs Rush ${version} with npm`);
 }

@@ -597,10 +597,15 @@ export function createWorktree(
     // a retry after a dropped copy adds to it.
     let installs = 0;
     const install = (): StageOutcome => {
-      const run = runRushInstall(worktreePath, from, options.to ?? [], options.invokingRush, exec, {
-        ...pluginOptions.install,
-        appendLog: installs > 0,
-      });
+      const run = runRushInstall(
+        worktreePath,
+        from,
+        options.to ?? [],
+        options.invokingRush,
+        exec,
+        { ...pluginOptions.install, appendLog: installs > 0 },
+        running,
+      );
       installs += 1;
       result.engine = { kind: run.engine.kind, detail: run.engine.detail };
       result.install = run.report;

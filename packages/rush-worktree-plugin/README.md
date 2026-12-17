@@ -255,8 +255,12 @@ timed and reported:
    the worktree's `rushVersion` and this Node runs instead, read in place and
    never copied or linked. In order: the worktree's own (a converge, or a
    shared `RUSH_TEMP_FOLDER`); the Rush launcher running `rush worktree-create`;
-   the source checkout's install-run engine; and only then
-   `install-run-rush.js`, which installs one. The detail and the JSON
+   the install-run engine of the checkout the command ran from (a linked
+   worktree has its own), then of its main checkout; the first `rush` on
+   PATH, when it is the `@microsoft/rush` version selector and that version
+   is its own or already installed in Rush's global folder (`~/.rush`, or
+   `RUSH_GLOBAL_FOLDER`), so it starts without installing anything; and only
+   then `install-run-rush.js`, which installs one. The detail and the JSON
    `engine` field say which ran. A worktree whose engine was reused has an
    empty `common/temp/install-run`, so the first
    `node common/scripts/install-run-rush.js` typed inside it still installs
