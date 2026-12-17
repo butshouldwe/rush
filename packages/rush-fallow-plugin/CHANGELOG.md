@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-fallow-plugin
 
-This log was last generated on Mon, 14 Dec 2026 22:21:23 GMT and should not be manually modified.
+This log was last generated on Thu, 17 Dec 2026 13:33:59 GMT and should not be manually modified.
+
+## 0.6.2
+Thu, 17 Dec 2026 13:33:59 GMT
+
+### Patches
+
+- Pin fallow 3.58.0. In a blobless partial clone (`filter: blob:none`) on git older than 2.45, fallow now fetches the history its health analysis reads in one request instead of one per commit (fallow-rs/fallow#6319), so a full scan there no longer runs for hours. fallow 3.58.0 also changes some findings and adds diagnostics; see its release notes.
 
 ## 0.6.1
 Mon, 14 Dec 2026 22:21:23 GMT
