@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-oxfmt-plugin
 
-This log was last generated on Thu, 17 Dec 2026 13:33:59 GMT and should not be manually modified.
+This log was last generated on Thu, 17 Dec 2026 20:30:09 GMT and should not be manually modified.
+
+## 0.3.3
+Thu, 17 Dec 2026 20:30:09 GMT
+
+### Patches
+
+- Start oxfmt once on `rush oxfmt --staged`, where a commit that needed formatting started it three times: one `--write` now formats the staged files, with no configuration check or `--list-different` pass first, and only the files it changed are re-staged. If oxfmt fails on a batch, the files it formatted there stay unstaged and are listed.
 
 ## 0.3.2
 Thu, 17 Dec 2026 13:33:59 GMT
