@@ -6,7 +6,7 @@
       "packageName": "@butshouldwe/rush-oxfmt-plugin"
     },
     {
-      "comment": "Matching paths against skip globs is cheaper: a glob is skipped, without running its pattern, for a path that lacks the glob's literal text before its first wildcard or after its last.",
+      "comment": "Matching paths against skip globs is cheaper: the globs are joined into one regular expression, so a path costs one match however many globs there are.",
       "type": "patch",
       "packageName": "@butshouldwe/rush-oxfmt-plugin"
     }

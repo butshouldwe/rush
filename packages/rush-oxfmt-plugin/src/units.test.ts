@@ -39,8 +39,8 @@ describe('globToRegExp', () => {
   });
 
   it("answers as each glob's regular expression does", () => {
-    // compileGlobs checks a glob's literal start and end before its regular expression. Those
-    // checks may only skip work: on every glob and path here the answer must be the same.
+    // compileGlobs joins the globs into one regular expression. For every path here, each glob
+    // alone and all of them together must answer as the globs' own expressions do.
     const globs = [
       ...cases.map(([glob]) => glob),
       ...RUSH_MANAGED_GLOBS,
@@ -85,6 +85,11 @@ describe('globToRegExp', () => {
       for (const file of files) {
         expect([glob, file, matches(file)]).toEqual([glob, file, pattern.test(file)]);
       }
+    }
+    const all = compileGlobs(globs);
+    for (const file of files) {
+      const expected = globs.some((glob) => globToRegExp(glob).test(file));
+      expect([file, all(file)]).toEqual([file, expected]);
     }
   });
 });
