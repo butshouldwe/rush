@@ -4,7 +4,7 @@
  * `?` matches one character other than `/`. Nothing else is special. Kept
  * in-house so the plugin has no runtime dependencies.
  */
-export function globToRegExp(glob: string): RegExp {
+function globBody(glob: string): string {
   const segments = glob.replace(/\\/g, '/').replace(/^\.\//, '').split('/');
   const parts: string[] = [];
   segments.forEach((segment, index) => {
@@ -22,10 +22,20 @@ export function globToRegExp(glob: string): RegExp {
       else parts.push(ch.replace(/[.+^${}()|[\]\\]/g, '\\$&'));
     }
   });
-  return new RegExp(`^${parts.join('')}$`);
+  return parts.join('');
 }
 
+export function globToRegExp(glob: string): RegExp {
+  return new RegExp(`^${globBody(glob)}$`);
+}
+
+/**
+ * One predicate for several globs: a single regular expression with each glob as
+ * an alternative, so a path costs one match however many globs there are. No
+ * globs match nothing.
+ */
 export function compileGlobs(globs: readonly string[]): (path: string) => boolean {
-  const patterns = globs.map(globToRegExp);
-  return (path) => patterns.some((pattern) => pattern.test(path));
+  if (globs.length === 0) return () => false;
+  const pattern = new RegExp(`^(?:${globs.map(globBody).join('|')})$`);
+  return (path) => pattern.test(path);
 }

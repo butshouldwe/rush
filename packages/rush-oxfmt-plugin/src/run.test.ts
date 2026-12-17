@@ -87,10 +87,23 @@ describe.each(OXFMT_INSTALLS)('with oxfmt $install.version ($label)', ({ install
       repo.write('common/config/rush/command-line.json', '{"a":   1}\n');
       repo.write('common/changes/pkg/x.json', '{"b":   2}\n');
       repo.write('projects/app/pnpm-lock.yaml', 'a:    1\n');
+      // Rush's plugin store: `rush update` rewrites these from the plugin package.
+      const cached =
+        'common/autoinstallers/plugins/rush-plugins/some-plugin/rush-plugin-manifest.json';
+      repo.write(cached, '{"c":   3}\n');
       expect(run(repo, {}).code).toBe(ExitCode.Ok);
       const included = run(repo, { options: { excludeRushManaged: false } });
       expect(included.code).toBe(ExitCode.Unformatted);
       expect(included.io.errLines).toContain('  common/config/rush/command-line.json');
+      expect(included.io.errLines).toContain(`  ${cached}`);
+    });
+
+    it('checks an autoinstaller file outside its plugin store', () => {
+      const repo = newRepo();
+      repo.write('common/autoinstallers/plugins/package.json', '{"d":   4}\n');
+      const { code, io } = run(repo, {});
+      expect(code).toBe(ExitCode.Unformatted);
+      expect(io.errLines).toContain('  common/autoinstallers/plugins/package.json');
     });
 
     it('applies extra exclude globs', () => {

@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "comment": "Skip each autoinstaller's plugin store (`common/autoinstallers/*/rush-plugins/**`) by default, with the other Rush-managed paths. `rush update` copies every plugin's rush-plugin-manifest.json and command-line.json there byte for byte, so a repo whose formatter settings differ from a plugin author's failed the check on files it cannot keep formatted. `excludeRushManaged: false` still checks them.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-oxfmt-plugin"
+    },
+    {
+      "comment": "Matching paths against skip globs is cheaper: the globs are joined into one regular expression, so a path costs one match however many globs there are.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-oxfmt-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-oxfmt-plugin",
+  "email": "chief@butshouldwe.com"
+}
