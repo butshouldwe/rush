@@ -8,8 +8,9 @@
 // 2. A copy of either helper drifts from its siblings.
 // 3. Code builds a temp directory from os.tmpdir() without resolving it, so a test passes where
 //    the temp folder is a real directory and fails where it is reached through a link (macOS).
-// 4. One plugin's spawn-heavy tests run under a shorter timeout than its siblings', or a reason
-//    for the budget drifts, so a suite flakes on a loaded runner that the others ride out.
+// 4. One plugin's spawn-heavy tests, or the hooks that build their repositories, run under a
+//    shorter timeout than its siblings', or a reason for the budget drifts, so a suite flakes on a
+//    loaded runner that the others ride out.
 //
 // The copies are read as source text, never imported, so the zero-workspace-imports contract
 // holds. Every scanner below is first driven into its failing state, so a pattern that stops
@@ -93,13 +94,15 @@ function rawTmpSites(text) {
 }
 
 /**
- * Each `testTimeout:` in `text` with the comment lines directly above it, unindented, with LF line
- * endings. A Windows checkout can end lines in CRLF, and `.` does not match the `\r`, so the text is
- * normalized first or the comment lines would drop out of the block.
+ * Each `testTimeout:` in `text` with the comment lines directly above it and a `hookTimeout:` line
+ * directly below it, if there is one, unindented, with LF line endings. A Windows checkout can end
+ * lines in CRLF, and `.` does not match the `\r`, so the text is normalized first or the comment
+ * lines would drop out of the block.
  */
 function budgetBlocks(text) {
   const lf = text.split('\r\n').join('\n');
-  return [...lf.matchAll(/(?:^[ \t]*\/\/.*\n)*^[ \t]*testTimeout:.*$/gm)].map((match) =>
+  const block = /(?:^[ \t]*\/\/.*\n)*^[ \t]*testTimeout:.*(?:\n[ \t]*hookTimeout:.*)?$/gm;
+  return [...lf.matchAll(block)].map((match) =>
     match[0].replace(/^[ \t]+/gm, ''),
   );
 }
@@ -134,6 +137,15 @@ test('the scanners detect what they ban', () => {
   assert.deepEqual(budgetBlocks('  // why\r\n  testTimeout: 30_000,\r\n'), [
     '// why\ntestTimeout: 30_000,',
   ]);
+  assert.deepEqual(
+    budgetBlocks('  // why\r\n  testTimeout: 30_000,\r\n  hookTimeout: 30_000,\r\n  },'),
+    ['// why\ntestTimeout: 30_000,\nhookTimeout: 30_000,'],
+  );
+  // A hookTimeout that is not directly below the testTimeout stays out of the block.
+  assert.deepEqual(
+    budgetBlocks('  testTimeout: 30_000,\n  include: [],\n  hookTimeout: 30_000,'),
+    ['testTimeout: 30_000,'],
+  );
   assert.ok(published.length >= 4, `expected the published plugins, found ${published.join(', ')}`);
 });
 
@@ -185,6 +197,7 @@ test('every plugin runs its tests under the family test budget', () => {
   const [budget, ...extra] = budgetBlocks(read(BUDGET_CONFIG));
   assert.ok(budget && extra.length === 0, `${BUDGET_CONFIG} must declare one testTimeout`);
   assert.match(budget, /^\/\/ /, `${BUDGET_CONFIG} gives no reason for its testTimeout`);
+  assert.match(budget, /\nhookTimeout: /, `${BUDGET_CONFIG} leaves hooks on vitest's default`);
   for (const pkg of published) {
     const configs = files.filter(
       (file) =>
