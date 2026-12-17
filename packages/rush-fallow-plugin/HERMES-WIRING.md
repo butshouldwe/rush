@@ -1,12 +1,12 @@
 # Wiring Fallow's MCP server into an agent (paste-only)
 
 `@butshouldwe/rush-fallow-plugin` exposes Fallow's **bundled** MCP server as a thin
-exec passthrough - no wrapping, no re-serving. The plugin pins `fallow@3.57.0`,
+exec passthrough - no wrapping, no re-serving. The plugin pins `fallow@3.58.0`,
 so the server version is locked to the plugin version you installed.
 
-**Verified against the real binary** (fallow-mcp 3.57.0, stdio JSON-RPC,
+**Verified against the real binary** (fallow-mcp 3.58.0, stdio JSON-RPC,
 2026-12-11): the initialize handshake returns
-`serverInfo: { name: "fallow-mcp", version: "3.57.0" }` with `tools`,
+`serverInfo: { name: "fallow-mcp", version: "3.58.0" }` with `tools`,
 `resources` and `extensions` capabilities; `tools/list` enumerates 45 tools
 including `analyze`, `trace_export`, `trace_dependency`, `trace_file`,
 `impact`, `get_blast_radius`, `check_changed`, `find_dupes`, `check_health`,

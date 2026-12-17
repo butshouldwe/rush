@@ -7,7 +7,7 @@ codebase intelligence across a Rush monorepo with **per-project attribution**.
 Adds the `rush fallow-report` and `rush fallow-mcp` custom commands.
 
 The plugin is integration, not analysis: Fallow is the engine (pinned as a
-dependency, currently 3.57.0 - its bins are resolved from the plugin's own
+dependency, currently 3.58.0 - its bins are resolved from the plugin's own
 node_modules, never PATH), Rush's `rush.json` is the source of truth for what
 a "project" is, and the plugin's job is making findings land on the right
 project.
@@ -136,7 +136,7 @@ as shown in [HERMES-WIRING.md](./HERMES-WIRING.md).
 The plugin's Fallow is resolved from the plugin's own `node_modules` in its
 autoinstaller, never from `PATH` or from a project. A repo
 whose projects pin `fallow@^2` keeps running 2.x in its own scripts, and
-`rush fallow-report` runs the plugin's 3.57.0. Nothing is shared and neither
+`rush fallow-report` runs the plugin's 3.58.0. Nothing is shared and neither
 install changes the other. The two engines do read the same repository
 config, and they don't read it the same way:
 
@@ -495,6 +495,14 @@ before the plugin.
 
 Node ≥ 22 · a Rush repository (any package manager - the scan doesn't touch
 installs; git required for `--changed-since` and `--base`).
+
+In a blobless partial clone (`filter: blob:none`, common in CI) on git older
+than 2.45, Fallow before 3.58.0 fetched the history its health analysis reads
+one commit at a time, so a full scan of a large repository could run for
+hours. Fallow 3.58.0 fetches it in one request
+([fallow-rs/fallow#6319](https://github.com/fallow-rs/fallow/issues/6319)).
+That one fetch is the cost left, and a full clone avoids it. `--base` reads no
+history.
 
 ## License
 
