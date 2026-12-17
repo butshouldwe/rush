@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-worktree-plugin
 
-This log was last generated on Mon, 14 Dec 2026 22:21:23 GMT and should not be manually modified.
+This log was last generated on Thu, 17 Dec 2026 13:33:59 GMT and should not be manually modified.
+
+## 0.8.0
+Thu, 17 Dec 2026 13:33:59 GMT
+
+### Minor changes
+
+- rush-install looks for two more Rush engines before install-run-rush.js installs one with npm: the install-run engine of the checkout the command ran from, when that is a linked worktree (only the main checkout was looked in before), and the first rush on PATH when it is the @microsoft/rush version selector and starts the worktree's Rush version without installing anything (that version is its own, or already installed for this Node in Rush's global folder). The worktree-rush bin, which runs no Rush launcher of its own, gains the most. A reused PATH selector is reported as engine kind global-rush.
 
 ## 0.7.0
 Mon, 14 Dec 2026 22:21:23 GMT

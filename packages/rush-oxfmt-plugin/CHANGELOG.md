@@ -1,6 +1,15 @@
 # Change Log - @butshouldwe/rush-oxfmt-plugin
 
-This log was last generated on Wed, 16 Dec 2026 04:27:08 GMT and should not be manually modified.
+This log was last generated on Thu, 17 Dec 2026 13:33:59 GMT and should not be manually modified.
+
+## 0.3.2
+Thu, 17 Dec 2026 13:33:59 GMT
+
+### Patches
+
+- Skip each autoinstaller's plugin store (`common/autoinstallers/*/rush-plugins/**`) by default, with the other Rush-managed paths. `rush update` copies every plugin's rush-plugin-manifest.json and command-line.json there byte for byte, so a repo whose formatter settings differ from a plugin author's failed the check on files it cannot keep formatted. `excludeRushManaged: false` still checks them.
+- Matching paths against skip globs is cheaper: the globs are joined into one regular expression, so a path costs one match however many globs there are.
+- Use less CPU and time on `--staged`: the check for partially staged files now compares only the staged files with the working tree, instead of statting every tracked file. What it reports is unchanged.
 
 ## 0.3.1
 Wed, 16 Dec 2026 04:27:08 GMT
