@@ -58,7 +58,7 @@ export class RushOxfmtPlugin implements IRushPlugin {
             (command.getCustomParametersByLongName(longName) as unknown as ParameterLike).value;
           // Rush reads a plugin's command-line.json from the copy it caches in the autoinstaller
           // folder, and throws for a parameter that copy does not declare. A repo that updates
-          // the plugin without refreshing that copy gets --fetch off, not a crash.
+          // the plugin without refreshing that copy gets --fetch and --all off, not a crash.
           const readNewer = (longName: string): unknown => {
             try {
               return read(longName);
@@ -79,6 +79,7 @@ export class RushOxfmtPlugin implements IRushPlugin {
               changed: read('--changed') === true,
               base: typeof read('--base') === 'string' ? (read('--base') as string) : undefined,
               fetch: readNewer('--fetch') === true,
+              all: readNewer('--all') === true,
               repoRoot: rushConfiguration.rushJsonFolder,
               options: this.options.options,
               io,
@@ -110,6 +111,8 @@ export interface CommandInput {
   base: string | undefined;
   /** `--fetch`: like `--base`, it implies `--changed`. Absent means `false`. */
   fetch?: boolean;
+  /** `--all`: the whole repo, named explicitly. Absent means `false`. */
+  all?: boolean;
   repoRoot: string;
   options: PluginOptions;
   io: { out(line: string): void; err(line: string): void };
@@ -121,12 +124,32 @@ export interface CommandInput {
 export function runCommand(input: CommandInput): ExitCode {
   const { staged, changed, base, io } = input;
   const fetch = input.fetch === true;
+  const all = input.all === true;
+  const names = input.names ?? DEFAULT_NAMES;
   if (staged && (changed || base !== undefined || fetch)) {
     io.err(`${LOG_PREFIX}: --staged cannot be combined with --changed, --base or --fetch.`);
     return ExitCode.Usage;
   }
   const changedScope = changed || base !== undefined || fetch;
-  const scope: Scope = staged ? 'staged' : changedScope ? 'changed' : 'all';
+  if (all && (staged || changedScope)) {
+    io.err(`${LOG_PREFIX}: --all cannot be combined with --staged, --changed, --base or --fetch.`);
+    return ExitCode.Usage;
+  }
+  let scope: Scope;
+  if (all || staged || changedScope) {
+    scope = all ? 'all' : staged ? 'staged' : 'changed';
+  } else {
+    const fallback = input.options.defaultScope ?? 'all';
+    if (fallback === 'none') {
+      const command = input.mode === 'write' ? names.format : names.check;
+      io.err(
+        `${LOG_PREFIX}: \`rush ${command}\` was given no scope, and defaultScope is "none" in ` +
+          `${optionsFileFor(names.pluginName)}. Pass --staged, --changed or --all.`,
+      );
+      return ExitCode.Usage;
+    }
+    scope = fallback;
+  }
   return runOxfmt({
     repoRoot: input.repoRoot,
     mode: input.mode,

@@ -1,5 +1,5 @@
 import { DEFAULT_NAMES, optionsFileFor } from './names.js';
-import type { PluginOptions } from './types.js';
+import { DEFAULT_SCOPES, type DefaultScope, type PluginOptions } from './types.js';
 
 /** Where Rush reads the default entry's options, relative to the folder that holds `rush.json`. */
 export const OPTIONS_FILE = optionsFileFor(DEFAULT_NAMES.pluginName);
@@ -8,7 +8,14 @@ export type OptionsResult =
   | { readonly ok: true; readonly options: PluginOptions }
   | { readonly ok: false; readonly problems: readonly string[] };
 
-const KNOWN_OPTIONS = new Set(['$schema', 'baseRef', 'excludeRushManaged', 'exclude', 'config']);
+const KNOWN_OPTIONS = new Set([
+  '$schema',
+  'baseRef',
+  'excludeRushManaged',
+  'exclude',
+  'config',
+  'defaultScope',
+]);
 
 /**
  * Check the options Rush read from {@link OPTIONS_FILE}. Rush passes the parsed
@@ -42,6 +49,15 @@ export function readOptions(raw: unknown): OptionsResult {
     const value = file['excludeRushManaged'];
     if (typeof value === 'boolean') options.excludeRushManaged = value;
     else problems.push('"excludeRushManaged" must be true or false');
+  }
+  if ('defaultScope' in file) {
+    const value = file['defaultScope'];
+    if (DEFAULT_SCOPES.includes(value as DefaultScope)) {
+      options.defaultScope = value as DefaultScope;
+    } else {
+      const allowed = DEFAULT_SCOPES.map((scope) => `"${scope}"`).join(', ');
+      problems.push(`"defaultScope" must be one of ${allowed}`);
+    }
   }
   if ('exclude' in file) {
     const value = file['exclude'];

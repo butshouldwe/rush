@@ -15,6 +15,7 @@ describe('readOptions', () => {
       excludeRushManaged: false,
       exclude: ['generated/**', '**/*.snap'],
       config: 'tools/.oxfmtrc.json',
+      defaultScope: 'staged',
     };
     expect(readOptions(raw)).toEqual({
       ok: true,
@@ -23,6 +24,7 @@ describe('readOptions', () => {
         excludeRushManaged: false,
         exclude: ['generated/**', '**/*.snap'],
         config: 'tools/.oxfmtrc.json',
+        defaultScope: 'staged',
       },
     });
   });
@@ -40,6 +42,9 @@ describe('readOptions', () => {
     [{ baseRef: '' }, '"baseRef" must be a non-empty string'],
     [{ config: 7 }, '"config" must be a non-empty string'],
     [{ excludeRushManaged: 'false' }, '"excludeRushManaged" must be true or false'],
+    [{ defaultScope: 'repo' }, '"defaultScope" must be one of "all", "staged", "changed", "none"'],
+    [{ defaultScope: true }, '"defaultScope" must be one of "all", "staged", "changed", "none"'],
+    [{ defaultscope: 'staged' }, 'unknown option "defaultscope"'],
     [{ exclude: 'dist/**' }, '"exclude" must be an array of non-empty strings'],
     [{ exclude: ['dist/**', ''] }, '"exclude" must be an array of non-empty strings'],
     [{ exclude: ['dist/**', 'dist/**'] }, '"exclude" lists the same glob more than once'],
