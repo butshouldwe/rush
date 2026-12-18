@@ -2,6 +2,21 @@
   "name": "@butshouldwe/rush-worktree-plugin",
   "entries": [
     {
+      "version": "0.9.0",
+      "tag": "@butshouldwe/rush-worktree-plugin_v0.9.0",
+      "date": "Fri, 18 Dec 2026 17:43:33 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "worktree-create --detach <commit> --name <name> checks out an exact commit with no branch (git worktree add --detach), for review, bisect or a benchmark, and installs it like any other worktree. The commit is resolved locally, in the checkout the command runs in, before anything is created, and a name whose path would be inside another worktree is refused (as is a branch whose path would be inside a detached one); no base is recorded, and the result carries detached (name, commit, oid, baseRecorded: false) instead of branch and base. A re-run at the same commit converges; at another commit it fails and leaves HEAD where it is. worktree-remove --name <name> removes a detached worktree when it is clean and every commit its HEAD, its HEAD reflog and its per-worktree refs reach is on a local or remote-tracking branch (new removal proof: reachable), or with --force. worktree-list names the --name that removes a detached worktree. --detach excludes --branch, --start-point and --base; --name excludes --branch and --merged-into. --branch is no longer required by the Rush command definition, and CreateOptions.branch, CreateResult.branch, RemoveOptions.branch and RemoveResult.branch are now optional."
+          },
+          {
+            "comment": "A failed rush install names two more causes: store, when pnpm could not link a package out of its store (ERR_PNPM_ENOTEMPTY or ERR_PNPM_LINKING_FAILED), and trust, when pnpm's trust policy refused a lockfile entry (ERR_PNPM_TRUST_DOWNGRADE), naming the package to inspect. After a store fault the install runs once more, unchanged and within the same install.timeoutSeconds when at least a quarter of it is left, before the create gives up, and the stage detail and the --json report (install.retry) say so. A second run's failure, like that of any later install of the same create, is named from its own output. store and trust are also install.hints keys."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.8.0",
       "tag": "@butshouldwe/rush-worktree-plugin_v0.8.0",
       "date": "Thu, 17 Dec 2026 13:33:59 GMT",
