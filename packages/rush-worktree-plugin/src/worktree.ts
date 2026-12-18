@@ -39,6 +39,7 @@ import {
   PLUGIN_OPTIONS_FILE,
   type ClaudeBootstrapOptions,
   type Layout,
+  type PluginOptions,
 } from './pluginOptions.js';
 import {
   deregisterBlocking,
@@ -63,6 +64,8 @@ import {
   clearHalfWritten,
   commondirReadFailure,
   isAuthenticatedLinkedWorktree,
+  listRegistrations,
+  physicalPath,
 } from './worktreeRegistration.js';
 import {
   formatStageReport,
@@ -78,7 +81,16 @@ export type { ProcessRunner, Stage } from './stages.js';
 export { canonicalSource } from './rushRepo.js';
 
 export interface CreateOptions {
-  branch: string;
+  /** Branch for the worktree. Required unless `detach` is given. */
+  branch?: string;
+  /** Commit-ish to check out with a detached HEAD instead of a branch,
+   * resolved locally and never fetched. No branch is created and no base is
+   * recorded; the install and every other stage run as for a branch. Needs
+   * `name`; mutually exclusive with `branch`, `startPoint` and `base`. */
+  detach?: string;
+  /** Name of a detached worktree: it takes a branch name's place in the
+   * layout path, under the same rules. Only with `detach`. */
+  name?: string;
   /** Source checkout to inherit from. Default: the repo the command runs in. */
   from?: string;
   /** Local commit-ish used only when creating a missing branch, as given and
@@ -130,7 +142,10 @@ export interface CreateOptions {
 
 export interface CreateResult {
   worktreePath: string;
-  branch: string;
+  /** Absent for a detached worktree: `detached` describes it instead. */
+  branch?: string;
+  /** Present for a worktree created with `detach`. */
+  detached?: DetachedCheckout;
   layout: Layout;
   stages: Stage[];
   ok: boolean;
@@ -143,7 +158,8 @@ export interface CreateResult {
   claudeSeed?: SeedResult;
   settingsCopy?: CopyResult;
   /** What a newly created branch was based on, and which input chose it.
-   * Absent when no branch was created (converge, or an existing branch). */
+   * Absent when no branch was created (converge, an existing branch, or a
+   * detached worktree). */
   base?: CreatedBase;
   /** Which Rush ran `rush install`. Absent when no install ran. */
   engine?: { kind: RushEngineKind; detail: string };
@@ -159,6 +175,49 @@ export interface CreateResult {
 
 export interface CreatedBase extends ResolvedBase {
   selectedBy: 'start-point' | 'base' | 'options-file' | 'default';
+}
+
+/** A worktree checked out at an exact commit, with no branch. */
+export interface DetachedCheckout {
+  /** The name its layout path is built from, where a branch name would be. */
+  name: string;
+  /** The commit-ish as given. */
+  commit: string;
+  /** The full commit ID it resolved to, which the worktree's HEAD is at. */
+  oid: string;
+  /** Always false: a base is recorded on a branch, and there is none. */
+  baseRecorded: false;
+}
+
+/** The commit and name of a detached create. */
+type DetachTarget = { detach: string; name: string };
+
+/** The branch a create is for, or the commit and name of a detached one.
+ * Every combination of the two is checked here, before anything is read or
+ * created. */
+function createTargetOf(options: CreateOptions): { branch: string } | DetachTarget {
+  if (options.detach === undefined) {
+    if (options.name !== undefined) throw new UsageError('--name is valid only with --detach');
+    if (options.branch === undefined) throw new UsageError('a branch name is required');
+    validateBranchName(options.branch);
+    if (options.startPoint !== undefined && options.base !== undefined) {
+      throw new UsageError('--base and --start-point are mutually exclusive');
+    }
+    return { branch: options.branch };
+  }
+  const excluded: Array<[string, string | undefined]> = [
+    ['--branch', options.branch],
+    ['--start-point', options.startPoint],
+    ['--base', options.base],
+  ];
+  for (const [flag, value] of excluded) {
+    if (value !== undefined) throw new UsageError(`--detach and ${flag} are mutually exclusive`);
+  }
+  if (options.name === undefined) {
+    throw new UsageError('--detach needs --name <name> for the worktree directory');
+  }
+  validateBranchName(options.name, 'worktree name');
+  return { detach: options.detach, name: options.name };
 }
 
 /** Classify an existing path at the worktree location for converge-by-default:
@@ -193,6 +252,50 @@ function classifyExisting(
   return { detail: `${worktreePath} already exists on ${branch} — converging`, ok: true };
 }
 
+/** Whether `child` is strictly below `parent`. */
+function isInside(child: string, parent: string): boolean {
+  const relative = path.relative(parent, child);
+  return (
+    relative !== '' &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+/** A registered worktree that `worktreePath` would sit inside. Two branch
+ * worktrees never nest, because git refuses `refs/heads/a/b` while
+ * `refs/heads/a` exists, but a detached name is not a ref: without this a
+ * detached create could put a worktree inside another's tree, or a branch
+ * create land inside a detached one. The outer tree would then show the
+ * inner one as untracked, and removing the outer one would take the inner
+ * one's files without the inner one's own checks. (A path that would hold a
+ * worktree already exists as a folder, and is refused as any existing path
+ * that is not this worktree is.) Stale registrations, whose tree git's prune
+ * would forget, do not count. */
+function nestedWorktreeConflict(
+  from: string,
+  worktreePath: string,
+  noun: 'branch' | 'name',
+): StageOutcome | undefined {
+  const target = physicalPath(worktreePath);
+  for (const registration of listRegistrations(from)) {
+    if (registration.stale) continue;
+    const other = physicalPath(registration.worktreeRoot);
+    if (isInside(target, other)) {
+      return {
+        detail: `${worktreePath} would be inside the worktree at ${registration.worktreeRoot} — pick another ${noun}`,
+        ok: false,
+      };
+    }
+  }
+  return undefined;
+}
+
+/** What `git worktree add` checks out: a branch, made at `createAt` when it
+ * does not exist yet, or a commit with a detached HEAD. */
+type AddTarget = { branch: string; createAt: string | undefined } | { detachAt: string };
+
 interface AddOutcome {
   ok: boolean;
   error?: Error;
@@ -209,18 +312,22 @@ interface AddOutcome {
  * deleted; any other is kept and named. git makes a new branch before it
  * adds the worktree, so when a failed attempt left the branch at its base,
  * the retry checks that branch out instead of failing on `-b`. Every retry
- * is reported.
+ * is reported. A detached add makes no branch, so its retry is the same add.
  */
 function addWorktree(
   from: string,
   worktreePath: string,
-  branch: string,
-  createAt: string | undefined,
+  target: AddTarget,
   exec: ProcessRunner,
 ): AddOutcome {
-  const checkout = ['worktree', 'add', worktreePath, branch];
+  const checkout =
+    'branch' in target
+      ? ['worktree', 'add', worktreePath, target.branch]
+      : ['worktree', 'add', '--detach', worktreePath, target.detachAt];
   let args =
-    createAt === undefined ? checkout : ['worktree', 'add', worktreePath, '-b', branch, createAt];
+    'branch' in target && target.createAt !== undefined
+      ? ['worktree', 'add', worktreePath, '-b', target.branch, target.createAt]
+      : checkout;
   const notes: string[] = [];
   for (let attempt = 1; ; attempt += 1) {
     const r = exec('git', args, from);
@@ -244,7 +351,8 @@ function addWorktree(
     }
     notes.push(` · git worktree add retried after: ${gitErrorLine(r.stderr)}`);
     sleepMs(GIT_RETRY_DELAY_MS * attempt);
-    if (args !== checkout) {
+    if (args !== checkout && 'branch' in target) {
+      const { branch, createAt } = target;
       const made = exec('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], from);
       if (made.status === 0) {
         const at = made.stdout.trim();
@@ -319,6 +427,131 @@ function checkIgnored(from: string, worktreePath: string, exec: ProcessRunner): 
   };
 }
 
+/** A path at the worktree location, for a detached create: it converges only
+ * when it is a registered linked worktree of this repository, detached at
+ * exactly `oid`. Its HEAD is never moved: a worktree at another commit, or on
+ * a branch, is a hard, legible failure. */
+function classifyExistingDetached(
+  from: string,
+  worktreePath: string,
+  oid: string,
+  exec: ProcessRunner,
+): StageOutcome {
+  if (!fs.existsSync(path.join(worktreePath, '.git'))) {
+    return {
+      detail: `${worktreePath} exists but is not a git worktree — remove it or pick another name`,
+      ok: false,
+    };
+  }
+  if (!isAuthenticatedLinkedWorktree(from, worktreePath)) {
+    return {
+      detail: `${worktreePath} is not a registered linked worktree of ${from} — remove it or pick another name`,
+      ok: false,
+    };
+  }
+  const symbolic = exec('git', ['symbolic-ref', '-q', 'HEAD'], worktreePath);
+  if (symbolic.error) return { detail: symbolic.error.message, ok: false };
+  if (symbolic.status === 0) {
+    const branch = symbolic.stdout.trim().replace(/^refs\/heads\//, '');
+    return {
+      detail: `${worktreePath} holds branch "${branch}", not a detached HEAD — remove it or pick another name`,
+      ok: false,
+    };
+  }
+  if (symbolic.status !== 1) {
+    return {
+      detail: (symbolic.stderr || symbolic.stdout).trim() || 'could not inspect the worktree HEAD',
+      ok: false,
+    };
+  }
+  const head = resolveCommitOid(worktreePath, 'HEAD', exec, 'worktree HEAD');
+  if (!head.ok) return { detail: head.detail, ok: false };
+  if (head.oid !== oid) {
+    return {
+      detail: `${worktreePath} is detached at ${head.oid}, not at ${oid}, and its HEAD is left there — remove it or pick another name`,
+      ok: false,
+    };
+  }
+  return { detail: `${worktreePath} already exists detached at ${oid} — converging`, ok: true };
+}
+
+/** What a create's stages share. The stages after git-worktree-add run the
+ * same for a branch and for a detached worktree. */
+interface CreateContext {
+  from: string;
+  /** The checkout the command ran in; `from` is its main checkout. */
+  running: string;
+  worktreePath: string;
+  layout: Layout;
+  options: CreateOptions;
+  pluginOptions: PluginOptions;
+  claude: ClaudeBootstrapOptions;
+  result: CreateResult;
+  stages: Stage[];
+  stage: ReturnType<typeof makeStageRunner>;
+}
+
+/** The registrations `deregisterBlocking` deleted or kept, as " · " clauses. */
+function clearedClauses(blocking: { removed: string[]; kept: string[] }): string {
+  return [
+    ...blocking.removed.map((root) => ` · deregistered the stale worktree at ${root}`),
+    ...blocking.kept.map((root) => ` · kept the registration of ${root}`),
+  ].join('');
+}
+
+/**
+ * The git-worktree-add stage of a detached create: `git worktree add --detach
+ * <path> <oid>` at the commit `--detach` names. It is resolved locally, never
+ * fetched, before anything is created, and one that does not resolve is a
+ * usage error. It is resolved in the checkout the command ran in, so `HEAD`
+ * there means that checkout's HEAD, not the main checkout's. No branch is
+ * made and no base is recorded. Returns whether the stage passed.
+ */
+function addDetached(context: CreateContext, target: DetachTarget, exec: ProcessRunner): boolean {
+  const { from, running, worktreePath, result, stage } = context;
+  const resolved = resolveCommitOid(running, target.detach, exec, '--detach');
+  if (!resolved.ok) {
+    if (resolved.error) throw resolved.error;
+    throw new UsageError(resolved.detail);
+  }
+  const { oid } = resolved;
+  result.detached = { name: target.name, commit: target.detach, oid, baseRecorded: false };
+  const noBase = ' · no base recorded (a detached worktree has no branch to record it on)';
+  const pathExists = fs.existsSync(worktreePath);
+  if (!pathExists) {
+    const nested = nestedWorktreeConflict(from, worktreePath, 'name');
+    if (nested !== undefined) return stage('git-worktree-add', () => nested);
+  }
+  if (!pathExists && context.layout === 'in-repo') {
+    const ignored = checkIgnored(from, worktreePath, exec);
+    if (!ignored.ok) return stage('git-worktree-add', () => ignored);
+  }
+  let sweep: ReturnType<typeof sweepRecycler>;
+  const created = stage('git-worktree-add', () => {
+    if (pathExists) {
+      const outcome = classifyExistingDetached(from, worktreePath, oid, exec);
+      result.converged = outcome.ok;
+      if (outcome.ok) outcome.detail += noBase;
+      return outcome;
+    }
+    // As for a branch, only a stale registration at this very path is deleted.
+    sweep = sweepRecycler(from);
+    const cleared = clearedClauses(deregisterBlocking(from, worktreePath, undefined, exec));
+    fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
+    const added = addWorktree(from, worktreePath, { detachAt: oid }, exec);
+    if (added.error) return { detail: String(added.error.message), ok: false };
+    if (!added.ok) return { detail: `${added.detail}${added.notes}${cleared}`, ok: false };
+    return {
+      detail: `${worktreePath} · detached at ${target.detach} @ ${oid}${noBase}${added.notes}${cleared}`,
+      ok: true,
+    };
+  });
+  if (sweep !== undefined && sweep.names.length > 0) {
+    (context.options.backgroundDelete ?? spawnBackgroundDelete)(sweep.recyclerRoot, sweep.names);
+  }
+  return created;
+}
+
 /**
  * The whole point of this plugin, in order (RUSH-WORKTREE-PRD §3.1, amended
  * by the 2026-07-23 hardening decisions):
@@ -335,6 +568,8 @@ function checkIgnored(from: string, worktreePath: string, exec: ProcessRunner): 
  *     a copy of the template's install state (template.ts), then rush
  *     install, optionally filtered with --to; after a copy, a check that
  *     nothing in the worktree still names the template).
+ * A detached create (`detach`) has no step 0: step 1 checks the commit out
+ * with no branch (see addDetached), and steps 2 and 3 are the same.
  * Every stage is timed; the report is the product as much as the worktree.
  */
 export function createWorktree(
@@ -342,10 +577,7 @@ export function createWorktree(
   options: CreateOptions,
   exec: ProcessRunner = runProcess,
 ): CreateResult {
-  validateBranchName(options.branch);
-  if (options.startPoint !== undefined && options.base !== undefined) {
-    throw new UsageError('--base and --start-point are mutually exclusive');
-  }
+  const target = createTargetOf(options);
   // Resolve the effective source through canonicalSource + mainRootOf so a
   // relative/trailing-slash/symlinked `--from` — or a `--from <a linked
   // worktree>` — cannot derive a wrong path or seed from a key that has no
@@ -357,19 +589,37 @@ export function createWorktree(
   const pluginOptions = loadPluginOptions(from);
   const layout = options.layout ?? pluginOptions.layout;
   const claude = options.claude ?? pluginOptions.claude;
-  const worktreePath = worktreePathFor(from, options.branch, layout);
+  // A detached worktree's name takes the branch's place in the layout path.
+  const leaf = 'branch' in target ? target.branch : target.name;
+  const worktreePath = worktreePathFor(from, leaf, layout);
   const stages: Stage[] = [];
   const stage = makeStageRunner(stages);
 
   const result: CreateResult = {
     worktreePath,
-    branch: options.branch,
+    ...('branch' in target ? { branch: target.branch } : {}),
     layout,
     stages,
     ok: false,
     converged: false,
     options: describeOptionsSource(running, from),
   };
+  const context: CreateContext = {
+    from,
+    running,
+    worktreePath,
+    layout,
+    options,
+    pluginOptions,
+    claude,
+    result,
+    stages,
+    stage,
+  };
+  if ('detach' in target) {
+    return addDetached(context, target, exec) ? materialize(context, exec) : result;
+  }
+  const { branch } = target;
 
   // A caller-supplied ref is always validated, even when convergence means it
   // will not be reapplied. This keeps invalid/ambiguous/non-commit inputs on
@@ -387,11 +637,17 @@ export function createWorktree(
   const pathExists = fs.existsSync(worktreePath);
   const branchExists =
     !pathExists &&
-    exec('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${options.branch}`], from)
-      .status === 0;
+    exec('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], from).status === 0;
   const creating = !pathExists && !branchExists;
 
-  // Checked before the base is resolved, so this refusal never costs a fetch.
+  // Checked before the base is resolved, so these refusals never cost a fetch.
+  if (!pathExists) {
+    const nested = nestedWorktreeConflict(from, worktreePath, 'branch');
+    if (nested !== undefined) {
+      stage('git-worktree-add', () => nested);
+      return result;
+    }
+  }
   if (!pathExists && layout === 'in-repo') {
     const ignored = checkIgnored(from, worktreePath, exec);
     if (!ignored.ok) {
@@ -464,17 +720,11 @@ export function createWorktree(
   let sweep: ReturnType<typeof sweepRecycler>;
   const created = stage('git-worktree-add', () => {
     if (pathExists) {
-      const outcome = classifyExisting(from, worktreePath, options.branch, exec);
+      const outcome = classifyExisting(from, worktreePath, branch, exec);
       result.converged = outcome.ok;
       if (outcome.ok) {
         outcome.detail += notReapplied.join('');
-        outcome.detail += recordMissingBase(
-          from,
-          options.branch,
-          convergeBase,
-          pluginOptions,
-          exec,
-        );
+        outcome.detail += recordMissingBase(from, branch, convergeBase, pluginOptions, exec);
       }
       return outcome;
     }
@@ -487,13 +737,10 @@ export function createWorktree(
     const blocking = deregisterBlocking(
       from,
       worktreePath,
-      branchExists ? `refs/heads/${options.branch}` : undefined,
+      branchExists ? `refs/heads/${branch}` : undefined,
       exec,
     );
-    const cleared = [
-      ...blocking.removed.map((root) => ` · deregistered the stale worktree at ${root}`),
-      ...blocking.kept.map((root) => ` · kept the registration of ${root}`),
-    ].join('');
+    const cleared = clearedClauses(blocking);
     fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
     // If the branch already exists (e.g. a previous worktree of it was
     // removed), check it out instead of -b creating it — converge semantics
@@ -501,14 +748,13 @@ export function createWorktree(
     const added = addWorktree(
       from,
       worktreePath,
-      options.branch,
-      branchExists ? undefined : creationOid!,
+      { branch, createAt: branchExists ? undefined : creationOid! },
       exec,
     );
     if (added.error) return { detail: String(added.error.message), ok: false };
     if (!added.ok) return { detail: `${added.detail}${added.notes}${cleared}`, ok: false };
     if (branchExists) {
-      const base = recordMissingBase(from, options.branch, convergeBase, pluginOptions, exec);
+      const base = recordMissingBase(from, branch, convergeBase, pluginOptions, exec);
       return {
         detail: `${worktreePath}${notReapplied.join('')}${base}${added.notes}${cleared}`,
         ok: true,
@@ -517,7 +763,7 @@ export function createWorktree(
     // The new branch is NOT set to track its base (the OID, not the ref, was
     // passed), so `git push` never targets the default branch. The base goes
     // in git config instead, where remove and other tools can read it.
-    const recorded = recordBase(from, options.branch, result.base!, exec);
+    const recorded = recordBase(from, branch, result.base!, exec);
     return {
       detail: `${
         recorded.ok
@@ -533,6 +779,15 @@ export function createWorktree(
     (options.backgroundDelete ?? spawnBackgroundDelete)(sweep.recyclerRoot, sweep.names);
   }
   if (!created) return result;
+  return materialize(context, exec);
+}
+
+/** The stages after git-worktree-add, the same for a branch and a detached
+ * worktree: agent-state bootstrap, dependency materialization and the
+ * post-create command. */
+function materialize(context: CreateContext, exec: ProcessRunner): CreateResult {
+  const { from, running, worktreePath, options, result, stage } = context;
+  const { pluginOptions, claude, stages } = context;
 
   // Agent-state bootstrap runs BEFORE dependency materialization: it takes
   // milliseconds, and a failed install must never strand a worktree without
@@ -698,8 +953,12 @@ export function createWorktree(
 
 export function formatReport(result: CreateResult): string {
   const verb = result.converged ? 'converged' : 'worktree';
+  const what =
+    result.detached === undefined
+      ? result.branch
+      : `${result.detached.name} (detached at ${result.detached.oid.slice(0, 12)})`;
   return formatStageReport(
-    `${verb} ${result.branch} → ${result.worktreePath}`,
+    `${verb} ${what} → ${result.worktreePath}`,
     result,
     optionsSourceLines(result.options),
   );

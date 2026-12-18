@@ -153,12 +153,14 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 /**
  * Branch names become filesystem paths under .worktrees/<repo>/, so anything
  * that would escape that directory is rejected outright. Slashes are allowed
- * (feat/x is idiomatic) — traversal and absolute paths are not.
+ * (feat/x is idiomatic) — traversal and absolute paths are not. A detached
+ * worktree's name takes a branch's place in that path and follows the same
+ * rules; `subject` names it in the error.
  */
-export function validateBranchName(branch: string): void {
-  if (branch.length === 0) throw new UsageError('branch name is empty');
+export function validateBranchName(branch: string, subject: string = 'branch name'): void {
+  if (branch.length === 0) throw new UsageError(`${subject} is empty`);
   if (path.isAbsolute(branch)) {
-    throw new UsageError(`branch name "${branch}" must not be absolute`);
+    throw new UsageError(`${subject} "${branch}" must not be absolute`);
   }
   const segments = branch.split(/[/\\]/);
   if (
@@ -176,13 +178,79 @@ export function validateBranchName(branch: string): void {
     )
   ) {
     throw new UsageError(
-      `branch name "${branch}" contains an empty, traversal, dot-prefixed/suffixed, .lock-suffixed, Windows-reserved, or control-character path segment`,
+      `${subject} "${branch}" contains an empty, traversal, dot-prefixed/suffixed, .lock-suffixed, Windows-reserved, or control-character path segment`,
     );
   }
   // git's own most common refname rejections — plus <>|" (legal in git
   // refnames but unrepresentable as win32 path characters) — checked early
   // for a better error.
   if (/[\s~^:?*[\]@{\\<>|"]|\.\.|\/\/|\.lock$|\/$|^\/|^-/.test(branch) || branch.endsWith('.')) {
-    throw new UsageError(`branch name "${branch}" is not a valid git branch name`);
+    throw new UsageError(`${subject} "${branch}" is not a valid git branch name`);
   }
+}
+
+export type BranchReachability =
+  | { ok: true; offBranch: number }
+  | { ok: false; detail: string; error?: Error };
+
+/** How many commits reachable from `commitOid`, or from any of `extraTips`,
+ * are on no local or remote-tracking branch: `git rev-list --count <oid>
+ * <tips…> --not --branches --remotes`. Zero means removing a worktree
+ * detached there leaves no commit behind, when `extraTips` holds what goes
+ * with the worktree ({@link worktreeOwnTips}). Tags and stashes do not count
+ * as branches, so the answer errs towards keeping the worktree. A tip list too
+ * long for the platform's command line fails to start, which is a refusal,
+ * never a removal. */
+export function countOffBranchCommits(
+  repoRoot: string,
+  commitOid: string,
+  exec: ProcessRunner,
+  extraTips: readonly string[] = [],
+): BranchReachability {
+  const tips = [...new Set([commitOid, ...extraTips])];
+  const result = exec(
+    'git',
+    ['rev-list', '--count', ...tips, '--not', '--branches', '--remotes'],
+    repoRoot,
+  );
+  if (result.error) return { ok: false, detail: result.error.message, error: result.error };
+  const count = result.stdout.trim();
+  if (result.status !== 0 || !/^\d+$/.test(count)) {
+    return {
+      ok: false,
+      detail: (result.stderr || result.stdout).trim() || 'git rev-list could not count the commits',
+    };
+  }
+  return { ok: true, offBranch: Number(count) };
+}
+
+export type WorktreeOwnTips = { ok: true; tips: string[] } | { ok: false; detail: string };
+
+/** The commits only this worktree keeps alive: every entry of its HEAD
+ * reflog, and its per-worktree refs (refs/worktree, refs/rewritten,
+ * refs/bisect). git stores both in the worktree's own admin folder
+ * (`git help worktree`, REFS), so `git worktree remove` deletes them with it.
+ * A commit made there and then left behind by a checkout is in none of the
+ * shared refs, only here. Read from inside the worktree: the main checkout
+ * sees neither. A worktree with no reflog file gives an empty list. */
+export function worktreeOwnTips(worktreePath: string, exec: ProcessRunner): WorktreeOwnTips {
+  const tips = new Set<string>();
+  const reads: string[][] = [
+    ['reflog', 'show', '--format=%H', 'HEAD'],
+    ['for-each-ref', '--format=%(objectname)', 'refs/worktree/', 'refs/rewritten/', 'refs/bisect/'],
+  ];
+  for (const args of reads) {
+    const result = exec('git', args, worktreePath);
+    if (result.error) return { ok: false, detail: result.error.message };
+    if (result.status !== 0) {
+      const detail =
+        (result.stderr || result.stdout).trim() || `git ${args[0]} could not read the worktree`;
+      return { ok: false, detail };
+    }
+    for (const line of result.stdout.split(/\r?\n/)) {
+      const oid = line.trim();
+      if (/^[0-9a-f]{40,64}$/.test(oid)) tips.add(oid);
+    }
+  }
+  return { ok: true, tips: [...tips] };
 }

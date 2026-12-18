@@ -5,6 +5,7 @@ export {
   type CreateOptions,
   type CreateResult,
   type CreatedBase,
+  type DetachedCheckout,
   type Stage,
   type ProcessRunner,
 } from './worktree.js';

@@ -25,6 +25,8 @@ export const VERB_ARGS: Readonly<Record<string, readonly string[]>> = {
 export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
   'worktree-create': [
     '--branch',
+    '--detach',
+    '--name',
     '--from',
     '--to',
     '--start-point',
@@ -42,6 +44,7 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
   ],
   'worktree-remove': [
     '--branch',
+    '--name',
     '--from',
     '--offline',
     '--force',

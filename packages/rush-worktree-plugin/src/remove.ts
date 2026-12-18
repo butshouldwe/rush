@@ -12,6 +12,8 @@ import {
 } from './base.js';
 import { pruneClaudeProjectEntry, type PruneResult } from './claudeState.js';
 import {
+  countOffBranchCommits,
+  worktreeOwnTips,
   resolveCommitOid,
   validateBranchName,
   worktreePathFor,
@@ -35,11 +37,20 @@ import {
   UsageError,
   type ProcessRunner,
   type Stage,
+  type StageOutcome,
 } from './stages.js';
 import { canonicalSource } from './worktree.js';
-import { lockOf } from './worktreeRegistration.js';
+import { isAuthenticatedLinkedWorktree, lockOf } from './worktreeRegistration.js';
 
-export type RemovalProof = ProofTier | 'forced' | 'not-needed';
+/** How a removal was authorized: a merge proof tier for a branch;
+ * `reachable` for a detached worktree whose HEAD, HEAD reflog and
+ * per-worktree refs reach only commits on a local or remote-tracking branch,
+ * so removing it leaves no commit behind; `forced`;
+ * or `not-needed` when there was nothing left to prove. */
+export type RemovalProof = ProofTier | 'reachable' | 'forced' | 'not-needed';
+
+/** A merge target resolved to its commit, or why it could not be. */
+type TargetCommit = { ok: true; oid: string } | { ok: false; detail: string };
 
 /** The ref a branch is proven against before it is deleted. */
 export interface MergeTarget extends ResolvedBase {
@@ -83,6 +94,92 @@ function inspectWorktreeHead(worktreePath: string, exec: ProcessRunner): Worktre
   const head = resolveCommitOid(worktreePath, 'HEAD', exec, 'worktree HEAD');
   if (!head.ok) return { detail: head.detail, ok: false };
   return { ...(branch.length === 0 ? {} : { branch }), oid: head.oid, ok: true };
+}
+
+/**
+ * The read-only preflight for a detached worktree, removed by name. It has no
+ * branch to prove merged, so the rule is that removing it leaves nothing
+ * behind: the tree is clean, and every commit its HEAD, its HEAD reflog and
+ * its per-worktree refs reach is on a local or remote-tracking branch.
+ * `force` bypasses both. It never bypasses git's
+ * lock, refused before this runs, or a worktree that is on a branch.
+ */
+function detachedPreflight(
+  from: string,
+  worktreePath: string,
+  force: boolean,
+  exec: ProcessRunner,
+): { outcome: StageOutcome; authorization?: RemovalAuthorization } {
+  if (!fs.existsSync(worktreePath)) {
+    return {
+      outcome: { detail: 'proof not needed; worktree is already absent', ok: true },
+      authorization: { proof: 'not-needed', worktreePresent: false },
+    };
+  }
+  if (!isAuthenticatedLinkedWorktree(from, worktreePath)) {
+    return {
+      outcome: {
+        detail: `${worktreePath} is not a registered linked worktree of ${from}; refusing to remove it`,
+        ok: false,
+      },
+    };
+  }
+  const head = inspectWorktreeHead(worktreePath, exec);
+  if (!head.ok) return { outcome: { detail: head.detail, ok: false } };
+  if (head.branch !== undefined) {
+    const branch = head.branch.slice('refs/heads/'.length);
+    return {
+      outcome: {
+        detail: `worktree is on branch ${branch}, not detached; remove it with --branch ${branch}`,
+        ok: false,
+      },
+    };
+  }
+  const dirty = exec('git', ['status', '--porcelain'], worktreePath);
+  if (dirty.error) return { outcome: { detail: dirty.error.message, ok: false } };
+  if (dirty.status !== 0) {
+    const detail = (dirty.stderr || dirty.stdout).trim() || 'could not inspect worktree state';
+    return { outcome: { detail, ok: false } };
+  }
+  if (dirty.stdout.length > 0 && !force) {
+    return {
+      outcome: {
+        detail: 'worktree is dirty; commit or stash changes, or re-run with --force',
+        ok: false,
+      },
+    };
+  }
+  if (force) {
+    return {
+      outcome: {
+        detail: `proof forced by --force · warning: forced; detached HEAD ${head.oid} or its reflog may hold commits on no branch`,
+        ok: true,
+      },
+      authorization: { proof: 'forced', worktreePresent: true, worktreeHeadOid: head.oid },
+    };
+  }
+  // What goes with the worktree: its HEAD reflog and per-worktree refs. A
+  // commit made here and then left by a checkout is held only by those.
+  const own = worktreeOwnTips(worktreePath, exec);
+  if (!own.ok) return { outcome: { detail: own.detail, ok: false } };
+  const reach = countOffBranchCommits(from, head.oid, exec, own.tips);
+  if (!reach.ok) return { outcome: { detail: reach.detail, ok: false } };
+  if (reach.offBranch > 0) {
+    const commits = `${reach.offBranch} commit${reach.offBranch === 1 ? '' : 's'}`;
+    return {
+      outcome: {
+        detail: `detached HEAD ${head.oid}, its reflog and its per-worktree refs reach ${commits} on no local or remote-tracking branch; refusing to remove it · put a branch on what you want to keep, or re-run with --force`,
+        ok: false,
+      },
+    };
+  }
+  return {
+    outcome: {
+      detail: `proof reachable (detached HEAD ${head.oid} and every commit its reflog and per-worktree refs hold are on a local or remote-tracking branch)`,
+      ok: true,
+    },
+    authorization: { proof: 'reachable', worktreePresent: true, worktreeHeadOid: head.oid },
+  };
 }
 
 function parseCheckedOutBranches(output: string): Set<string> | undefined {
@@ -178,7 +275,14 @@ export function deleteBranchAtomically(
 }
 
 export interface RemoveOptions {
-  branch: string;
+  /** Branch whose worktree to remove. Required unless `name` is given. */
+  branch?: string;
+  /** Name of a detached worktree (create's `detach`) to remove instead. No
+   * branch is deleted and no merge target is resolved: it is removable when
+   * clean and every commit its HEAD reaches is on a local or remote-tracking
+   * branch; `force` bypasses both. Mutually exclusive with `branch` and
+   * `mergedInto`. */
+  name?: string;
   /** Source checkout the worktree belongs to. Default: the repo the command runs in. */
   from?: string;
   /** Remove a dirty worktree and delete an unmerged branch (git's own
@@ -208,7 +312,10 @@ export interface RemoveOptions {
 
 export interface RemoveResult {
   worktreePath: string;
-  branch: string;
+  /** Absent when a detached worktree was removed by `name`. */
+  branch?: string;
+  /** The detached worktree's name, when it was removed by `name`. */
+  name?: string;
   layout: Layout;
   stages: Stage[];
   ok: boolean;
@@ -224,6 +331,32 @@ export interface RemoveResult {
    * (`<source>/.git/rush-worktree-recycler/<entry>`). The command returns
    * before that delete finishes. Absent when they were deleted in place. */
   recycled?: string;
+}
+
+/** The branch a removal is for, or the name of a detached worktree. Every
+ * combination of the two is checked here, before anything is read. */
+function whatToRemove(options: RemoveOptions): { branch: string } | { name: string } {
+  let removing: { branch: string } | { name: string };
+  if (options.name === undefined) {
+    if (options.branch === undefined) throw new UsageError('a branch name is required');
+    validateBranchName(options.branch);
+    removing = { branch: options.branch };
+  } else {
+    if (options.branch !== undefined) {
+      throw new UsageError('--name and --branch are mutually exclusive');
+    }
+    if (options.mergedInto !== undefined) {
+      throw new UsageError(
+        '--name and --merged-into are mutually exclusive: a detached worktree has no branch to prove merged',
+      );
+    }
+    validateBranchName(options.name, 'worktree name');
+    removing = { name: options.name };
+  }
+  if (options.force && options.mergedInto !== undefined) {
+    throw new UsageError('--merged-into and --force are mutually exclusive');
+  }
+  return removing;
 }
 
 /**
@@ -247,16 +380,15 @@ export interface RemoveResult {
  *     git config + empty parent dirs under .worktrees/<repo>/ for nested
  *     branch names. No repo-wide `git worktree prune`: only this worktree's
  *     registration is ever deleted
+ * A detached worktree, removed by `name`, has its own preflight (see
+ * detachedPreflight), no branch delete, and no recorded base to prune.
  */
 export function removeWorktree(
   sourceRoot: string,
   options: RemoveOptions,
   exec: ProcessRunner = runProcess,
 ): RemoveResult {
-  validateBranchName(options.branch);
-  if (options.force && options.mergedInto !== undefined) {
-    throw new UsageError('--merged-into and --force are mutually exclusive');
-  }
+  const removing = whatToRemove(options);
   const running = canonicalSource(options.from ?? sourceRoot);
   const from = mainRootOf(running);
   // Loaded only when needed, so an explicit --layout with --force never reads
@@ -264,13 +396,15 @@ export function removeWorktree(
   let pluginOptions: PluginOptions | undefined;
   const loaded = (): PluginOptions => (pluginOptions ??= loadPluginOptions(from));
   const layout = options.layout ?? loaded().layout;
-  const worktreePath = worktreePathFor(from, options.branch, layout);
+  // A detached worktree's name takes the branch's place in the layout path.
+  const leaf = 'branch' in removing ? removing.branch : removing.name;
+  const worktreePath = worktreePathFor(from, leaf, layout);
   const stages: Stage[] = [];
   const stage = makeStageRunner(stages);
 
   const result: RemoveResult = {
     worktreePath,
-    branch: options.branch,
+    ...('branch' in removing ? { branch: removing.branch } : { name: removing.name }),
     layout,
     stages,
     ok: false,
@@ -299,9 +433,9 @@ export function removeWorktree(
   /** The default target, resolved only once a proof needs one: the base
    * recorded at create, else the options file's `base.ref`, else the
    * upstream remote's default branch, fetched first. */
-  const resolveTarget = (): { ok: true; oid: string } | { ok: false; detail: string } => {
+  const resolveTarget = (branch: string): TargetCommit => {
     if (result.mergeTarget !== undefined) return { ok: true, oid: result.mergeTarget.oid };
-    const recorded = readRecordedBase(from, options.branch, exec);
+    const recorded = readRecordedBase(from, branch, exec);
     const configured = loaded().base.ref;
     const raw = recorded ?? configured;
     const selectedBy: MergeTarget['selectedBy'] =
@@ -321,7 +455,7 @@ export function removeWorktree(
     if (!resolution.ok) {
       const origin =
         selectedBy === 'recorded-base'
-          ? ` (recorded at create in branch.${options.branch}.${BASE_CONFIG_KEY})`
+          ? ` (recorded at create in branch.${branch}.${BASE_CONFIG_KEY})`
           : selectedBy === 'options-file'
             ? ' (base.ref in the options file)'
             : '';
@@ -369,8 +503,13 @@ export function removeWorktree(
         ok: false,
       };
     }
+    if ('name' in removing) {
+      const detached = detachedPreflight(from, worktreePath, options.force === true, exec);
+      authorization = detached.authorization;
+      return detached.outcome;
+    }
     const worktreePresent = fs.existsSync(worktreePath);
-    const branchRef = `refs/heads/${options.branch}`;
+    const branchRef = `refs/heads/${removing.branch}`;
     const branchProbe = exec('git', ['rev-parse', '--verify', '--quiet', branchRef], from);
     if (branchProbe.error) {
       return { detail: branchProbe.error.message, ok: false };
@@ -458,7 +597,7 @@ export function removeWorktree(
     // state convergence.
     if (!branchPresent) {
       if (worktreeBranch === undefined && worktreeHeadOid !== undefined) {
-        const target = resolveTarget();
+        const target = resolveTarget(removing.branch);
         if (!target.ok) return { detail: target.detail, ok: false };
         const refused = proveDetached(worktreeHeadOid, target.oid);
         if (refused !== undefined) return refused;
@@ -478,7 +617,7 @@ export function removeWorktree(
     const branch = resolveCommitOid(from, branchRef, exec, 'branch');
     if (!branch.ok) return { detail: branch.detail, ok: false };
 
-    const target = resolveTarget();
+    const target = resolveTarget(removing.branch);
     if (!target.ok) return { detail: target.detail, ok: false };
 
     if (worktreeBranch === undefined && worktreeHeadOid !== undefined) {
@@ -519,7 +658,8 @@ export function removeWorktree(
       // A tree deleted by hand leaves its registration, which keeps the
       // branch checked out in git's eyes. Deregister this path's, and only
       // if it is stale by git's own rule, so the branch delete can converge.
-      const blocking = deregisterBlocking(from, worktreePath, `refs/heads/${options.branch}`, exec);
+      const branchRef = 'branch' in removing ? `refs/heads/${removing.branch}` : undefined;
+      const blocking = deregisterBlocking(from, worktreePath, branchRef, exec);
       return {
         detail: `already absent${blocking.removed.map((root) => ` · deregistered ${root}`).join('')}`,
         ok: true,
@@ -590,38 +730,44 @@ export function removeWorktree(
   }
   if (!removed) return result;
 
-  const branchDeleted = stage('branch-delete', () => {
-    const branchProbe = exec(
-      'git',
-      ['rev-parse', '--verify', '--quiet', `refs/heads/${options.branch}`],
-      from,
-    );
-    if (branchProbe.error) return { detail: branchProbe.error.message, ok: false };
-    if (branchProbe.status !== 0 && branchProbe.status !== 1) {
-      return {
-        detail: (branchProbe.stderr || branchProbe.stdout).trim() || 'could not inspect branch',
-        ok: false,
-      };
-    }
-    const exists = branchProbe.status === 0;
-    if (!exists) return { detail: 'already absent', ok: true };
-    if (authorized.proof === 'not-needed' || authorized.branchOid === undefined) {
-      return { detail: 'branch appeared after preflight; refusing to delete it', ok: false };
-    }
-    const current = resolveCommitOid(from, `refs/heads/${options.branch}`, exec, 'branch');
-    if (!current.ok) return { detail: current.detail, ok: false };
-    if (current.oid !== authorized.branchOid) {
-      return { detail: 'branch moved after preflight; refusing to delete it', ok: false };
-    }
+  // A detached worktree has no branch to delete.
+  if ('branch' in removing) {
+    const { branch } = removing;
+    const branchDeleted = stage('branch-delete', () => {
+      const branchProbe = exec(
+        'git',
+        ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
+        from,
+      );
+      if (branchProbe.error) return { detail: branchProbe.error.message, ok: false };
+      if (branchProbe.status !== 0 && branchProbe.status !== 1) {
+        return {
+          detail: (branchProbe.stderr || branchProbe.stdout).trim() || 'could not inspect branch',
+          ok: false,
+        };
+      }
+      const exists = branchProbe.status === 0;
+      if (!exists) return { detail: 'already absent', ok: true };
+      if (authorized.proof === 'not-needed' || authorized.branchOid === undefined) {
+        return { detail: 'branch appeared after preflight; refusing to delete it', ok: false };
+      }
+      const current = resolveCommitOid(from, `refs/heads/${branch}`, exec, 'branch');
+      if (!current.ok) return { detail: current.detail, ok: false };
+      if (current.oid !== authorized.branchOid) {
+        return { detail: 'branch moved after preflight; refusing to delete it', ok: false };
+      }
 
-    return deleteBranchAtomically(from, options.branch, current.oid, exec);
-  });
-  if (!branchDeleted) return result;
+      return deleteBranchAtomically(from, branch, current.oid, exec);
+    });
+    if (!branchDeleted) return result;
+  }
 
   stage('state-prune', () => {
     result.claudePrune = pruneClaudeProjectEntry(worktreePath, options.claudeJsonPath);
     // The branch is gone, so the base this plugin recorded for it goes too.
-    const forgotten = forgetBase(from, options.branch, exec);
+    // A detached worktree had neither.
+    const forgotten =
+      'branch' in removing ? forgetBase(from, removing.branch, exec) : { ok: true as const };
     // Nested branch names (feat/x) leave empty parent dirs behind — sweep
     // them up to (but not including) the layout's worktrees root. rmdirSync
     // only ever removes EMPTY directories, so this can't eat a sibling worktree.
@@ -650,8 +796,9 @@ export function removeWorktree(
 }
 
 export function formatRemoveReport(result: RemoveResult): string {
+  const what = result.branch ?? `detached worktree ${result.name}`;
   return formatStageReport(
-    `removed ${result.branch} (${result.worktreePath})`,
+    `removed ${what} (${result.worktreePath})`,
     result,
     optionsSourceLines(result.options),
   );

@@ -21,11 +21,15 @@ import { createWorktree, formatReport } from './worktree.js';
 const HELP = `worktree-rush: fast, fully-inherited git worktrees for Rush repos
 
 Usage (via Rush):   rush worktree-create --branch <name> [options]
+                    rush worktree-create --detach <commit> --name <name> [options]
                     rush worktree-remove --branch <name> [options]
+                    rush worktree-remove --name <name> [options]
                     rush worktree-template [--refresh | --remove] [options]
                     rush worktree-list [options]
 Usage (standalone): worktree-rush create <branch> [options]
+                    worktree-rush create --detach <commit> --name <name> [options]
                     worktree-rush remove <branch> [options]
+                    worktree-rush remove --name <name> [options]
                     worktree-rush template [--refresh | --remove] [options]
                     worktree-rush list [options]
 
@@ -44,6 +48,11 @@ after a read-only proof that the merge target already contains its work
 (ancestry, tree equality, or a no-op merge, so squash merges prove too), and
 prunes the seeded agent state.
 
+A detached worktree (--detach <commit> --name <name>) is checked out at that
+exact commit with no branch, for review, bisect or a benchmark, and installed
+like any other; no base is recorded. remove --name takes it away when it is
+clean and its HEAD is on a local or remote-tracking branch.
+
 Options (create):
   --branch <name>    Branch for the new worktree (rush form; standalone form
                      takes it as a positional).
@@ -57,6 +66,12 @@ Options (create):
                      file, else the upstream remote's default branch, fetched
                      first. A remote-tracking ref (origin/main) is fetched;
                      HEAD or any other ref resolves locally. Creation-only.
+  --detach <commit>  Check out this local commit with a detached HEAD: no
+                     branch is created and no base is recorded. Never
+                     fetched. Needs --name; excludes --branch, --start-point
+                     and --base.
+  --name <name>      With --detach: the worktree's name, used in the layout
+                     path where a branch name would be (same naming rules).
   --offline          Never fetch: use the last-known remote-tracking ref.
   --to <project>     Filtered install: pass through to \`rush install --to\`
                      (repeatable). The checkout stays full; only dependency
@@ -90,6 +105,10 @@ Options (create):
 Options (remove):
   --branch <name>    Branch whose worktree to remove (standalone form takes
                      it as a positional).
+  --name <name>      Remove the detached worktree of that name instead. It
+                     must be clean, and every commit its HEAD reaches must be
+                     on a local or remote-tracking branch, unless --force.
+                     Excludes --branch and --merged-into.
   --from <path>      Source checkout the worktree belongs to.
   --merged-into <ref>
                      Prove the branch is contained in this ref before removal:
@@ -201,6 +220,8 @@ export function cliMain(argv: string[], context: RunContext): number {
     from?: string;
     'start-point'?: string;
     base?: string;
+    detach?: string;
+    name?: string;
     offline?: boolean;
     'merged-into'?: string;
     to?: string[];
@@ -218,7 +239,14 @@ export function cliMain(argv: string[], context: RunContext): number {
     'json-file'?: string;
     help?: boolean;
   };
-  for (const flag of ['--start-point', '--base', '--merged-into', '--json-file']) {
+  for (const flag of [
+    '--start-point',
+    '--base',
+    '--detach',
+    '--name',
+    '--merged-into',
+    '--json-file',
+  ]) {
     const occurrences = rest.filter((arg) => arg === flag || arg.startsWith(`${flag}=`)).length;
     if (occurrences > 1) {
       stderr.write(`${flag} may be specified only once\n\n${HELP}`);
@@ -233,6 +261,8 @@ export function cliMain(argv: string[], context: RunContext): number {
         from: { type: 'string' },
         'start-point': { type: 'string' },
         base: { type: 'string' },
+        detach: { type: 'string' },
+        name: { type: 'string' },
         offline: { type: 'boolean' },
         'merged-into': { type: 'string' },
         to: { type: 'string', multiple: true },
@@ -297,6 +327,26 @@ export function cliMain(argv: string[], context: RunContext): number {
   }
   if (values['merged-into'] !== undefined && values.force) {
     stderr.write(`--merged-into and --force are mutually exclusive\n\n${HELP}`);
+    return 2;
+  }
+  for (const flag of ['detach', 'name'] as const) {
+    if (values[flag] === '') {
+      stderr.write(`--${flag} requires one non-empty value\n\n${HELP}`);
+      return 2;
+    }
+  }
+  if (verb === 'remove' && values.detach !== undefined) {
+    stderr.write(`--detach is valid only for create\n\n${HELP}`);
+    return 2;
+  }
+  for (const flag of ['start-point', 'base'] as const) {
+    if (values.detach !== undefined && values[flag] !== undefined) {
+      stderr.write(`--detach and --${flag} are mutually exclusive\n\n${HELP}`);
+      return 2;
+    }
+  }
+  if (values.name !== undefined && values['merged-into'] !== undefined) {
+    stderr.write(`--name and --merged-into are mutually exclusive\n\n${HELP}`);
     return 2;
   }
 
@@ -425,9 +475,24 @@ export function cliMain(argv: string[], context: RunContext): number {
   }
 
   const branch = values.branch ?? positionalBranch;
-  if (!branch) {
+  // A detached worktree is named by --name, and has no branch.
+  for (const flag of ['detach', 'name'] as const) {
+    if (values[flag] !== undefined && branch !== undefined) {
+      stderr.write(`--${flag} and --branch are mutually exclusive\n\n${HELP}`);
+      return 2;
+    }
+  }
+  if (verb === 'create' && values.name !== undefined && values.detach === undefined) {
+    stderr.write(`--name is valid only with --detach\n\n${HELP}`);
+    return 2;
+  }
+  if (verb === 'create' && values.detach !== undefined && values.name === undefined) {
+    stderr.write(`--detach needs --name <name> for the worktree directory\n\n${HELP}`);
+    return 2;
+  }
+  if (!branch && values.name === undefined) {
     stderr.write(
-      `a branch name is required (--branch <name>, or \`worktree-rush ${verb} <branch>\`)\n\n${HELP}`,
+      `a branch name is required (--branch <name>, or \`worktree-rush ${verb} <branch>\`; a detached worktree takes --name <name>)\n\n${HELP}`,
     );
     return 2;
   }
@@ -440,6 +505,7 @@ export function cliMain(argv: string[], context: RunContext): number {
     if (verb === 'remove') {
       const result = removeWorktree(sourceRoot, {
         branch,
+        name: values.name,
         from,
         force: values.force,
         mergedInto: values['merged-into'],
@@ -450,6 +516,8 @@ export function cliMain(argv: string[], context: RunContext): number {
     }
     const result = createWorktree(sourceRoot, {
       branch,
+      detach: values.detach,
+      name: values.name,
       from,
       startPoint: values['start-point'],
       base: values.base,

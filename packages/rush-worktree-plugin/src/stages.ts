@@ -139,7 +139,8 @@ export function makeStageRunner(stages: Stage[]) {
 }
 
 export interface StageReport {
-  branch: string;
+  /** Absent for a detached worktree, which has no branch. */
+  branch?: string;
   stages: Stage[];
   ok: boolean;
 }

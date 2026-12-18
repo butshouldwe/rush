@@ -216,6 +216,19 @@ describe('RushWorktreePlugin', () => {
     expect(fake.calls.slice(1)).toEqual(PARAMETERS['worktree-remove']);
   });
 
+  it('passes --detach and --name for create, and --name for remove, as exact argv tokens', async () => {
+    const { load, recorded } = recordingRun(0);
+    const hooks = applyPlugin(load);
+    const create = fakeCommand('worktree-create', { '--detach': AWKWARD, '--name': 'review/x' });
+    const remove = fakeCommand('worktree-remove', { '--name': 'review/x', '--force': true });
+    await hooks.get('worktree-create')!(create.command);
+    await hooks.get('worktree-remove')!(remove.command);
+    expect(recorded.map((r) => r.argv)).toEqual([
+      ['create', '--detach', AWKWARD, '--name', 'review/x'],
+      ['remove', '--name', 'review/x', '--force'],
+    ]);
+  });
+
   it('passes every list parameter to run as exact argv tokens', async () => {
     const { load, recorded } = recordingRun(0);
     const fake = fakeCommand('worktree-list', {
