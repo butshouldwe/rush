@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-oxfmt-plugin
 
-This log was last generated on Thu, 17 Dec 2026 20:30:09 GMT and should not be manually modified.
+This log was last generated on Fri, 18 Dec 2026 14:43:35 GMT and should not be manually modified.
+
+## 0.4.0
+Fri, 18 Dec 2026 14:43:35 GMT
+
+### Minor changes
+
+- Add `defaultScope` and `--all`. `defaultScope` in the options file sets the scope of a `rush oxfmt` or `rush oxfmt-check` run that names none: `"all"` (the default, unchanged), `"staged"`, `"changed"`, or `"none"` to refuse it (exit 2). A repo that moves from a bare staged-only command sets `"staged"`, so a caller it misses, such as a git hook installed from an older commit, keeps formatting staged files instead of every file. `--all` names the whole repo explicitly, whatever `defaultScope` says.
 
 ## 0.3.3
 Thu, 17 Dec 2026 20:30:09 GMT
