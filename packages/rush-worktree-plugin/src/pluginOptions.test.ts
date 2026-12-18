@@ -77,6 +77,10 @@ describe('loadPluginOptions', () => {
     });
     writeOptions(JSON.stringify({ install: {} }));
     expect(loadPluginOptions(tmp).install).toEqual({ timeoutSeconds: 1200, hints: {} });
+    // Every failure class takes a hint, the store and trust classes too.
+    const hints = { store: 'Ask the build team.', trust: 'Ask the dependency owners.' };
+    writeOptions(JSON.stringify({ install: { hints } }));
+    expect(loadPluginOptions(tmp).install.hints).toEqual(hints);
   });
 
   it('rejects an install section it cannot honour, naming the key', () => {

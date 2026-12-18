@@ -103,7 +103,7 @@ Optional. One plain-JSON file (no comments) at
 | `hydrate.enabled` | `true` / `false`: copy the template's install state into every new worktree ([Template hydration](#template-hydration)); `--hydrate` and `--no-hydrate` override it for one create | `false` |
 | `hydrate.refresh` | `background`: a create that finds the template missing, built with another Rush, pnpm or Node, or on another lockfile refreshes it after its own install, detached · `manual`: only `rush worktree-template --refresh` does | `background` |
 | `install.timeoutSeconds` | `1`–`86400`: stop `rush install`, with every process it started, after this long ([When the install fails](#when-the-install-fails)) | `1200` |
-| `install.hints` | a sentence per failure class (`timeout`, `store-path`, `lockfile`, `registry-auth`, `release-age`, `network`, `unknown`), at most 500 characters, added to that class's remedy: say how *this* repository renews a token or reaches its registry | `{}`: none |
+| `install.hints` | a sentence per failure class (`timeout`, `store-path`, `lockfile`, `registry-auth`, `trust`, `release-age`, `store`, `network`, `unknown`), at most 500 characters, added to that class's remedy: say how *this* repository renews a token or reaches its registry | `{}`: none |
 | `postCreate.command` | the program, then each argument as its own string (1 to 64 strings), run in every worktree after the other stages ([A command after create](#a-command-after-create)); `--no-post-create` skips it for one create | unset: nothing runs |
 | `postCreate.timeoutSeconds` | `1`–`86400`: stop the command, with every process it started, after this long | `600` |
 
@@ -432,14 +432,34 @@ that proves it, says what to do, and gives the log's path:
 | `store-path` | Rush's `Current PNPM store path does not match the last one used` | run the create again with `RUSH_PNPM_STORE_PATH` set to the recorded store (Rush prints it as `Old Path:`), or move to the new store with `rush install --purge` |
 | `lockfile` | Rush's `… is out of date. You need to run "rush update"`, or pnpm's `ERR_PNPM_OUTDATED_LOCKFILE` | run `rush update`, or base the worktree on a commit whose lockfile is current |
 | `registry-auth` | pnpm's `ERR_PNPM_FETCH_401` / `ERR_PNPM_FETCH_403`, or npm's `E401` / `E403` | renew the registry token, then run the create again |
+| `trust` | pnpm's `ERR_PNPM_TRUST_DOWNGRADE`, or its `High-risk trust downgrade for "<package>"` in a lockfile report that lists several reasons | pnpm compared the named version's trust evidence with the versions published before it and refused it: inspect the package and the lockfile change that brought it in; the create fails the same way until then |
 | `release-age` | pnpm's `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION` or `ERR_PNPM_NO_MATURE_MATCHING_VERSION` | wait until the named version is older than the policy's cutoff; an exclusion is the repository's decision |
+| `store` | pnpm's `ERR_PNPM_ENOTEMPTY` or `ERR_PNPM_LINKING_FAILED`: it could not link a package out of its store | the install runs once more by itself (below); when that fails the same way, run `rush install` in the worktree |
 | `network` | pnpm's `ERR_PNPM_META_FETCH_FAIL` or `ERR_PNPM_FETCH_TIMEOUT`, or a connection error such as `ECONNREFUSED` or `ENOTFOUND` | check the network, VPN or proxy, then run the create again |
 | `unknown` | none of the above | the last error lines are quoted; the log has the rest |
 
 Codes are matched as pnpm 10 and 11 print them, ` ERR_PNPM_FETCH_403 ` and
 `[ERR_PNPM_FETCH_403]`. pnpm 11 checks the lockfile against the registry
 even when every package is already in the store, so a fresh worktree on a
-warm store can still fail `registry-auth` or `network`.
+warm store can still fail `registry-auth` or `network`. When one log
+carries several signatures, the class listed first wins.
+
+A `store` failure is the one class the install retries. pnpm's importer
+already handles a target folder that is not empty (pnpm 11.29.0 swaps the
+folder in on `ENOTEMPTY`), so one that escapes as an error most likely means
+another writer filled it in between: a fault of that run, not of the
+repository. The same command runs once more,
+with the same settings, so the worktree ends up installed the way the
+repository configures it, whether or not it turns on pnpm's global virtual
+store. Both runs share `install.timeoutSeconds`, counted from the start of
+the first: the retry never makes an install wait longer, and a second run
+cut off there is a `timeout`. The second run starts only when at least a
+quarter of the limit is left; otherwise the failure stays `store` and the
+detail says how much was left. The second run's failure is named from its
+own output, and the detail says it was a second run. If the fault comes
+back and the repository uses the global virtual store, one `rush install`
+with it off is worth a try (`pnpm_config_virtual_store_type=project` for
+pnpm 11, `npm_config_enable_global_virtual_store=false` for pnpm 10).
 
 Each class has one fixed remedy, and `install.hints` adds your repository's
 own sentence to it, for example the command that renews its registry token.
@@ -450,13 +470,16 @@ registry after the create has returned.
 The log is created with mode `0600`: after a 401 or 403, pnpm lists the
 auth settings it found, with the first characters of each token. Only the
 matched line is quoted in the detail, never the lines after it. A create
-that installs twice (a hydrated copy dropped and installed again) keeps
-both installs' output; the next create starts it over.
+that installs twice (a hydrated copy dropped and installed again, or a
+`store` retry) keeps both installs' output, and names each failure from its
+own install's output; the next create starts it over.
 
 With `--json`, the report carries `install.log`, and after a failure
 `install.failure` with `class`, `evidence` and `remedy`, so a caller can
-branch on the class instead of parsing text. `rush worktree-template
---refresh` reports its own install the same way.
+branch on the class instead of parsing text. After a `store` retry,
+`install.retry` carries the first run's failure as `after` and whether the
+second run completed as `ok`; `install.failure` is then the second run's.
+`rush worktree-template --refresh` reports its own install the same way.
 
 ### A command after create
 

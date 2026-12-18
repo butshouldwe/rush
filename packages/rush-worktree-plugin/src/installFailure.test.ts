@@ -94,6 +94,39 @@ const LOGS = {
   ].join('\n'),
 };
 
+/** Built from the pnpm code that prints them (cited in installFailure.ts),
+ * not captured from a failed install: pnpm 11 prints `[ERR_PNPM_X]` and
+ * starts an import error with `[importPackage <dir>]`, pnpm 10 prints
+ * ` ERR_PNPM_X `. pnpm's trust sentence goes on after the package; these
+ * stop at it. */
+const PKG_DIR = '/repo/common/temp/node_modules/.pnpm/picocolors@1.1.1/node_modules/picocolors';
+const RENAME = `ENOTEMPTY: directory not empty, rename '${PKG_DIR}_tmp_4242_3' -> '${PKG_DIR}'`;
+const withTail = (...lines: string[]): string => [...lines, RUSH_TAIL].join('\n');
+const FROM_SOURCE = {
+  enotemptyPnpm11: withTail(`[ERR_PNPM_ENOTEMPTY] [importPackage ${PKG_DIR}] ${RENAME}`),
+  enotemptyPnpm10: withTail(` ERR_PNPM_ENOTEMPTY  ${RENAME}`),
+  linkingPnpm11: withTail(
+    `[ERR_PNPM_LINKING_FAILED] [importPackage ${PKG_DIR}] index file is not valid`,
+  ),
+  linkingPnpm10: withTail(' ERR_PNPM_LINKING_FAILED  index file is not valid'),
+  trustPnpm10: withTail(
+    ' ERR_PNPM_TRUST_DOWNGRADE  High-risk trust downgrade for "picocolors@1.1.2"',
+  ),
+  // pnpm 11's lockfile verification, every refused entry with the one code.
+  trustPnpm11: withTail(
+    '[ERR_PNPM_TRUST_DOWNGRADE] 1 lockfile entries failed verification:',
+    '  picocolors@1.1.2 High-risk trust downgrade for "picocolors@1.1.2"',
+  ),
+  // Entries refused for different reasons: one general code, each entry
+  // tagged with its own.
+  trustPnpm11Mixed: withTail(
+    '[ERR_PNPM_LOCKFILE_RESOLUTION_VERIFICATION] 3 lockfile entries failed verification:',
+    '  left-pad@1.3.1 [MINIMUM_RELEASE_AGE_VIOLATION] was published at 2026-12-17T00:00:00.000Z, within the minimumReleaseAge cutoff (2026-12-16T00:00:00.000Z)',
+    '  picocolors@1.1.2 [TRUST_DOWNGRADE] High-risk trust downgrade for "picocolors@1.1.2"',
+    '  tinyglobby@0.2.20 [TRUST_DOWNGRADE] High-risk trust downgrade for "tinyglobby@0.2.20"',
+  ),
+};
+
 describe('classifyInstallFailure', () => {
   it('names a registry 401/403 from pnpm 11, pnpm 10 and npm, quoting only the error line', () => {
     for (const log of [LOGS.authPnpm11, LOGS.authPnpm10, LOGS.authNpm]) {
@@ -186,6 +219,71 @@ describe('classifyInstallFailure', () => {
     );
   });
 
+  it('names a store fault from pnpm 11 and pnpm 10, quoting the error line', () => {
+    const cases: Array<[string, string]> = [
+      [FROM_SOURCE.enotemptyPnpm11, '[ERR_PNPM_ENOTEMPTY] [importPackage '],
+      [FROM_SOURCE.enotemptyPnpm10, 'ERR_PNPM_ENOTEMPTY  ENOTEMPTY: directory not empty'],
+      [FROM_SOURCE.linkingPnpm11, '[ERR_PNPM_LINKING_FAILED] [importPackage '],
+      [FROM_SOURCE.linkingPnpm10, 'ERR_PNPM_LINKING_FAILED  index file is not valid'],
+    ];
+    for (const [log, start] of cases) {
+      const failure = classifyInstallFailure(log);
+      expect(failure.class).toBe('store');
+      expect(failure.evidence.startsWith(start)).toBe(true);
+      expect(failure.remedy).toContain(
+        'run once more when at least a quarter of install.timeoutSeconds is left',
+      );
+    }
+  });
+
+  it('does not read a store fault out of an error with another code', () => {
+    const failure = classifyInstallFailure(
+      withTail(' ERR_PNPM_ENOTEMPTY_DIR  the directory is not empty', 'ENOTEMPTY'),
+    );
+    expect(failure.class).toBe('unknown');
+  });
+
+  it('names a trust refusal and the package, from pnpm 10 and pnpm 11', () => {
+    for (const log of [FROM_SOURCE.trustPnpm10, FROM_SOURCE.trustPnpm11]) {
+      const failure = classifyInstallFailure(log);
+      expect(failure.class).toBe('trust');
+      expect(failure.remedy).toContain("pnpm's trust policy refused picocolors@1.1.2:");
+      expect(failure.remedy).toContain('Inspect the package and the lockfile change');
+      // The remedy never offers a way around the check.
+      expect(failure.remedy).not.toMatch(/trustPolicy|exclude|disable|turn/i);
+    }
+    expect(classifyInstallFailure(FROM_SOURCE.trustPnpm11).evidence).toBe(
+      '[ERR_PNPM_TRUST_DOWNGRADE] 1 lockfile entries failed verification:',
+    );
+  });
+
+  it('names a trust refusal in a lockfile report of mixed reasons', () => {
+    const failure = classifyInstallFailure(FROM_SOURCE.trustPnpm11Mixed);
+    expect(failure.class).toBe('trust');
+    expect(failure.evidence).toBe(
+      'picocolors@1.1.2 [TRUST_DOWNGRADE] High-risk trust downgrade for "picocolors@1.1.2"',
+    );
+    expect(failure.remedy).toContain('refused picocolors@1.1.2 and 1 more:');
+  });
+
+  it('tests the new classes in order against the others in the same log', () => {
+    // pnpm's retry warning names an error code; the install then failed for
+    // another reason.
+    const retryWarning =
+      '[WARN] GET https://registry.example.com/picocolors error (ETIMEDOUT). Will retry in 10 seconds. 2 retries left.';
+    const cases: Array<[string, string]> = [
+      // Rush refused to start: nothing pnpm printed counts.
+      [`${FROM_SOURCE.enotemptyPnpm11}\n${LOGS.storePath}`, 'store-path'],
+      // Without the registry's answer, no policy verdict is complete.
+      [`${FROM_SOURCE.trustPnpm11}\n${LOGS.authPnpm11}`, 'registry-auth'],
+      // Only the release-age refusal clears with time.
+      [`${LOGS.releaseAge}\n${FROM_SOURCE.trustPnpm10}`, 'trust'],
+      [`${FROM_SOURCE.enotemptyPnpm11}\n${LOGS.releaseAge}`, 'release-age'],
+      [`${retryWarning}\n${FROM_SOURCE.linkingPnpm11}`, 'store'],
+    ];
+    for (const [log, kind] of cases) expect(classifyInstallFailure(log).class).toBe(kind);
+  });
+
   it('a timeout wins over whatever the stopped install printed', () => {
     const failure = classifyInstallFailure(LOGS.network, { timedOut: true, timeoutSeconds: 30 });
     expect(failure.class).toBe('timeout');
@@ -219,6 +317,14 @@ describe('classifyInstallFailure', () => {
       / Run `rush registry-login`\.$/,
     );
     expect(classifyInstallFailure(LOGS.lockfile, { hints }).remedy).not.toContain('VPN');
+
+    const more = { store: 'Ask the build team.', trust: 'Ask the dependency owners.' };
+    expect(classifyInstallFailure(FROM_SOURCE.enotemptyPnpm11, { hints: more }).remedy).toMatch(
+      / Ask the build team\.$/,
+    );
+    expect(classifyInstallFailure(FROM_SOURCE.trustPnpm11, { hints: more }).remedy).toMatch(
+      / Ask the dependency owners\.$/,
+    );
   });
 
   it('drops credentials from URLs and caps the evidence', () => {
@@ -253,7 +359,9 @@ describe('classifyInstallFailure', () => {
       'store-path',
       'lockfile',
       'registry-auth',
+      'trust',
       'release-age',
+      'store',
       'network',
       'unknown',
     ]);
