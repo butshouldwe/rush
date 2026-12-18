@@ -155,15 +155,25 @@ describe('rush worktree-* (the real custom commands, via the autoinstaller)', ()
     const result = rush(['worktree-create', '--help']);
     expectOk(result, 'rush worktree-create --help');
     expect(result.stdout).toContain('worktree-create');
-    for (const parameter of ['--branch', '--base', '--start-point', '--offline', '--layout']) {
+    for (const parameter of [
+      '--branch',
+      '--detach',
+      '--name',
+      '--base',
+      '--start-point',
+      '--offline',
+      '--layout',
+    ]) {
       expect(result.stdout, parameter).toContain(parameter);
     }
   });
 
-  it('worktree-create without --branch is refused by Rush, which marks it required (exit 2)', () => {
-    const result = rush(['worktree-create']);
+  // --branch is optional to Rush, because --detach with --name replaces it, so the
+  // plugin refuses a create or remove that names neither.
+  it('worktree-create with neither --branch nor --detach is refused by the plugin (exit 2)', () => {
+    const result = rush(['worktree-create', '--from', noSuchCheckout]);
     expect(result.status).toBe(2);
-    expect(result.stderr).toContain('Argument "--branch" is required');
+    expect(result.stderr).toContain('a branch name is required (--branch <name>');
   });
 
   it('worktree-create passes its parameters to the plugin, which refuses --base with --start-point', () => {
@@ -182,10 +192,10 @@ describe('rush worktree-* (the real custom commands, via the autoinstaller)', ()
     expect(result.stderr).toContain('--base and --start-point are mutually exclusive');
   });
 
-  it('worktree-remove without --branch is refused by Rush, which marks it required (exit 2)', () => {
-    const result = rush(['worktree-remove']);
+  it('worktree-remove with neither --branch nor --name is refused by the plugin (exit 2)', () => {
+    const result = rush(['worktree-remove', '--from', noSuchCheckout]);
     expect(result.status).toBe(2);
-    expect(result.stderr).toContain('Argument "--branch" is required');
+    expect(result.stderr).toContain('a branch name is required (--branch <name>');
   });
 
   it('worktree-remove passes its parameters to the plugin, which refuses --merged-into with --force', () => {
