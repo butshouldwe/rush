@@ -8,7 +8,7 @@ import { ALTERNATE_NAMES, DEFAULT_NAMES, optionsFileFor, type CommandNames } fro
 import { OPTIONS_FILE } from './options.js';
 import { COMMANDS, RushOxfmtPlugin, commandsFor, runCommand } from './plugin.js';
 import RushOxfmtPluginAlternateNames from './pluginAlternateNames.js';
-import { MESSY_TS, TestRepo, captureIo } from './testRepo.js';
+import { MESSY_TS, TIDY_TS, TestRepo, captureIo } from './testRepo.js';
 import { ExitCode } from './types.js';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -175,7 +175,7 @@ function fakeSession() {
 }
 
 /** The parameters command-line.json declares, as Rush's cached copy of it would. */
-const DECLARED = ['--staged', '--changed', '--base', '--fetch'];
+const DECLARED = ['--all', '--staged', '--changed', '--base', '--fetch'];
 
 function fakeCommand(values: Record<string, unknown>, declared: readonly string[] = DECLARED) {
   const command = {
@@ -300,6 +300,93 @@ describe('RushOxfmtPlugin', () => {
     expect(lines.join('\n')).toContain('since HEAD');
     expect(lines.join('\n')).not.toContain('fetch');
   });
+
+  // Failure class: a caller left on the bare command after the repo moved from a bare
+  // staged-only command (for example a git hook installed from an older commit, which every
+  // worktree of a clone shares) rewrites every file in the repo.
+  it('formats only the staged files on a bare run when defaultScope is "staged"', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.write('staged.ts', MESSY_TS);
+    repo.write('untracked.ts', MESSY_TS);
+    repo.git('add', 'staged.ts');
+    const { taps } = apply(repo.root, { defaultScope: 'staged' });
+    await taps.get('oxfmt')!(fakeCommand({ '--staged': false, '--changed': false }));
+    expect(repo.staged('staged.ts')).toBe(TIDY_TS);
+    expect(repo.read('untracked.ts')).toBe(MESSY_TS);
+  });
+
+  it('checks the changed files on a bare run when defaultScope is "changed"', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.commitAll();
+    const { taps, lines } = apply(repo.root, { defaultScope: 'changed', baseRef: 'HEAD' });
+    await taps.get('oxfmt-check')!(fakeCommand({ '--staged': false, '--changed': false }));
+    expect(lines.join('\n')).toContain('since HEAD');
+  });
+
+  it('refuses a bare run when defaultScope is "none", and touches no file', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.write('a.ts', MESSY_TS);
+    const { taps, lines } = apply(repo.root, { defaultScope: 'none' });
+    const failure = taps.get('oxfmt')!(fakeCommand({ '--staged': false, '--changed': false }));
+    await expect(failure).rejects.toBeInstanceOf(RushAlreadyReportedError);
+    expect(process.exitCode).toBe(ExitCode.Usage);
+    expect(lines.join('\n')).toContain(
+      `\`rush oxfmt\` was given no scope, and defaultScope is "none" in ${OPTIONS_FILE}. ` +
+        'Pass --staged, --changed or --all.',
+    );
+    expect(repo.read('a.ts')).toBe(MESSY_TS);
+  });
+
+  it('formats the whole repo with --all, whatever defaultScope says', async () => {
+    for (const defaultScope of ['staged', 'changed', 'none'] as const) {
+      const repo = TestRepo.init();
+      repos.push(repo);
+      repo.write('a.ts', MESSY_TS);
+      const { taps } = apply(repo.root, { defaultScope });
+      const command = fakeCommand({ '--all': true, '--staged': false, '--changed': false });
+      await taps.get('oxfmt')!(command);
+      expect(command.handled).toBe(true);
+      expect(repo.read('a.ts')).toBe(TIDY_TS);
+    }
+  });
+
+  it('lets a scope flag override defaultScope', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.commitAll();
+    const { taps, lines } = apply(repo.root, { defaultScope: 'none' });
+    await taps.get('oxfmt-check')!(
+      fakeCommand({ '--staged': false, '--changed': false, '--base': 'HEAD' }),
+    );
+    expect(lines.join('\n')).toContain('since HEAD');
+  });
+
+  it('applies defaultScope when Rush’s cached command-line file predates --all', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.write('staged.ts', MESSY_TS);
+    repo.write('untracked.ts', MESSY_TS);
+    repo.git('add', 'staged.ts');
+    const stale = ['--staged', '--changed', '--base', '--fetch'];
+    const { taps } = apply(repo.root, { defaultScope: 'staged' });
+    const command = fakeCommand({ '--staged': false, '--changed': false }, stale);
+    await taps.get('oxfmt')!(command);
+    expect(command.handled).toBe(true);
+    expect(repo.staged('staged.ts')).toBe(TIDY_TS);
+    expect(repo.read('untracked.ts')).toBe(MESSY_TS);
+  });
+
+  it('covers the whole repo on a bare run when defaultScope is not set', async () => {
+    const repo = TestRepo.init();
+    repos.push(repo);
+    repo.write('a.ts', MESSY_TS);
+    const { taps } = apply(repo.root, {});
+    await taps.get('oxfmt')!(fakeCommand({ '--staged': false, '--changed': false }));
+    expect(repo.read('a.ts')).toBe(TIDY_TS);
+  });
 });
 
 describe('RushOxfmtPluginAlternateNames', () => {
@@ -398,6 +485,52 @@ describe('runCommand', () => {
       });
       expect(code).toBe(ExitCode.Usage);
       expect(io.errLines.join('\n')).toContain('--staged cannot be combined');
+    }
+  });
+
+  it('refuses --all combined with --staged, --changed, --base or --fetch (exit 2)', () => {
+    for (const flags of [
+      { staged: true, changed: false, base: undefined },
+      { staged: false, changed: true, base: undefined },
+      { staged: false, changed: false, base: 'main' },
+      { staged: false, changed: false, base: undefined, fetch: true },
+    ]) {
+      const io = captureIo();
+      const code = runCommand({
+        mode: 'write',
+        all: true,
+        ...flags,
+        repoRoot: '/nowhere',
+        options: {},
+        io,
+      });
+      expect(code).toBe(ExitCode.Usage);
+      expect(io.errLines.join('\n')).toContain('--all cannot be combined');
+    }
+  });
+
+  it('names the entry’s own command and options file when it refuses a bare run', () => {
+    for (const [names, mode, command] of [
+      [DEFAULT_NAMES, 'check', 'oxfmt-check'],
+      [ALTERNATE_NAMES, 'write', 'oxfmt-plugin'],
+      [ALTERNATE_NAMES, 'check', 'oxfmt-plugin-check'],
+    ] as const) {
+      const io = captureIo();
+      const code = runCommand({
+        mode,
+        staged: false,
+        changed: false,
+        base: undefined,
+        repoRoot: '/nowhere',
+        options: { defaultScope: 'none' },
+        io,
+        names,
+      });
+      expect(code).toBe(ExitCode.Usage);
+      expect(io.errLines.join('\n')).toContain(
+        `\`rush ${command}\` was given no scope, and defaultScope is "none" in ` +
+          `${optionsFileFor(names.pluginName)}.`,
+      );
     }
   });
 });

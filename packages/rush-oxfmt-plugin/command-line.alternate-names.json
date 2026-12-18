@@ -5,22 +5,28 @@
       "commandKind": "globalPlugin",
       "name": "oxfmt-plugin",
       "summary": "Format files with oxfmt: the whole repo, --staged files, or --changed files",
-      "description": "Formats files in place with oxfmt. With --staged, formats the staged content and re-stages it (a partially staged file is formatted in the index only, so its unstaged edits are never staged). With --changed, formats files that differ from the merge base with --base (or the configured baseRef, or origin/HEAD); --fetch fetches that base first. Exit codes: 0 success, 2 usage or configuration error, 3 oxfmt could not process a file.",
+      "description": "Formats files in place with oxfmt. With --all, formats the whole repo. With no scope flag, formats the scope defaultScope names in common/config/rush-plugins/rush-oxfmt-plugin-alternate-names.json: the whole repo unless it is set, and \"none\" refuses the run. With --staged, formats the staged content and re-stages it (a partially staged file is formatted in the index only, so its unstaged edits are never staged). With --changed, formats files that differ from the merge base with --base (or the configured baseRef, or origin/HEAD); --fetch fetches that base first. Exit codes: 0 success, 2 usage or configuration error, 3 oxfmt could not process a file.",
       "safeForSimultaneousRushProcesses": true
     },
     {
       "commandKind": "globalPlugin",
       "name": "oxfmt-plugin-check",
       "summary": "Verify formatting with oxfmt without changing anything (CI and pre-commit gate)",
-      "description": "Reports files oxfmt would change and touches nothing. Takes the same --staged, --changed, --base and --fetch options as `rush oxfmt-plugin`. Exit codes: 0 formatted, 1 unformatted files found, 2 usage or configuration error, 3 oxfmt could not process a file.",
+      "description": "Reports files oxfmt would change and touches nothing. Takes the same --all, --staged, --changed, --base and --fetch options as `rush oxfmt-plugin`, and the same defaultScope. Exit codes: 0 formatted, 1 unformatted files found, 2 usage or configuration error, 3 oxfmt could not process a file.",
       "safeForSimultaneousRushProcesses": true
     }
   ],
   "parameters": [
     {
       "parameterKind": "flag",
+      "longName": "--all",
+      "description": "The whole repo: every tracked file, plus untracked files git does not ignore. A run with no scope flag gets defaultScope instead, the whole repo unless it is set. Cannot be combined with --staged, --changed, --base or --fetch.",
+      "associatedCommands": ["oxfmt-plugin", "oxfmt-plugin-check"]
+    },
+    {
+      "parameterKind": "flag",
       "longName": "--staged",
-      "description": "Only staged files (the index content). Cannot be combined with --changed, --base or --fetch.",
+      "description": "Only staged files (the index content). Cannot be combined with --all, --changed, --base or --fetch.",
       "associatedCommands": ["oxfmt-plugin", "oxfmt-plugin-check"]
     },
     {

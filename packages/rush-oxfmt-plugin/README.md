@@ -157,7 +157,10 @@ already failing recovers the same way: change `pluginName` and run `rush update`
 3. Change each caller of the old command (the pre-commit hook, setup scripts, docs) from
    `rush oxfmt` to `rush oxfmt --staged`, if the old command formatted staged files. A bare
    `rush oxfmt` formats the whole repository, untracked files included, so a caller you
-   miss does not fail. It rewrites files that were never staged.
+   miss does not fail. It rewrites files that were never staged. Set
+   [`defaultScope`](#configure) to `"staged"` and a caller you miss keeps doing what the old
+   command did. That includes a git hook installed from an older commit, which every
+   worktree of a clone shares.
 
 To finish a move that started beside the old command, do steps 2 and 3, change `pluginName`
 back to `rush-oxfmt-plugin`, rename the options file to match, and move callers from
@@ -167,7 +170,8 @@ back to `rush-oxfmt-plugin`, rename the options file to match, and move callers 
 
 | Command | Scope | What it does |
 |---|---|---|
-| `rush oxfmt` | whole repo | Formats every tracked file, plus untracked files git does not ignore |
+| `rush oxfmt` | `defaultScope` | Formats the scope `defaultScope` names: unless it is set, every tracked file, plus untracked files git does not ignore |
+| `rush oxfmt --all` | whole repo | Formats every tracked file, plus untracked files git does not ignore, whatever `defaultScope` says |
 | `rush oxfmt --staged` | staged files | Formats the staged content and re-stages it |
 | `rush oxfmt --changed` | changed files | Formats files that differ from the merge base with the base branch |
 | `rush oxfmt-check …` | any of the above | The same selection, reported and not changed |
@@ -195,7 +199,7 @@ so the merge base is current.
 |---|---|---|
 | `0` | done | every file in scope is formatted |
 | `1` | — | at least one file is not formatted (the files are listed) |
-| `2` | usage or configuration error: conflicting flags, an invalid options file, no base ref, a `--fetch` base that is not a remote-tracking ref, no merge base, oxfmt not installed, not a git repository | same |
+| `2` | usage or configuration error: conflicting flags, no scope flag while `defaultScope` is `"none"`, an invalid options file, no base ref, a `--fetch` base that is not a remote-tracking ref, no merge base, oxfmt not installed, not a git repository | same |
 | `3` | oxfmt could not process a file (syntax error) or load its configuration | same |
 
 `3` takes precedence over `1`: if oxfmt could not read a file, the check cannot vouch
@@ -240,6 +244,7 @@ repository stays formatted.
 | `excludeRushManaged` | `true` | Skip `common/changes/**`, `common/config/**`, `common/scripts/**`, `common/temp/**`, `**/pnpm-lock.yaml` and each autoinstaller's plugin store, `common/autoinstallers/*/rush-plugins/**`, which `rush update` rewrites from the plugin packages |
 | `exclude` | `[]` | Extra repo-relative globs to skip: `*` within a segment, `**` across segments, `?` one character |
 | `config` | oxfmt's own discovery | Path to an oxfmt config file, relative to `rush.json`, passed as `--config` |
+| `defaultScope` | `"all"` | The scope of a run that names none: `"all"`, `"staged"`, `"changed"`, or `"none"` to refuse it (exit `2`). `--all` always covers the whole repo |
 
 The `exclude` globs add to oxfmt's own ignore rules. Put formatting policy in oxfmt's
 config, where editors and other tools see it too. Use `exclude` for paths that only this

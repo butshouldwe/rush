@@ -27,6 +27,12 @@ export type Mode = 'write' | 'check';
  */
 export type Scope = 'all' | 'staged' | 'changed';
 
+/** The scope a run with no scope flag gets. `none` refuses such a run (exit 2). */
+export type DefaultScope = Scope | 'none';
+
+/** Every `defaultScope` value, in the order the README lists them. */
+export const DEFAULT_SCOPES: readonly DefaultScope[] = ['all', 'staged', 'changed', 'none'];
+
 /** Options read from `common/config/rush-plugins/rush-oxfmt-plugin.json`. */
 export interface PluginOptions {
   /** Default base ref for `--changed` when `--base` is not given. */
@@ -41,6 +47,15 @@ export interface PluginOptions {
   exclude?: string[];
   /** Path to an oxfmt config file, relative to the repo root. Passed as `--config`. */
   config?: string;
+  /**
+   * The scope of a run that names none (no `--all`, `--staged`, `--changed`,
+   * `--base` or `--fetch`). Default `all`. A repo whose callers ran a bare
+   * staged-only command before it adopted these names sets `staged`, so a caller
+   * it missed (a git hook installed from an older commit, a script, a habit)
+   * keeps formatting the staged files instead of every file. `none` refuses
+   * such a run.
+   */
+  defaultScope?: DefaultScope;
 }
 
 /** The Rush-managed paths skipped unless `excludeRushManaged` is `false`. */
