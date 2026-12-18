@@ -2,6 +2,21 @@
   "name": "@butshouldwe/rush-worktree-plugin",
   "entries": [
     {
+      "version": "0.10.0",
+      "tag": "@butshouldwe/rush-worktree-plugin_v0.10.0",
+      "date": "Fri, 18 Dec 2026 18:45:57 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "New option preCreate.command: a check create runs in the source checkout before it fetches or creates anything, so a create that cannot succeed (a registry token that has expired, a VPN that is down) stops with nothing left behind, instead of failing at the install after a branch and a worktree exist. It is an argument array run with no shell, like postCreate.command, and gets the branch and the worktree path as WORKTREE_RUSH_BRANCH and WORKTREE_RUSH_PATH. A detached create runs it too, before git worktree add --detach, with WORKTREE_RUSH_NAME and WORKTREE_RUSH_COMMIT in place of the branch. A non-zero exit or preCreate.timeoutSeconds (default 60) fails the create with the last lines of its log, written per branch to common/temp/rush-worktree-plugin/pre-create/ in the source checkout. A create that converges checks the worktree again after the check, so a remove that ran meanwhile is reported rather than converged on. --no-pre-create skips it for one create."
+          },
+          {
+            "comment": "share-store-and-cache can link new worktrees, and the template, to a pnpm store or build cache kept outside every checkout: name it as share.pnpmStore or share.buildCache in the options file, as an absolute path, one relative to the main checkout, or one starting with ~/ for the home folder of whoever runs it. Without the setting, worktrees link to the main checkout's folders as before. The stage detail names each target the options file set, and the --json report lists every shared folder with its target and what happened. A worktree whose folder already links somewhere else is left as is and reported as linked elsewhere, with advice to relink it only when a share setting names that folder. A template made before the setting changed keeps its links, because its install was made against that store; its refresh and the hydration skip say to rebuild it."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.9.0",
       "tag": "@butshouldwe/rush-worktree-plugin_v0.9.0",
       "date": "Fri, 18 Dec 2026 17:43:33 GMT",
