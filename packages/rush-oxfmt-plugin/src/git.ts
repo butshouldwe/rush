@@ -129,7 +129,8 @@ export class Git {
    * partial clone fetches nothing, and without writing the index.
    */
   changedEntries(base: string): IndexEntry[] {
-    const records = parseRawRecords(
+    const unhashed: Unhashed[] = [];
+    const entries = parseRawDiff(
       this.run([
         ...ONE_STAT_THREAD,
         'diff-index',
@@ -142,15 +143,14 @@ export class Git {
         base,
         '--',
       ]),
+      unhashed,
     );
-    // An addition or a mode change is a change whatever the bytes are: git's own check keeps
-    // those without reading them too (diff_filespec_check_stat_unmatch in git's diff.c).
-    const unhashed = records.filter(
-      (r) => r.status === 'M' && r.oldMode === r.newMode && NULL_OID.test(r.newOid),
+    if (unhashed.length === 0) return entries;
+    const oids = this.hashFiles(unhashed.map(({ index }) => entries[index]!.path));
+    const unchanged = new Set(
+      unhashed.filter((candidate, i) => oids[i] === candidate.baseOid).map(({ index }) => index),
     );
-    const oids = this.hashFiles(unhashed.map((r) => r.path));
-    const unchanged = new Set(unhashed.filter((r, i) => oids[i] === r.oldOid));
-    return records.filter((r) => !unchanged.has(r)).map(newSide);
+    return unchanged.size === 0 ? entries : entries.filter((_, i) => !unchanged.has(i));
   }
 
   /**
@@ -309,41 +309,43 @@ function splitLines(buffer: Buffer): string[] {
 /** An object id of zeros: git has not hashed that side (git-diff-index(1)). */
 const NULL_OID = /^0+$/;
 
-/** One record of a `--raw` diff. */
-interface RawRecord {
-  path: string;
-  oldMode: string;
-  newMode: string;
-  oldOid: string;
-  newOid: string;
-  status: string;
+/** A modification git reported without hashing the working-tree side: entry `index`, base blob. */
+interface Unhashed {
+  index: number;
+  baseOid: string;
 }
 
 /**
  * Parse `git diff --raw -z --no-renames` (or `diff-index`): each record is
  * `:<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0`.
  * Entries that are not regular files on the new side are dropped.
+ *
+ * With `unhashed`, also collects each modification whose new side is an all-zero object id and
+ * whose mode did not change. An addition or a mode change is a change whatever the bytes are, so
+ * git's own check keeps those without reading them (`diff_filespec_check_stat_unmatch`, diff.c).
  */
-function parseRawRecords(buffer: Buffer): RawRecord[] {
+export function parseRawDiff(buffer: Buffer, unhashed?: Unhashed[]): IndexEntry[] {
   const parts = buffer.toString('utf8').split('\0');
-  const records: RawRecord[] = [];
+  const entries: IndexEntry[] = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const header = parts[i]!;
     const path = parts[i + 1]!;
     if (!header.startsWith(':')) continue;
-    const [oldMode, newMode, oldOid, newOid, status] = header.slice(1).split(' ');
-    if (!oldMode || !newMode || !oldOid || !newOid || !status) continue;
-    if (!REGULAR_FILE_MODES.has(newMode)) continue;
-    records.push({ path, oldMode, newMode, oldOid, newOid, status });
+    const fields = header.slice(1).split(' ');
+    const newMode = fields[1];
+    const newOid = fields[3];
+    if (!newMode || !newOid || !REGULAR_FILE_MODES.has(newMode)) continue;
+    const baseOid = fields[2];
+    if (
+      unhashed &&
+      baseOid &&
+      fields[4] === 'M' &&
+      fields[0] === newMode &&
+      NULL_OID.test(newOid)
+    ) {
+      unhashed.push({ index: entries.length, baseOid });
+    }
+    entries.push({ path, mode: newMode, oid: newOid });
   }
-  return records;
-}
-
-function newSide({ path, newMode, newOid }: RawRecord): IndexEntry {
-  return { path, mode: newMode, oid: newOid };
-}
-
-/** `parseRawRecords`, keeping the new side of each record. */
-export function parseRawDiff(buffer: Buffer): IndexEntry[] {
-  return parseRawRecords(buffer).map(newSide);
+  return entries;
 }
