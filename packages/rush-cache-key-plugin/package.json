@@ -1,6 +1,6 @@
 {
   "name": "@butshouldwe/rush-cache-key-plugin",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Rush plugin that adds each operation's state hash and build cache entry ID to Rush's own telemetry records.",
   "keywords": [
     "build-cache",
