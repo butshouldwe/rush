@@ -29,6 +29,7 @@ describe('loadPluginOptions', () => {
       base: { fetch: true, fetchMaxAgeSeconds: 600, fetchTimeoutSeconds: 10 },
       hydrate: { enabled: false, refresh: 'background' },
       install: { timeoutSeconds: 1200, hints: {} },
+      preCreate: { timeoutSeconds: 60 },
       postCreate: { timeoutSeconds: 600 },
       share: {},
     });
@@ -48,6 +49,50 @@ describe('loadPluginOptions', () => {
     expect(loadPluginOptions(tmp).share).toEqual({ buildCache: 'build-cache' });
     writeOptions(JSON.stringify({ share: {} }));
     expect(loadPluginOptions(tmp).share).toEqual({});
+  });
+
+  it('reads the pre-create check as given, beside a post-create command', () => {
+    writeOptions(
+      JSON.stringify({
+        preCreate: { command: ['node', 'scripts/check-registry.mjs', 'two words'] },
+        postCreate: { command: ['node', 'scripts/setup.mjs'], timeoutSeconds: 90 },
+      }),
+    );
+    const options = loadPluginOptions(tmp);
+    expect(options.preCreate).toEqual({
+      command: ['node', 'scripts/check-registry.mjs', 'two words'],
+      timeoutSeconds: 60,
+    });
+    expect(options.postCreate).toEqual({
+      command: ['node', 'scripts/setup.mjs'],
+      timeoutSeconds: 90,
+    });
+  });
+
+  // The two sections share one parser: each rule holds for preCreate too, and
+  // each message names the section it is about.
+  it.each([
+    [{ command: 'node scripts/check.mjs' }, /preCreate\.command: expected an array of 1 to 64/],
+    [{ command: [] }, /preCreate\.command: expected an array/],
+    [{ command: ['node', true] }, /preCreate\.command: expected an array/],
+    [
+      { command: ['', 'check.mjs'] },
+      /preCreate\.command: the first element, the program, is empty/,
+    ],
+    [
+      { command: ['node'], timeoutSeconds: 1.5 },
+      /preCreate\.timeoutSeconds: expected a whole number/,
+    ],
+    [
+      { command: ['node'], timeoutSeconds: 86_401 },
+      /preCreate\.timeoutSeconds: expected a whole number from 1 to 86400/,
+    ],
+    [{ command: ['node'], env: { A: 'b' } }, /preCreate: unknown key "env"/],
+    ['node scripts/check.mjs', /preCreate: expected an object/],
+  ])('rejects the pre-create section %j', (preCreate, message) => {
+    writeOptions(JSON.stringify({ preCreate }));
+    expect(() => loadPluginOptions(tmp)).toThrow(UsageError);
+    expect(() => loadPluginOptions(tmp)).toThrow(message);
   });
 
   it('reads the post-create command as given, each argument its own string', () => {

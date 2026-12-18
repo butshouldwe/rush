@@ -775,6 +775,340 @@ describe('createWorktree (post-create command)', () => {
   });
 });
 
+// Failure class: a create that only learns a registry credential is rejected
+// from its install has already fetched, made a branch and a worktree. A
+// configured check runs first, in the source checkout, and stops it before.
+describe('createWorktree (pre-create check)', () => {
+  function writePreCreate(preCreate: Record<string, unknown>): void {
+    const file = path.join(repo, PLUGIN_OPTIONS_FILE);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // Always fetch, so a create that got past the check would fetch.
+    fs.writeFileSync(file, JSON.stringify({ base: { fetchMaxAgeSeconds: 0 }, preCreate }));
+  }
+  /** Prints where it ran and what it was given, as the last line of its log. */
+  const PRINT = `console.log(JSON.stringify({ cwd: process.cwd(), branch: process.env.WORKTREE_RUSH_BRANCH, path: process.env.WORKTREE_RUSH_PATH, args: process.argv.slice(1) }))`;
+  const preStage = (result: { stages: Array<{ name: string; ok: boolean; detail: string }> }) =>
+    result.stages.find((s) => s.name === 'pre-create');
+  const logOf = (branch: string) =>
+    path.join(repo, 'common', 'temp', 'rush-worktree-plugin', 'pre-create', `${branch}.log`);
+  interface Printed {
+    cwd: string;
+    branch: string;
+    path: string;
+    args: string[];
+  }
+  const printed = (log: string): Printed =>
+    JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').at(-1)!) as Printed;
+  /** Runs every process for real and records it, in order. */
+  function recording(): { exec: ProcessRunner; calls: Array<{ bin: string; args: string[] }> } {
+    const calls: Array<{ bin: string; args: string[] }> = [];
+    const exec: ProcessRunner = (bin, args, cwd, options) => {
+      calls.push({ bin, args });
+      return runProcess(bin, args, cwd, options);
+    };
+    return { exec, calls };
+  }
+
+  beforeEach(() => {
+    const remote = path.join(tmp, 'remote.git');
+    gitIn(tmp, 'clone', '-q', '--bare', repo, remote);
+    gitIn(repo, 'remote', 'add', 'origin', remote);
+    gitIn(repo, 'fetch', '-q', 'origin');
+    gitIn(repo, 'remote', 'set-head', 'origin', 'main');
+  });
+
+  it('runs the check in the source checkout before the fetch, with the branch and path', () => {
+    writePreCreate({ command: [process.execPath, '-e', PRINT, 'two words', ''] });
+    const { exec, calls } = recording();
+
+    const created = createWorktree(
+      repo,
+      { branch: 'feat/pre', install: false, warmClaude: false },
+      exec,
+    );
+
+    expect(created.ok).toBe(true);
+    expect(created.stages.map((s) => s.name)).toEqual([
+      'pre-create',
+      'resolve-base',
+      'git-worktree-add',
+    ]);
+    const check = calls.findIndex((c) => c.bin === process.execPath);
+    const fetch = calls.findIndex((c) => c.bin === 'git' && c.args[0] === 'fetch');
+    expect(check).toBeGreaterThanOrEqual(0);
+    expect(fetch).toBeGreaterThan(check);
+    const log = logOf('feat~pre');
+    expect(created.preCreate).toEqual({
+      command: [process.execPath, '-e', PRINT, 'two words', ''],
+      log,
+      status: 0,
+    });
+    const seen = printed(log);
+    expect(fs.realpathSync(seen.cwd)).toBe(fs.realpathSync(repo));
+    expect(seen).toMatchObject({
+      branch: 'feat/pre',
+      path: created.worktreePath,
+      args: ['two words', ''],
+    });
+    expect(preStage(created)?.detail).toContain(`exited 0 · log: ${log}`);
+    if (process.platform !== 'win32') expect(fs.statSync(log).mode & 0o777).toBe(0o600);
+  });
+
+  it('a failing check stops the create before anything is fetched or created', () => {
+    writePreCreate({
+      command: [
+        process.execPath,
+        '-e',
+        "console.log('checking the registry'); console.error('the registry rejected the token'); process.exit(3)",
+      ],
+    });
+    const { exec, calls } = recording();
+
+    const failed = createWorktree(
+      repo,
+      { branch: 'feat/pre-fail', install: false, warmClaude: false },
+      exec,
+    );
+
+    expect(failed.ok).toBe(false);
+    expect(failed.stages.map((s) => s.name)).toEqual(['pre-create']);
+    expect(failed.preCreate?.status).toBe(3);
+    const detail = preStage(failed)!.detail;
+    expect(detail).toContain('exited 3');
+    expect(detail).toContain('the registry rejected the token');
+    expect(detail).toContain(`log: ${failed.preCreate!.log}`);
+    expect(detail).toContain('nothing was fetched or created');
+    expect(failed.base).toBeUndefined();
+    expect(fs.existsSync(failed.worktreePath)).toBe(false);
+    expect(gitIn(repo, 'branch', '--list', 'feat/pre-fail')).toBe('');
+    // Before the check, create only read; after it, nothing ran.
+    expect(calls.at(-1)?.bin).toBe(process.execPath);
+    const gitVerbs = new Set(calls.filter((c) => c.bin === 'git').map((c) => c.args[0]));
+    expect(gitVerbs).toEqual(new Set(['rev-parse']));
+  });
+
+  it('stops a check that outlives preCreate.timeoutSeconds, and creates nothing', () => {
+    writePreCreate({
+      command: [process.execPath, '-e', 'setTimeout(() => {}, 60_000)'],
+      timeoutSeconds: 1,
+    });
+
+    const created = createWorktree(repo, {
+      branch: 'feat/pre-slow',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(created.ok).toBe(false);
+    expect(preStage(created)?.detail).toContain(
+      'was still running after 1 s (preCreate.timeoutSeconds)',
+    );
+    expect(created.preCreate).not.toHaveProperty('status');
+    expect(fs.existsSync(created.worktreePath)).toBe(false);
+    expect(gitIn(repo, 'branch', '--list', 'feat/pre-slow')).toBe('');
+  });
+
+  it('--no-pre-create skips the check', () => {
+    writePreCreate({ command: [process.execPath, '-e', 'process.exit(1)'] });
+
+    const skipped = createWorktree(repo, {
+      branch: 'feat/pre-skip',
+      install: false,
+      warmClaude: false,
+      preCreate: false,
+    });
+
+    expect(skipped.ok).toBe(true);
+    expect(preStage(skipped)).toBeUndefined();
+    expect(skipped.preCreate).toBeUndefined();
+  });
+
+  it('a converge runs the check too; a path create refuses never runs it', () => {
+    createWorktree(repo, { branch: 'feat/pre-again', install: false, warmClaude: false });
+    writePreCreate({ command: [process.execPath, '-e', 'process.exit(1)'] });
+
+    const stopped = createWorktree(repo, {
+      branch: 'feat/pre-again',
+      install: false,
+      warmClaude: false,
+    });
+    expect(stopped.ok).toBe(false);
+    expect(stopped.stages.map((s) => s.name)).toEqual(['pre-create']);
+
+    writePreCreate({ command: [process.execPath, '-e', 'process.exit(0)'] });
+    const converged = createWorktree(repo, {
+      branch: 'feat/pre-again',
+      install: false,
+      warmClaude: false,
+    });
+    expect(converged.ok).toBe(true);
+    expect(converged.converged).toBe(true);
+    expect(converged.stages.map((s) => s.name)).toEqual(['pre-create', 'git-worktree-add']);
+
+    const junk = path.join(tmp, '.worktrees', 'myrepo', 'feat/pre-junk');
+    fs.mkdirSync(junk, { recursive: true });
+    const refused = createWorktree(repo, {
+      branch: 'feat/pre-junk',
+      install: false,
+      warmClaude: false,
+    });
+    expect(refused.ok).toBe(false);
+    expect(refused.stages.map((s) => s.name)).toEqual(['git-worktree-add']);
+    expect(refused.stages[0]!.detail).toContain('is not a git worktree');
+    expect(refused.preCreate).toBeUndefined();
+  });
+
+  it('checks a converging worktree again after the check, which a parallel remove may outrun', () => {
+    const made = createWorktree(repo, {
+      branch: 'feat/pre-race',
+      install: false,
+      warmClaude: false,
+    });
+    // The check stands in for a remove that ran while it did.
+    const REMOVE = `require('node:child_process').execFileSync('git', ['worktree', 'remove', '--force', process.env.WORKTREE_RUSH_PATH])`;
+    writePreCreate({ command: [process.execPath, '-e', REMOVE] });
+
+    const raced = createWorktree(repo, {
+      branch: 'feat/pre-race',
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(raced.ok).toBe(false);
+    expect(raced.converged).toBe(false);
+    expect(raced.stages.map((s) => s.name)).toEqual(['pre-create', 'git-worktree-add']);
+    expect(raced.stages[1]!.detail).toBe(
+      `${made.worktreePath} was removed while create ran; nothing was converged — run create again`,
+    );
+    expect(fs.existsSync(made.worktreePath)).toBe(false);
+  });
+
+  it('keeps one log per branch, so creates of different branches never share one', () => {
+    writePreCreate({ command: [process.execPath, '-e', PRINT] });
+
+    const one = createWorktree(repo, { branch: 'feat/one', install: false, warmClaude: false });
+    const two = createWorktree(repo, { branch: 'fix/one', install: false, warmClaude: false });
+
+    expect(one.preCreate?.log).toBe(logOf('feat~one'));
+    expect(two.preCreate?.log).toBe(logOf('fix~one'));
+    expect(printed(logOf('feat~one')).branch).toBe('feat/one');
+    expect(printed(logOf('fix~one')).branch).toBe('fix/one');
+  });
+
+  describe('for a detached create', () => {
+    const detachedLogOf = (name: string) =>
+      path.join(
+        repo,
+        'common',
+        'temp',
+        'rush-worktree-plugin',
+        'pre-create',
+        'detached',
+        `${name}.log`,
+      );
+
+    it('runs the check before the add, with the name and commit instead of a branch', () => {
+      const SEEN = `console.log(JSON.stringify({ branch: process.env.WORKTREE_RUSH_BRANCH ?? null, name: process.env.WORKTREE_RUSH_NAME, commit: process.env.WORKTREE_RUSH_COMMIT, path: process.env.WORKTREE_RUSH_PATH }))`;
+      writePreCreate({ command: [process.execPath, '-e', SEEN] });
+      const commit = gitOid('HEAD');
+      const { exec, calls } = recording();
+
+      const created = createWorktree(
+        repo,
+        { detach: commit, name: 'review/pre', install: false, warmClaude: false },
+        exec,
+      );
+
+      expect(created.ok).toBe(true);
+      expect(created.stages.map((s) => s.name)).toEqual(['pre-create', 'git-worktree-add']);
+      const check = calls.findIndex((c) => c.bin === process.execPath);
+      const add = calls.findIndex(
+        (c) => c.bin === 'git' && c.args[0] === 'worktree' && c.args[1] === 'add',
+      );
+      expect(check).toBeGreaterThanOrEqual(0);
+      expect(add).toBeGreaterThan(check);
+      // Its log is apart from the branches', whose names share the layout path.
+      const log = detachedLogOf('review~pre');
+      expect(created.preCreate?.log).toBe(log);
+      expect(JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').at(-1)!)).toEqual({
+        branch: null,
+        name: 'review/pre',
+        commit,
+        path: created.worktreePath,
+      });
+    });
+
+    it('a failing check stops it before anything is created', () => {
+      writePreCreate({ command: [process.execPath, '-e', 'process.exit(4)'] });
+      const { exec, calls } = recording();
+
+      const failed = createWorktree(
+        repo,
+        { detach: gitOid('HEAD'), name: 'review/pre-fail', install: false, warmClaude: false },
+        exec,
+      );
+
+      expect(failed.ok).toBe(false);
+      expect(failed.stages.map((s) => s.name)).toEqual(['pre-create']);
+      expect(failed.preCreate?.status).toBe(4);
+      expect(preStage(failed)!.detail).toContain('nothing was fetched or created');
+      expect(fs.existsSync(failed.worktreePath)).toBe(false);
+      expect(calls.at(-1)?.bin).toBe(process.execPath);
+      expect(calls.some((c) => c.bin === 'git' && c.args[0] === 'worktree')).toBe(false);
+    });
+
+    it('a path it refuses, at another commit, never runs the check', () => {
+      const first = gitOid('HEAD');
+      createWorktree(repo, {
+        detach: first,
+        name: 'review/pre-moved',
+        install: false,
+        warmClaude: false,
+      });
+      commitFile('moved.txt', 'moved', 'moved');
+      writePreCreate({ command: [process.execPath, '-e', 'process.exit(1)'] });
+
+      const refused = createWorktree(repo, {
+        detach: gitOid('HEAD'),
+        name: 'review/pre-moved',
+        install: false,
+        warmClaude: false,
+      });
+
+      expect(refused.ok).toBe(false);
+      expect(refused.stages.map((s) => s.name)).toEqual(['git-worktree-add']);
+      expect(refused.stages[0]!.detail).toContain(`is detached at ${first}`);
+      expect(refused.preCreate).toBeUndefined();
+    });
+
+    it('checks a converging worktree again after the check, which a parallel remove may outrun', () => {
+      const commit = gitOid('HEAD');
+      const made = createWorktree(repo, {
+        detach: commit,
+        name: 'review/pre-race',
+        install: false,
+        warmClaude: false,
+      });
+      const REMOVE = `require('node:child_process').execFileSync('git', ['worktree', 'remove', '--force', process.env.WORKTREE_RUSH_PATH])`;
+      writePreCreate({ command: [process.execPath, '-e', REMOVE] });
+
+      const raced = createWorktree(repo, {
+        detach: commit,
+        name: 'review/pre-race',
+        install: false,
+        warmClaude: false,
+      });
+
+      expect(raced.ok).toBe(false);
+      expect(raced.converged).toBe(false);
+      expect(raced.stages.map((s) => s.name)).toEqual(['pre-create', 'git-worktree-add']);
+      expect(raced.stages[1]!.detail).toBe(
+        `${made.worktreePath} was removed while create ran; nothing was converged — run create again`,
+      );
+    });
+  });
+});
+
 describe('createWorktree (injected runner for the install stage)', () => {
   it('links store+cache then runs install-run-rush.js when present', () => {
     const calls: Array<{ bin: string; args: string[]; cwd: string }> = [];

@@ -128,6 +128,12 @@
     },
     {
       "parameterKind": "flag",
+      "longName": "--no-pre-create",
+      "description": "Do not run the \"preCreate.command\" check from the plugin options file this time.",
+      "associatedCommands": ["worktree-create"]
+    },
+    {
+      "parameterKind": "flag",
       "longName": "--no-post-create",
       "description": "Do not run \"postCreate.command\" from the plugin options file this time.",
       "associatedCommands": ["worktree-create"]
