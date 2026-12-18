@@ -78,7 +78,8 @@ _Avoid_: repair mode, idempotent retry
 
 **Share** (store/cache):
 Symlinking (or junctioning) the source checkout's pnpm store and Rush build
-cache into the worktree. An optimization, never a gate.
+cache into the worktree, or the folders `share` in the options file names
+instead. An optimization, never a gate.
 _Avoid_: cache inheritance
 
 **Template**:

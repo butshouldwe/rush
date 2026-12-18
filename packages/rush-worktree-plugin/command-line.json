@@ -111,7 +111,7 @@
     {
       "parameterKind": "flag",
       "longName": "--no-share-store",
-      "description": "Do not link the source checkout's pnpm store and build cache into the worktree before installing.",
+      "description": "Do not link the source checkout's pnpm store and build cache, or the folders \"share\" in the options file names, into the worktree before installing.",
       "associatedCommands": ["worktree-create"]
     },
     {

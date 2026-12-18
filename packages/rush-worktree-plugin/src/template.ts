@@ -20,7 +20,12 @@ import {
   isLockContention,
   sleepMs,
 } from './gitWorktree.js';
-import { linkSharedState, runRushInstall, type InstallReport } from './install.js';
+import {
+  linkSharedState,
+  runRushInstall,
+  type InstallReport,
+  type SharedFolder,
+} from './install.js';
 import { loadPluginOptions } from './pluginOptions.js';
 import { recycleWorktree, spawnBackgroundDelete, type BackgroundDelete } from './recycler.js';
 import { canonicalSource, mainRootOf } from './rushRepo.js';
@@ -321,6 +326,10 @@ export interface TemplateResult {
   stages: Stage[];
   ok: boolean;
   stamp?: TemplateStamp;
+  /** Where the refresh linked the template's pnpm store and build cache:
+   * the same targets a create links a worktree's to, so a copy shares the
+   * template's store. */
+  share?: SharedFolder[];
   /** The refresh's install: its log and, when it failed, why. */
   install?: InstallReport;
 }
@@ -448,7 +457,11 @@ export function refreshTemplate(
     ) {
       return result;
     }
-    stage('share-store-and-cache', () => linkSharedState(from, paths.tree));
+    stage('share-store-and-cache', () => {
+      const shared = linkSharedState(from, paths.tree, pluginOptions.share, 'template');
+      result.share = shared.folders;
+      return shared.outcome;
+    });
     const started = Date.now();
     if (
       !stage('rush-install', () => {
@@ -772,7 +785,7 @@ export function hydrateFromTemplate(input: HydrateInput): Hydrated {
     const store = worktreeStoreFor(template, worktree, inspection.storeDir.written);
     if (store !== inspection.storeDir.physical) {
       return skip(
-        `the worktree does not share the template's pnpm store (${inspection.storeDir.physical}); share-store-and-cache links it`,
+        `the worktree does not share the template's pnpm store (${inspection.storeDir.physical}); share-store-and-cache links it · a template made before share.pnpmStore changed keeps its old store: rebuild it (rush worktree-template --remove, then rush worktree-template --refresh)`,
       );
     }
     try {

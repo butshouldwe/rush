@@ -74,10 +74,17 @@ export {
   type BaseOptions,
   type ClaudeBootstrapOptions,
   type InstallOptions,
+  type ShareOptions,
 } from './pluginOptions.js';
 export { describeOptionsSource, type OptionsSource } from './optionsSource.js';
 export { findRepoRoot, type RepoRoot } from './rushRepo.js';
-export { INSTALL_LOG, type InstallReport, type InstallRetry } from './install.js';
+export {
+  INSTALL_LOG,
+  type InstallReport,
+  type InstallRetry,
+  type SharedFolder,
+  type SharedFolderAction,
+} from './install.js';
 export {
   classifyInstallFailure,
   formatInstallFailure,

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INSTALL_LOG, runRushInstall, type InstallPolicy } from './install.js';
+import { INSTALL_LOG, linkSharedState, runRushInstall, type InstallPolicy } from './install.js';
 import type { ProcessRunner, RunOptions } from './stages.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 
@@ -262,5 +262,106 @@ describe('runRushInstall', () => {
     expect(ran).toBe(false);
     expect(run.outcome.ok).toBe(false);
     expect(run.outcome.detail).toMatch(/^cannot write the install log .*install\.log: /);
+  });
+});
+
+describe('linkSharedState', () => {
+  const STORE = path.join('common', 'temp', 'pnpm-store');
+  const CACHE = path.join('common', 'temp', 'build-cache');
+  let source: string;
+  let worktree: string;
+  beforeEach(() => {
+    source = path.join(checkout, 'main');
+    worktree = path.join(checkout, 'wt');
+    fs.mkdirSync(source);
+    fs.mkdirSync(worktree);
+  });
+
+  it('links both folders to the main checkout folders when no target is set', () => {
+    const run = linkSharedState(source, worktree);
+    expect(run.outcome).toEqual({ detail: `linked ${STORE}, ${CACHE}`, ok: true });
+    expect(run.folders).toEqual([
+      { folder: STORE, target: path.join(source, STORE), configured: false, action: 'linked' },
+      { folder: CACHE, target: path.join(source, CACHE), configured: false, action: 'linked' },
+    ]);
+    for (const folder of [STORE, CACHE]) {
+      expect(fs.realpathSync(path.join(worktree, folder))).toBe(path.join(source, folder));
+    }
+  });
+
+  it('links a folder to an absolute target, creating it, and says where', () => {
+    const cache = path.join(checkout, 'per-user', 'build-cache');
+    const run = linkSharedState(source, worktree, { buildCache: cache });
+    expect(fs.statSync(cache).isDirectory()).toBe(true);
+    expect(fs.realpathSync(path.join(worktree, CACHE))).toBe(cache);
+    expect(fs.realpathSync(path.join(worktree, STORE))).toBe(path.join(source, STORE));
+    expect(run.outcome).toEqual({ detail: `linked ${STORE}, ${CACHE} → ${cache}`, ok: true });
+    expect(run.folders[1]).toEqual({
+      folder: CACHE,
+      target: cache,
+      configured: true,
+      action: 'linked',
+    });
+  });
+
+  it('resolves a relative target against the main checkout', () => {
+    const run = linkSharedState(source, worktree, { pnpmStore: '../shared/pnpm-store' });
+    const store = path.join(checkout, 'shared', 'pnpm-store');
+    expect(run.folders[0]!.target).toBe(store);
+    expect(fs.realpathSync(path.join(worktree, STORE))).toBe(store);
+  });
+
+  it('names the configured target it finds already linked on a re-run', () => {
+    const cache = path.join(checkout, 'per-user', 'build-cache');
+    linkSharedState(source, worktree, { buildCache: cache });
+    const again = linkSharedState(source, worktree, { buildCache: cache });
+    expect(again.outcome.detail).toBe(`already linked ${STORE}, ${CACHE} → ${cache}`);
+    expect(again.folders.map((f) => f.action)).toEqual(['already-linked', 'already-linked']);
+  });
+
+  it('leaves a link to another folder as is, and says where it leads', () => {
+    linkSharedState(source, worktree);
+    const cache = path.join(checkout, 'per-user', 'build-cache');
+    const run = linkSharedState(source, worktree, { buildCache: cache });
+    expect(run.outcome.ok).toBe(true); // sharing is an optimization, never a gate
+    expect(run.folders[1]).toMatchObject({
+      target: cache,
+      action: 'linked-elsewhere',
+      linkedTo: path.join(source, CACHE),
+    });
+    expect(run.outcome.detail).toContain(
+      `linked elsewhere, left as is: ${CACHE} → ${path.join(source, CACHE)} (not ${cache})`,
+    );
+    expect(fs.realpathSync(path.join(worktree, CACHE))).toBe(path.join(source, CACHE));
+    expect(run.outcome.detail).toContain('; delete the link and run create again to relink it');
+  });
+
+  it('gives no advice to delete a link elsewhere that no share setting asked to change', () => {
+    // A setup script linked the cache to a per-user folder; nothing is configured.
+    const perUser = path.join(checkout, 'per-user', 'build-cache');
+    fs.mkdirSync(perUser, { recursive: true });
+    fs.mkdirSync(path.join(worktree, 'common', 'temp'), { recursive: true });
+    fs.symlinkSync(perUser, path.join(worktree, CACHE), 'dir');
+
+    const run = linkSharedState(source, worktree);
+
+    expect(run.folders[1]).toMatchObject({ action: 'linked-elsewhere', linkedTo: perUser });
+    expect(run.outcome.detail).toBe(
+      `linked ${STORE} · linked elsewhere, left as is: ${CACHE} → ${perUser} (not ${path.join(source, CACHE)})`,
+    );
+    expect(fs.realpathSync(path.join(worktree, CACHE))).toBe(perUser);
+  });
+
+  it('tells the template to rebuild, not relink, when its link reaches another store', () => {
+    linkSharedState(source, worktree);
+    const store = path.join(checkout, 'per-user', 'pnpm-store');
+
+    const run = linkSharedState(source, worktree, { pnpmStore: store }, 'template');
+
+    expect(run.folders[0]).toMatchObject({ action: 'linked-elsewhere', target: store });
+    expect(run.outcome.detail).toContain(
+      `linked elsewhere, left as is: ${STORE} → ${path.join(source, STORE)} (not ${store}); the template was installed against that store: rebuild it (rush worktree-template --remove, then rush worktree-template --refresh)`,
+    );
+    expect(run.outcome.detail).not.toContain('delete the link');
   });
 });

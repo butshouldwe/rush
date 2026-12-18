@@ -78,7 +78,8 @@ Options (create):
                      materialization narrows. Must be an npm package name
                      (@scope/name, lowercase, <=214 chars); else exit 2.
   --no-install       Skip dependency materialization.
-  --no-share-store   Don't link the source's pnpm store + build cache into the
+  --no-share-store   Don't link the source's pnpm store + build cache, or the
+                     folders "share" in the options file names, into the
                      worktree (sharing is default: installs hardlink from a
                      warm store, builds restore from a warm content-keyed
                      cache; if linking fails the install just runs cold).

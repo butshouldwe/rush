@@ -1047,6 +1047,11 @@ describe('createWorktree (share-store-and-cache "already linked", injected runne
     };
     const first = createWorktree(repo, { branch: 'feat/relink', warmClaude: false }, exec);
     expect(first.ok).toBe(true);
+    // No share setting: both folders link to the main checkout's own.
+    expect(first.share?.map((f) => [f.target, f.configured, f.action])).toEqual([
+      [path.join(repo, 'common', 'temp', 'pnpm-store'), false, 'linked'],
+      [path.join(repo, 'common', 'temp', 'build-cache'), false, 'linked'],
+    ]);
     const second = createWorktree(repo, { branch: 'feat/relink', warmClaude: false }, exec);
     expect(second.ok).toBe(true);
     expect(second.converged).toBe(true);
@@ -1094,6 +1099,84 @@ describe('createWorktree (share-store-and-cache "already linked", injected runne
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('links to the targets the options file names, and reports where', () => {
+    const cache = path.join(tmp, 'per-user', 'build-cache');
+    writeOptions(repo, { share: { pnpmStore: '../shared/pnpm-store', buildCache: cache } });
+    const exec: ProcessRunner = (bin, args, cwd) => {
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const result = createWorktree(repo, { branch: 'feat/targets', warmClaude: false }, exec);
+    expect(result.ok).toBe(true);
+    // Relative to the main checkout.
+    const store = path.join(tmp, 'shared', 'pnpm-store');
+    expect(result.share).toEqual([
+      {
+        folder: path.join('common', 'temp', 'pnpm-store'),
+        target: store,
+        configured: true,
+        action: 'linked',
+      },
+      {
+        folder: path.join('common', 'temp', 'build-cache'),
+        target: cache,
+        configured: true,
+        action: 'linked',
+      },
+    ]);
+    const linked = (folder: string): string =>
+      fs.realpathSync(path.join(result.worktreePath, 'common', 'temp', folder));
+    expect(linked('pnpm-store')).toBe(store);
+    expect(linked('build-cache')).toBe(cache);
+    const shareStage = result.stages.find((s) => s.name === 'share-store-and-cache');
+    expect(shareStage?.detail).toContain(`build-cache → ${cache}`);
+    // The main checkout's own folders were neither linked to nor created.
+    expect(fs.existsSync(path.join(repo, 'common', 'temp', 'build-cache'))).toBe(false);
+  });
+
+  it('links nothing with shareStore false, whatever the options file names', () => {
+    const cache = path.join(tmp, 'per-user', 'build-cache');
+    writeOptions(repo, { share: { buildCache: cache } });
+    const exec: ProcessRunner = (bin, args, cwd) => {
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const result = createWorktree(
+      repo,
+      { branch: 'feat/unshared', warmClaude: false, shareStore: false },
+      exec,
+    );
+    expect(result.ok).toBe(true);
+    expect(result.stages.some((s) => s.name === 'share-store-and-cache')).toBe(false);
+    expect(result.share).toBeUndefined();
+    expect(fs.existsSync(cache)).toBe(false);
+  });
+
+  it('links a detached worktree to the same targets as a branch', () => {
+    const cache = path.join(tmp, 'per-user', 'build-cache');
+    writeOptions(repo, { share: { buildCache: cache } });
+    const exec: ProcessRunner = (bin, args, cwd) => {
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const result = createWorktree(
+      repo,
+      { detach: gitOid('HEAD'), name: 'review/targets', warmClaude: false },
+      exec,
+    );
+    expect(result.ok).toBe(true);
+    expect(result.detached?.name).toBe('review/targets');
+    expect(result.share).toContainEqual({
+      folder: path.join('common', 'temp', 'build-cache'),
+      target: cache,
+      configured: true,
+      action: 'linked',
+    });
+    expect(fs.realpathSync(path.join(result.worktreePath, 'common', 'temp', 'build-cache'))).toBe(
+      cache,
+    );
   });
 });
 

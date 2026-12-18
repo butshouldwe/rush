@@ -6,83 +6,181 @@ import {
   type InstallFailure,
   type InstallHints,
 } from './installFailure.js';
-import { DEFAULT_INSTALL_TIMEOUT_SECONDS } from './pluginOptions.js';
+import {
+  DEFAULT_INSTALL_TIMEOUT_SECONDS,
+  type ShareKey,
+  type ShareOptions,
+} from './pluginOptions.js';
 import { resolveRushEngine, type InvokingRush, type RushEngine } from './rushEngine.js';
 import type { ProcessRunner, StageOutcome } from './stages.js';
 
-/** Share the source checkout's pnpm store and build cache with the worktree.
- * Both live under common/temp (never tracked), so symlinks are safe and make
- * installs hardlink from a warm store and builds restore from a warm cache.
+/** The folders share-store-and-cache links, each with the `share` key of the
+ * options file that can name its target. */
+const SHARED_FOLDERS: ReadonlyArray<{ key: ShareKey; folder: string }> = [
+  { key: 'pnpmStore', folder: path.join('common', 'temp', 'pnpm-store') },
+  { key: 'buildCache', folder: path.join('common', 'temp', 'build-cache') },
+];
+
+/** What share-store-and-cache found or did for one folder:
+ *  - `linked`: it linked the folder to its target.
+ *  - `already-linked`: a link that reaches the target was there.
+ *  - `linked-elsewhere`: a link that reaches another folder was there; it
+ *    was left as is.
+ *  - `not-shared`: real content was there; it was left as is.
+ *  - `unavailable`: linking failed; the install runs cold. */
+export type SharedFolderAction =
+  | 'linked'
+  | 'already-linked'
+  | 'linked-elsewhere'
+  | 'not-shared'
+  | 'unavailable';
+
+/** One shared folder, for the JSON report. */
+export interface SharedFolder {
+  /** The folder in the checkout, relative to it. */
+  folder: string;
+  /** What it links to, or would: the `share` target from the options file,
+   * resolved against the main checkout, else the main checkout's own folder
+   * at the same place. */
+  target: string;
+  /** True when the options file named the target. */
+  configured: boolean;
+  action: SharedFolderAction;
+  /** `linked-elsewhere`: the folder the existing link reaches. */
+  linkedTo?: string;
+  /** `unavailable`: why. */
+  error?: string;
+}
+
+export interface SharedStateRun {
+  outcome: StageOutcome;
+  folders: SharedFolder[];
+}
+
+/** Link the worktree's pnpm store and build cache folders to their targets:
+ * the main checkout's own folders, or the folders the options file names in
+ * `share` (a path relative to the main checkout resolves against
+ * `sourceRoot`). Each target is created when missing. Both folders live
+ * under common/temp (never tracked), so symlinks are safe and make installs
+ * hardlink from a warm store and builds restore from a warm cache.
  *
  * Resilience contract: sharing is an optimization, never a gate. Any failure
  * (Windows symlink privileges, races with a parallel create, exotic
  * filesystems) downgrades to a legible warning and the install simply runs
  * cold. On win32 a directory junction — which needs no privilege — is tried
  * before giving up. An EEXIST from a parallel create is success: someone
- * linked it first. lstat (not exists) classifies the target, so a dangling
- * link is repaired and real pre-existing content is reported truthfully as
- * NOT shared rather than as "already linked". */
-export function linkSharedState(sourceRoot: string, worktreePath: string): StageOutcome {
-  const linked: string[] = [];
-  const already: string[] = [];
-  const notShared: string[] = [];
-  const warnings: string[] = [];
-  for (const rel of [
-    path.join('common', 'temp', 'pnpm-store'),
-    path.join('common', 'temp', 'build-cache'),
-  ]) {
-    const source = path.join(sourceRoot, rel);
-    const target = path.join(worktreePath, rel);
+ * linked it first. lstat (not exists) classifies what is at the folder's
+ * place, so a dangling link is repaired, a link that reaches another folder
+ * is reported and left as is, and real pre-existing content is reported
+ * truthfully as NOT shared rather than as "already linked". */
+export function linkSharedState(
+  sourceRoot: string,
+  worktreePath: string,
+  share: ShareOptions = {},
+  /** Who owns the links: a worktree, relinked by deleting the link and
+   * creating again, or the template, whose install was made against the
+   * store its link reaches, so it is rebuilt instead. */
+  owner: 'worktree' | 'template' = 'worktree',
+): SharedStateRun {
+  const folders: SharedFolder[] = [];
+  for (const { key, folder } of SHARED_FOLDERS) {
+    const configured = share[key];
+    const entry: SharedFolder = {
+      folder,
+      target: path.resolve(sourceRoot, configured ?? folder),
+      configured: configured !== undefined,
+      action: 'linked',
+    };
+    folders.push(entry);
+    const { target } = entry;
+    const link = path.join(worktreePath, folder);
     try {
-      fs.mkdirSync(source, { recursive: true });
-      const existing = fs.lstatSync(target, { throwIfNoEntry: false });
+      fs.mkdirSync(target, { recursive: true });
+      const existing = fs.lstatSync(link, { throwIfNoEntry: false });
       if (existing?.isSymbolicLink()) {
-        if (fs.existsSync(target)) {
-          already.push(rel);
+        if (fs.existsSync(link)) {
+          const reached = fs.realpathSync(link);
+          if (reached === fs.realpathSync(target)) {
+            entry.action = 'already-linked';
+          } else {
+            entry.action = 'linked-elsewhere'; // a link is never repointed
+            entry.linkedTo = reached;
+          }
           continue;
         }
-        fs.rmSync(target); // dangling link (source moved/removed) — relink
+        fs.rmSync(link); // dangling link (its target moved or was removed) — relink
       } else if (existing) {
-        notShared.push(rel); // real content (e.g. an earlier cold install) — never clobber
+        entry.action = 'not-shared'; // real content (e.g. an earlier cold install) — never clobber
         continue;
       }
-      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.mkdirSync(path.dirname(link), { recursive: true });
       try {
-        fs.symlinkSync(source, target, 'dir');
+        fs.symlinkSync(target, link, 'dir');
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === 'EEXIST') {
-          already.push(rel); // a parallel create linked it first — same outcome
+          entry.action = 'already-linked'; // a parallel create linked it first — same outcome
           continue;
         }
         if (process.platform === 'win32') {
-          fs.symlinkSync(source, target, 'junction');
+          fs.symlinkSync(target, link, 'junction');
         } else {
           throw err;
         }
       }
-      linked.push(rel);
     } catch (err) {
-      warnings.push(`${rel}: ${err instanceof Error ? err.message : String(err)}`);
+      entry.action = 'unavailable';
+      entry.error = err instanceof Error ? err.message : String(err);
     }
   }
+  return { outcome: { detail: describeSharedState(folders, owner), ok: true }, folders };
+}
+
+/** The stage detail. A target the options file named is shown beside its
+ * folder; the main checkout's own folder is not, so with no `share` setting
+ * the detail reads as it always has. */
+function describeSharedState(
+  folders: readonly SharedFolder[],
+  owner: 'worktree' | 'template',
+): string {
+  const named = (list: readonly SharedFolder[]): string =>
+    list.map((f) => (f.configured ? `${f.folder} → ${f.target}` : f.folder)).join(', ');
+  const having = (action: SharedFolderAction): SharedFolder[] =>
+    folders.filter((f) => f.action === action);
+  const linked = having('linked');
+  const already = having('already-linked');
+  const elsewhere = having('linked-elsewhere');
+  const notShared = having('not-shared');
+  const unavailable = having('unavailable');
   const parts: string[] = [];
-  if (linked.length > 0) parts.push(`linked ${linked.join(', ')}`);
-  if (
-    already.length > 0 &&
-    linked.length === 0 &&
-    notShared.length === 0 &&
-    warnings.length === 0
-  ) {
+  if (linked.length > 0) parts.push(`linked ${named(linked)}`);
+  if (already.some((f) => f.configured)) {
+    parts.push(`already linked ${named(already)}`);
+  } else if (already.length > 0 && already.length === folders.length) {
     parts.push('already linked');
   }
+  if (elsewhere.length > 0) {
+    const each = elsewhere.map((f) => `${f.folder} → ${f.linkedTo} (not ${f.target})`);
+    // Without a share setting, a link elsewhere is most likely the
+    // repository's own doing (a setup script linking a per-user cache), so it
+    // gets no advice to delete it. The template's install was made against
+    // the store its link reaches, so it is rebuilt, not relinked.
+    const remedy =
+      owner === 'template'
+        ? '; the template was installed against that store: rebuild it (rush worktree-template --remove, then rush worktree-template --refresh)'
+        : elsewhere.some((f) => f.configured)
+          ? '; delete the link and run create again to relink it'
+          : '';
+    parts.push(`linked elsewhere, left as is: ${each.join(', ')}${remedy}`);
+  }
   if (notShared.length > 0) {
-    parts.push(`pre-existing content, NOT shared: ${notShared.join(', ')}`);
+    parts.push(`pre-existing content, NOT shared: ${named(notShared)}`);
   }
-  if (warnings.length > 0) {
-    parts.push(`sharing unavailable (${warnings.join('; ')}) — installs will run cold`);
+  if (unavailable.length > 0) {
+    const each = unavailable.map((f) => `${f.folder}: ${f.error}`);
+    parts.push(`sharing unavailable (${each.join('; ')}) — installs will run cold`);
   }
-  return { detail: parts.join(' · ') || 'already linked', ok: true };
+  return parts.join(' · ') || 'already linked';
 }
 
 /** A store-fault retry runs only with at least 1/RETRY_MIN_SHARE of

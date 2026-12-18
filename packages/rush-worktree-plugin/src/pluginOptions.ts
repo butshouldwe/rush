@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { SEEDABLE_KEYS, type SeedableKey } from './claudeState.js';
 import { INSTALL_FAILURE_CLASSES, type InstallHints } from './installFailure.js';
@@ -86,6 +87,16 @@ export interface PostCreateOptions {
   timeoutSeconds: number;
 }
 
+/** The folders share-store-and-cache links, by the key that names each one's
+ * target: `pnpmStore` is `common/temp/pnpm-store`, `buildCache` is
+ * `common/temp/build-cache`. */
+export const SHARE_KEYS = ['pnpmStore', 'buildCache'] as const;
+export type ShareKey = (typeof SHARE_KEYS)[number];
+
+/** What share-store-and-cache links each folder to (see install.ts). A key
+ * that is absent means the main checkout's own folder at the same place. */
+export type ShareOptions = Partial<Record<ShareKey, string>>;
+
 export interface PluginOptions {
   layout: Layout;
   claude: ClaudeBootstrapOptions;
@@ -93,6 +104,7 @@ export interface PluginOptions {
   hydrate: HydrateOptions;
   install: InstallOptions;
   postCreate: PostCreateOptions;
+  share: ShareOptions;
   /** The options file that was read, or undefined when none exists. */
   source?: string;
 }
@@ -110,6 +122,7 @@ export function defaultPluginOptions(): PluginOptions {
     hydrate: { enabled: false, refresh: 'background' },
     install: { timeoutSeconds: DEFAULT_INSTALL_TIMEOUT_SECONDS, hints: {} },
     postCreate: { timeoutSeconds: DEFAULT_POST_CREATE_TIMEOUT_SECONDS },
+    share: {},
   };
 }
 
@@ -187,6 +200,34 @@ function parsePostCreateOptions(raw: unknown, where: string): PostCreateOptions 
     );
   }
   return postCreate;
+}
+
+/** Each target is absolute, relative to the main checkout (install.ts
+ * resolves it there), or starts with `~/`, which is expanded here to the
+ * user's home folder, so a committed options file can name a per-user folder.
+ * Any other leading `~` (`~user/…`) is refused rather than read as a folder
+ * named `~user`. */
+function parseShareOptions(raw: unknown, where: string): ShareOptions {
+  const share: ShareOptions = {};
+  if (!isRecord(raw)) throw new UsageError(`${where}: expected an object`);
+  rejectUnknownKeys(raw, SHARE_KEYS, where);
+  for (const key of SHARE_KEYS) {
+    const value = raw[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value.trim().length === 0 || value.includes('\0')) {
+      throw new UsageError(
+        `${where}.${key}: expected a non-empty path, absolute or relative to the main checkout`,
+      );
+    }
+    const home = value === '~' || value.startsWith('~/');
+    if (value.startsWith('~') && !home) {
+      throw new UsageError(
+        `${where}.${key}: only a leading "~/" (the home folder) is expanded, not "~user"`,
+      );
+    }
+    share[key] = home ? path.join(os.homedir(), value.slice(1)) : value;
+  }
+  return share;
 }
 
 function parseHydrateOptions(raw: unknown, where: string): HydrateOptions {
@@ -289,9 +330,10 @@ export function parsePluginOptions(raw: unknown, where: string): PluginOptions {
   if (!isRecord(raw)) throw new UsageError(`${where}: expected a JSON object`);
   rejectUnknownKeys(
     raw,
-    ['$schema', 'layout', 'claude', 'base', 'hydrate', 'install', 'postCreate'],
+    ['$schema', 'layout', 'claude', 'base', 'hydrate', 'install', 'postCreate', 'share'],
     where,
   );
+  if (raw.share !== undefined) options.share = parseShareOptions(raw.share, `${where} → share`);
   if (raw.postCreate !== undefined) {
     options.postCreate = parsePostCreateOptions(raw.postCreate, `${where} → postCreate`);
   }

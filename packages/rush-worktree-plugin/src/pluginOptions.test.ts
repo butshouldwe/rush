@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadPluginOptions, parsePluginOptions, PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
@@ -29,7 +30,24 @@ describe('loadPluginOptions', () => {
       hydrate: { enabled: false, refresh: 'background' },
       install: { timeoutSeconds: 1200, hints: {} },
       postCreate: { timeoutSeconds: 600 },
+      share: {},
     });
+  });
+
+  it('reads the share targets as given, absolute or relative', () => {
+    writeOptions(
+      JSON.stringify({
+        share: { pnpmStore: '/var/cache/pnpm-store', buildCache: '../caches/build-cache' },
+      }),
+    );
+    expect(loadPluginOptions(tmp).share).toEqual({
+      pnpmStore: '/var/cache/pnpm-store',
+      buildCache: '../caches/build-cache',
+    });
+    writeOptions(JSON.stringify({ share: { buildCache: 'build-cache' } }));
+    expect(loadPluginOptions(tmp).share).toEqual({ buildCache: 'build-cache' });
+    writeOptions(JSON.stringify({ share: {} }));
+    expect(loadPluginOptions(tmp).share).toEqual({});
   });
 
   it('reads the post-create command as given, each argument its own string', () => {
@@ -201,10 +219,39 @@ describe('loadPluginOptions', () => {
       /refresh: expected one of background, manual/,
     ],
     ['an unknown hydrate key', '{"hydrate":{"enable":true}}', /unknown key "enable"/],
+    ['a share that is not an object', '{"share":"/cache"}', /→ share: expected an object/],
+    [
+      'an unknown share key',
+      '{"share":{"cache":"/cache"}}',
+      /share: unknown key "cache" \(allowed: pnpmStore, buildCache\)/,
+    ],
+    [
+      'a share target that is not a string',
+      '{"share":{"pnpmStore":true}}',
+      /share\.pnpmStore: expected a non-empty path/,
+    ],
+    [
+      'an empty share target',
+      '{"share":{"buildCache":"  "}}',
+      /share\.buildCache: expected a non-empty path/,
+    ],
+    [
+      "a share target naming another user's home",
+      '{"share":{"buildCache":"~other/.cache/build-cache"}}',
+      /share\.buildCache: only a leading "~\/" \(the home folder\) is expanded/,
+    ],
   ])('refuses %s with a usage error', (_label, contents, message) => {
     writeOptions(contents);
     expect(() => loadPluginOptions(tmp)).toThrow(UsageError);
     expect(() => loadPluginOptions(tmp)).toThrow(message);
+  });
+
+  it('expands a leading ~/ in a share target to the home folder', () => {
+    writeOptions('{"share":{"buildCache":"~/.cache/build-cache","pnpmStore":"~"}}');
+    expect(loadPluginOptions(tmp).share).toEqual({
+      buildCache: path.join(os.homedir(), '.cache/build-cache'),
+      pnpmStore: os.homedir(),
+    });
   });
 
   it('parsePluginOptions names where the problem is', () => {

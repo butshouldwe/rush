@@ -540,6 +540,37 @@ describe('createWorktree with hydration', () => {
     expect(result.hydration!.detail).toContain("does not share the template's pnpm store");
   });
 
+  it('links the template to the share targets too, so a worktree copies through them', () => {
+    const sharedStore = path.join(tmp, 'shared', 'pnpm-store');
+    const sharedCache = path.join(tmp, 'shared', 'build-cache');
+    writeOptions({ share: { pnpmStore: '../shared/pnpm-store', buildCache: sharedCache } });
+    // A store under each checkout's own common/temp/pnpm-store, as in the
+    // test above, which share-store-and-cache links to the share target.
+    const localStore = (cwd: string): number => {
+      store = path.join(cwd, 'common', 'temp', 'pnpm-store', 'v10');
+      fakeInstall(cwd);
+      return 0;
+    };
+    const refreshed = refreshTemplate(repo, {}, runner([], localStore));
+    expect(refreshed.ok).toBe(true);
+    expect(refreshed.share?.map((f) => [f.target, f.action])).toEqual([
+      [sharedStore, 'linked'],
+      [sharedCache, 'linked'],
+    ]);
+    const tree = paths().tree;
+    expect(fs.realpathSync(path.join(tree, 'common', 'temp', 'pnpm-store'))).toBe(sharedStore);
+    expect(fs.realpathSync(path.join(tree, 'common', 'temp', 'build-cache'))).toBe(sharedCache);
+    const result = hydratedCreate('feat/shared-target', localStore, {
+      spawnRefresh: () => 'spawned',
+    });
+    expect(result.share?.map((f) => [f.target, f.action])).toEqual([
+      [sharedStore, 'linked'],
+      [sharedCache, 'linked'],
+    ]);
+    expect(result.hydration).toMatchObject({ action: 'hydrated' });
+    expect(result.ok).toBe(true);
+  });
+
   it('does not copy on Windows yet', async () => {
     const { hydrateFromTemplate } = await import('./template.js');
     expect(

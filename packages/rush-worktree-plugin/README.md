@@ -106,6 +106,8 @@ Optional. One plain-JSON file (no comments) at
 | `install.hints` | a sentence per failure class (`timeout`, `store-path`, `lockfile`, `registry-auth`, `trust`, `release-age`, `store`, `network`, `unknown`), at most 500 characters, added to that class's remedy: say how *this* repository renews a token or reaches its registry | `{}`: none |
 | `postCreate.command` | the program, then each argument as its own string (1 to 64 strings), run in every worktree after the other stages ([A command after create](#a-command-after-create)); `--no-post-create` skips it for one create | unset: nothing runs |
 | `postCreate.timeoutSeconds` | `1`–`86400`: stop the command, with every process it started, after this long | `600` |
+| `share.pnpmStore` | the folder every worktree's `common/temp/pnpm-store` links to: an absolute path, one relative to the main checkout, or one starting with `~/` (the home folder) ([Sharing folders outside the checkout](#sharing-folders-outside-the-checkout)) | unset: the main checkout's `common/temp/pnpm-store` |
+| `share.buildCache` | the same, for `common/temp/build-cache` | unset: the main checkout's `common/temp/build-cache` |
 
 A missing file means the defaults. A file that exists but doesn't parse, or
 holds an unknown key or value, stops the command with exit 2 before
@@ -245,7 +247,9 @@ timed and reported:
    the source checkout's builds directly — measured on a 188-project
    monorepo: cold 9.5s → 0.7s all-from-cache. Sharing is an optimization,
    never a gate: if linking fails (see Windows notes) the install just runs
-   cold, with a legible warning.
+   cold, with a legible warning. `share.pnpmStore` and `share.buildCache`
+   link the two folders somewhere else instead
+   ([Sharing folders outside the checkout](#sharing-folders-outside-the-checkout)).
 5. **hydrate** — with `--hydrate` or `hydrate.enabled` only: copies the
    template's install state into the worktree, re-rooted to its path
    ([Template hydration](#template-hydration)). It never fails the create:
@@ -283,6 +287,56 @@ timed and reported:
 8. **post-create** — with `postCreate.command` only, and only when every
    stage before it succeeded: runs that command in the worktree
    ([A command after create](#a-command-after-create)).
+
+### Sharing folders outside the checkout
+
+share-store-and-cache links a worktree's `common/temp/pnpm-store` and
+`common/temp/build-cache` to the main checkout's folders of the same name.
+A repository that keeps either one outside every checkout, such as a
+per-user build cache that a setup script links each checkout to, can name
+that folder instead:
+
+```json
+{ "share": { "buildCache": "~/.cache/rush-build-cache", "pnpmStore": "../pnpm-store" } }
+```
+
+- Each target is an absolute path, a path relative to the main checkout, or
+  a path starting with `~/`, which means the home folder of whoever runs the
+  command, so one committed options file serves every developer. Any other
+  leading `~` (`~user/…`) stops the command with exit 2. A key left out keeps
+  the main checkout's folder.
+- A target that does not exist is created, as the main checkout's folders
+  are without the setting.
+- Without the setting, a worktree's link reaches the main checkout's folder.
+  That is the same cache only when the main checkout's own folder is linked
+  to the shared one too; otherwise each build warms one cache and not the
+  other.
+- Only worktrees and the template are linked. The main checkout's own
+  folders are the repository's to set up.
+- A template made after the setting links to the same targets, so a
+  worktree made from it still shares its pnpm store
+  ([Template hydration](#template-hydration)). A template made before the
+  setting changed keeps its old links, because its install was made against
+  the store they reach: its refresh says `linked elsewhere, left as is`, and
+  until it is rebuilt (`rush worktree-template --remove`, then
+  `rush worktree-template --refresh`) creates skip hydration and install in
+  full.
+- A worktree whose folder already links somewhere else, such as one made
+  before the setting changed, is left as is: the detail says
+  `linked elsewhere, left as is` and where the link leads. When a `share`
+  setting names the folder, delete the link and run create again to relink
+  it. Without one, a link elsewhere is reported with no advice: it is most
+  likely the repository's own. Real content in the folder is never
+  replaced either (`pre-existing content, NOT shared`).
+- `--no-share-store` still links nothing.
+
+The stage detail names each target the options file set
+(`linked common/temp/pnpm-store → /home/me/pnpm-store, common/temp/build-cache → /home/me/.cache/rush-build-cache`,
+when the main checkout is `/home/me/repo`).
+With `--json`, and in the template's report, `share` lists both folders:
+`folder`, `target` (absolute), `configured` (whether the options file named
+it), and `action`: `linked`, `already-linked`, `linked-elsewhere` (with
+`linkedTo`), `not-shared`, or `unavailable` (with `error`).
 
 ### The recorded base
 

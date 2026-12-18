@@ -32,7 +32,12 @@ import {
   restoreHiddenHoist,
   tempFolderOf,
 } from './hydrate.js';
-import { linkSharedState, runRushInstall, type InstallReport } from './install.js';
+import {
+  linkSharedState,
+  runRushInstall,
+  type InstallReport,
+  type SharedFolder,
+} from './install.js';
 import { runPostCreate, type PostCreateReport } from './postCreate.js';
 import {
   loadPluginOptions,
@@ -107,8 +112,9 @@ export interface CreateOptions {
   offline?: boolean;
   install?: boolean;
   warmClaude?: boolean;
-  /** Link the source's pnpm store + build cache into the worktree (B0-verified:
-   * turns a cold 9.5s build into a 0.7s all-from-cache build on this box). */
+  /** Link the worktree's pnpm store + build cache to the main checkout's, or
+   * to the `share` targets of the options file (B0-verified: turns a cold
+   * 9.5s build into a 0.7s all-from-cache build on this box). */
   shareStore?: boolean;
   /** Rush project names for a filtered install (`rush install --to <name>`,
    * repeatable). The checkout stays FULL — only dependency materialization
@@ -163,6 +169,9 @@ export interface CreateResult {
   base?: CreatedBase;
   /** Which Rush ran `rush install`. Absent when no install ran. */
   engine?: { kind: RushEngineKind; detail: string };
+  /** Where share-store-and-cache linked each folder, and what it found.
+   * Absent when the stage did not run. */
+  share?: SharedFolder[];
   /** What the hydrate stage did. Absent when hydration was not asked for. */
   hydration?: Hydration;
   /** Where the install's complete output went and, when it failed, why
@@ -832,7 +841,11 @@ function materialize(context: CreateContext, exec: ProcessRunner): CreateResult 
     }));
   } else if (options.install !== false) {
     if (options.shareStore !== false) {
-      stage('share-store-and-cache', () => linkSharedState(from, worktreePath));
+      stage('share-store-and-cache', () => {
+        const shared = linkSharedState(from, worktreePath, pluginOptions.share);
+        result.share = shared.folders;
+        return shared.outcome;
+      });
     }
     let copied: string[] = [];
     const hydrate = options.hydrate ?? pluginOptions.hydrate.enabled;
