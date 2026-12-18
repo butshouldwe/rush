@@ -126,10 +126,20 @@ function removalVerdict(
   exec: ProcessRunner,
 ): RemovalVerdict {
   if (branch === undefined) {
+    // A detached worktree is removed by the name it was created with, which
+    // is its path below the layout root. The --name preflight is not run here.
+    const root = physicalPath(worktreesRootFor(from, options.layout));
+    const relative = path.relative(root, physicalPath(registration.path));
+    const named =
+      relative !== '' &&
+      relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative);
     return {
       removable: false,
-      detail:
-        'detached HEAD: worktree-remove takes the branch the worktree was created for (--branch)',
+      detail: named
+        ? `detached HEAD: worktree-remove --name ${relative.split(path.sep).join('/')} removes it once it is clean and its commits are on a branch (not checked here)`
+        : `detached HEAD outside ${root}: worktree-remove does not reach it; use git worktree remove`,
     };
   }
   const expected = worktreePathFor(from, branch, options.layout);

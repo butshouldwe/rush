@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "worktree-create --detach <commit> --name <name> checks out an exact commit with no branch (git worktree add --detach), for review, bisect or a benchmark, and installs it like any other worktree. The commit is resolved locally, in the checkout the command runs in, before anything is created, and a name whose path would be inside another worktree is refused (as is a branch whose path would be inside a detached one); no base is recorded, and the result carries detached (name, commit, oid, baseRecorded: false) instead of branch and base. A re-run at the same commit converges; at another commit it fails and leaves HEAD where it is. worktree-remove --name <name> removes a detached worktree when it is clean and every commit its HEAD, its HEAD reflog and its per-worktree refs reach is on a local or remote-tracking branch (new removal proof: reachable), or with --force. worktree-list names the --name that removes a detached worktree. --detach excludes --branch, --start-point and --base; --name excludes --branch and --merged-into. --branch is no longer required by the Rush command definition, and CreateOptions.branch, CreateResult.branch, RemoveOptions.branch and RemoveResult.branch are now optional.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}

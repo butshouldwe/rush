@@ -146,11 +146,13 @@ rush worktree-create --branch feat/big --to @my/app        # filtered install (r
 rush worktree-create --branch fix/x --no-install           # git + state bootstrap only
 rush worktree-create --branch feat/y --from /path/to/other-checkout
 rush worktree-create --branch feat/ci --json-file out/create.json   # the result as a JSON file (new path only)
+rush worktree-create --detach <commit> --name review/x     # an exact commit, no branch (review, bisect, benchmark)
 worktree-rush create feat/my-feature                       # standalone form (positional)
 
 rush worktree-remove --branch feat/my-feature              # proves against the fetched base, squash merges included
 worktree-rush remove feat/my-feature --merged-into release/1.x
 worktree-rush remove feat/my-feature --force               # proof/dirty bypass; identity stays bound
+rush worktree-remove --name review/x                       # a detached worktree: clean, its HEAD on a branch
 
 rush worktree-list                                         # every worktree: its base, and whether remove would take it
 rush worktree-list --json                                  # the same report as JSON
@@ -221,7 +223,9 @@ timed and reported:
    and whether it was fetched, fresh, offline, or a warning fallback.
 2. **git-worktree-add** — runs `git worktree add <path> -b <branch> <oid>`
    and records the base in git config (an existing
-   branch is checked out instead of `-b`-created; transient git lock
+   branch is checked out instead of `-b`-created; `--detach` runs
+   `git worktree add --detach <path> <oid>` and records nothing, see
+   [A worktree at an exact commit](#a-worktree-at-an-exact-commit); transient git lock
    contention from parallel creates is retried). A worktree deleted by hand
    leaves a registration behind that blocks the add. Only the registrations
    that block *this* add are deleted: the one at the target path, and one
@@ -410,9 +414,72 @@ refusals. A delete that was stopped is finished by the next create or
 remove, once the entry is ten minutes old; only entry names this plugin
 writes are ever deleted. JSON reports `recycled` (the entry) when the tree
 went to the recycler, and `removalProof`
-(`ancestry`, `tree-equivalent`, `merge-tree-noop`, `forced`, or
-`not-needed`), `mergeTarget` (ref, commit, fetch outcome and where the target
+(`ancestry`, `tree-equivalent`, `merge-tree-noop`, `reachable` for a
+detached worktree, `forced`, or `not-needed`), `mergeTarget` (ref, commit, fetch outcome and where the target
 came from) and the resolved target OID when applicable.
+
+### A worktree at an exact commit
+
+Reviewing a pull request, bisecting, or benchmarking two commits wants a
+worktree checked out at one exact commit, with no branch to name, push or
+clean up afterwards. `--detach <commit> --name <name>` makes one:
+
+```bash
+# Review: a branch at the commit it is at now, with no local branch made for it.
+git fetch origin feat/parser                 # updates origin/feat/parser
+rush worktree-create --detach origin/feat/parser --name review/parser
+
+# Bisect in a worktree of its own; the main checkout is left alone.
+rush worktree-create --detach main --name bisect/slow-build
+#   then, in that worktree:
+git bisect start HEAD v1.4.0
+git bisect run ./scripts/check.sh
+git bisect reset                             # back at the commit it was created at
+
+rush worktree-remove --name review/parser
+rush worktree-remove --name bisect/slow-build
+```
+
+- **Create.** The commit is resolved locally (`git rev-parse --verify
+  <commit>^{commit}`), never fetched, before anything is created: one that
+  does not resolve to a single commit is a usage error, exit 2. It is
+  resolved in the checkout the command runs in, so `--detach HEAD` from a
+  linked worktree snapshots that worktree's `HEAD`. A name whose path would
+  be inside another worktree is refused, as is a branch whose path would be
+  inside a detached one. Then
+  `git worktree add --detach <path> <oid>` checks it out; no branch is made,
+  and every later stage (agent state, store sharing, hydrate, install,
+  post-create) runs as for a branch. There is no resolve-base stage.
+- **The name** takes a branch name's place in the layout path
+  (`<parent-of-repo>/.worktrees/<repo>/review/parser`), under the same
+  naming rules. `--detach` needs it; `--name` is valid on create only with
+  `--detach`.
+- **No base is recorded.** The base lives in git config under the branch,
+  and there is none. The report says so, and `--json` carries
+  `detached` (`name`, `commit` as given, `oid`, `baseRecorded: false`) where
+  a branch create carries `branch` and `base`.
+- **Converge.** Running the same create again, at the same commit however
+  it is named, converges. A worktree at that path detached at another
+  commit, or on a branch, fails and is left as it is: create never moves a
+  `HEAD`.
+- **Remove** by the same name. A detached worktree has no branch to prove
+  merged, so the rule is that removing it loses nothing: the tree is clean,
+  and every commit reachable from its `HEAD`, from its `HEAD` reflog and from
+  its per-worktree refs (`refs/worktree`, `refs/rewritten`, `refs/bisect`) is
+  on a local or remote-tracking branch (`git rev-list --count <head> <tips…>
+  --not --branches --remotes` is 0). The reflog and those refs live in the
+  worktree's own admin folder, so removing it would drop them: a commit made
+  there and then left by a checkout counts. Tags and stashes do not count as
+  branches. Commits made in the worktree keep it until a branch holds them,
+  or `--force` removes it anyway (dirty or not, with a warning). git's lock is refused as for any worktree,
+  a worktree on a branch is refused with the `--branch` that removes it, and
+  a name with no worktree is already removed.
+- **Exclusions.** `--detach` excludes `--branch`, `--start-point` and
+  `--base`; `--name` excludes `--branch`, and on remove `--merged-into`.
+  Each is a usage error before anything is read.
+
+`worktree-list` lists a detached worktree as kept, with the `--name` that
+removes it; it does not run the `--name` preflight.
 
 ### When the install fails
 

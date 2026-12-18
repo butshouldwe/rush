@@ -213,7 +213,9 @@ describe('listWorktrees (real git)', () => {
 
     expect(byPath.get(detached)).toMatchObject({ removal: { removable: false } });
     expect(byPath.get(detached)).not.toHaveProperty('branch');
-    expect(byPath.get(detached)!.removal.detail).toMatch(/^detached HEAD: /);
+    expect(byPath.get(detached)!.removal.detail).toBe(
+      'detached HEAD: worktree-remove --name detached removes it once it is clean and its commits are on a branch (not checked here)',
+    );
 
     expect(byPath.get(misplaced)!.removal).toEqual({
       removable: false,

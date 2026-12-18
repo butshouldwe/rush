@@ -59,6 +59,8 @@ describe('cli contract (in-process, no build required)', () => {
       '--from',
       '--start-point',
       '--base',
+      '--detach',
+      '--name',
       '--offline',
       '--merged-into',
       '--no-install',
@@ -212,6 +214,29 @@ describe('cli contract (in-process, no build required)', () => {
     [['list', '--force'], '--force is not valid for list'],
     [['list', '--refresh'], '--refresh is not valid for list'],
     [['list', 'feat/x'], "Unexpected argument 'feat/x'"],
+    [['create', '--detach', 'HEAD'], '--detach needs --name <name> for the worktree directory'],
+    [['create', '--name', 'r/x'], '--name is valid only with --detach'],
+    [
+      ['create', 'x', '--detach', 'HEAD', '--name', 'r/x'],
+      '--detach and --branch are mutually exclusive',
+    ],
+    [
+      ['create', '--detach', 'HEAD', '--name', 'r/x', '--base', 'main'],
+      '--detach and --base are mutually exclusive',
+    ],
+    [
+      ['create', '--detach', 'HEAD', '--name', 'r/x', '--start-point', 'HEAD'],
+      '--detach and --start-point are mutually exclusive',
+    ],
+    [['create', '--detach=', '--name', 'r/x'], '--detach requires one non-empty value'],
+    [['create', '--name', 'a', '--name', 'b'], '--name may be specified only once'],
+    [['remove', '--detach', 'HEAD'], '--detach is valid only for create'],
+    [['remove', 'x', '--name', 'r/x'], '--name and --branch are mutually exclusive'],
+    [
+      ['remove', '--name', 'r/x', '--merged-into', 'main'],
+      '--name and --merged-into are mutually exclusive',
+    ],
+    [['list', '--name', 'r/x'], '--name is not valid for list'],
   ])('rejects %j with exit 2', (args, message) => {
     const { status, stderr } = runCliInProcess(args);
     expect(status).toBe(2);
@@ -445,6 +470,55 @@ describe('cli contract (in-process, no build required)', () => {
       const again = runCliInProcess(['remove', 'feat/gone'], repo);
       expect(again.status).toBe(0);
       expect(again.stdout).toContain('already absent');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('a detached worktree round-trips: made at a commit with no branch, removed by name', () => {
+    const tmp = realTmpDir('worktree-cli-');
+    try {
+      const repo = path.join(tmp, 'demo');
+      initRepo(repo);
+      const head = execFileSync('git', ['rev-parse', 'HEAD'], {
+        cwd: repo,
+        encoding: 'utf8',
+      }).trim();
+
+      const created = runCliInProcess(
+        ['create', '--detach', head, '--name', 'review/head', '--no-install', '--json'],
+        repo,
+      );
+      expect(created.status).toBe(0);
+      const result = JSON.parse(created.stdout) as {
+        worktreePath: string;
+        branch?: string;
+        detached?: unknown;
+      };
+      expect(result.worktreePath).toBe(path.join(tmp, '.worktrees', 'demo', 'review/head'));
+      expect(result.branch).toBeUndefined();
+      expect(result.detached).toEqual({
+        name: 'review/head',
+        commit: head,
+        oid: head,
+        baseRecorded: false,
+      });
+      const ref = spawnSync('git', ['symbolic-ref', '-q', 'HEAD'], { cwd: result.worktreePath });
+      expect(ref.status).toBe(1);
+      const branches = execFileSync('git', ['for-each-ref', '--format=%(refname)'], {
+        cwd: repo,
+        encoding: 'utf8',
+      });
+      expect(branches.trim()).toBe('refs/heads/main');
+
+      const removed = runCliInProcess(['remove', '--name', 'review/head', '--json'], repo);
+      expect(removed.status).toBe(0);
+      expect(JSON.parse(removed.stdout)).toMatchObject({
+        name: 'review/head',
+        removalProof: 'reachable',
+        ok: true,
+      });
+      expect(fs.existsSync(result.worktreePath)).toBe(false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

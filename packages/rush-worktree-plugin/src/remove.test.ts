@@ -2,8 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { deleteBranchAtomically, removeWorktree, formatRemoveReport } from './remove.js';
-import { runProcess, type ProcessRunner } from './stages.js';
+import {
+  deleteBranchAtomically,
+  removeWorktree,
+  formatRemoveReport,
+  type RemoveOptions,
+} from './remove.js';
+import { runProcess, UsageError, type ProcessRunner } from './stages.js';
 import { createWorktree } from './worktree.js';
 import { SEEDABLE_KEYS } from './claudeState.js';
 import { realTmpDir } from './testing/realTmpDir.js';
@@ -939,5 +944,186 @@ describe('removeWorktree (rename, then delete in the background)', () => {
     expect(calls).toEqual([
       { root: recyclerRoot, names: [path.basename(removed.recycled!), leftover] },
     ]);
+  });
+});
+
+/** A worktree detached at `commit`, created with no install; returns its path. */
+function detachedAt(commit: string, name: string): string {
+  const options = { detach: commit, name, install: false, warmClaude: false };
+  const created = createWorktree(repo, options);
+  expect(created.ok).toBe(true);
+  return created.worktreePath;
+}
+
+describe('removeWorktree (a detached worktree, by name)', () => {
+  it('removes a clean detached worktree whose commits are all on a branch, and deletes no branch', () => {
+    const reviewed = commitFile(repo, 'second.txt', 'second', 'second');
+    commitFile(repo, 'third.txt', 'third', 'third');
+    const worktreePath = detachedAt(reviewed, 'review/second');
+    const branches = gitIn(repo, 'for-each-ref', '--format=%(refname)', 'refs/heads');
+    const { calls, backgroundDelete } = recorder();
+
+    const removed = removeWorktree(repo, {
+      name: 'review/second',
+      backgroundDelete,
+      claudeJsonPath: path.join(tmp, 'claude.json'),
+    });
+
+    expect(removed.ok).toBe(true);
+    expect(removed.name).toBe('review/second');
+    expect(removed.branch).toBeUndefined();
+    expect(removed.removalProof).toBe('reachable');
+    expect(removed.stages.map((s) => s.name)).toEqual([
+      'removal-preflight',
+      'git-worktree-remove',
+      'state-prune',
+    ]);
+    expect(removed.stages[0]!.detail).toBe(
+      `proof reachable (detached HEAD ${reviewed} and every commit its reflog and per-worktree refs hold are on a local or remote-tracking branch)`,
+    );
+    expect(fs.existsSync(worktreePath)).toBe(false);
+    // The empty parent directory the name's first segment made goes too.
+    expect(fs.existsSync(path.dirname(worktreePath))).toBe(false);
+    expect(listedWorktrees()).toEqual([repo]);
+    expect(gitIn(repo, 'for-each-ref', '--format=%(refname)', 'refs/heads')).toBe(branches);
+    expect(calls).toHaveLength(1);
+    expect(formatRemoveReport(removed)).toContain(
+      `removed detached worktree review/second (${worktreePath})`,
+    );
+  });
+
+  it('refuses a detached HEAD that reaches commits on no branch, unless a branch or --force covers them', () => {
+    const worktreePath = detachedAt('HEAD', 'bisect/stray');
+    const stray = commitFile(worktreePath, 'stray.txt', 'stray', 'stray');
+
+    const refused = removeWorktree(repo, { name: 'bisect/stray' });
+
+    expect(refused.ok).toBe(false);
+    expect(refused.stages.map((s) => s.name)).toEqual(['removal-preflight']);
+    expect(refused.stages[0]!.detail).toBe(
+      `detached HEAD ${stray}, its reflog and its per-worktree refs reach 1 commit on no local or remote-tracking branch; refusing to remove it · put a branch on what you want to keep, or re-run with --force`,
+    );
+    expect(fs.existsSync(path.join(worktreePath, 'stray.txt'))).toBe(true);
+
+    const forced = removeWorktree(repo, { name: 'bisect/stray', force: true, dryRun: true });
+    expect(forced.ok).toBe(true);
+    expect(forced.removalProof).toBe('forced');
+    expect(fs.existsSync(worktreePath)).toBe(true);
+
+    // A remote-tracking branch counts: the remote has the commit.
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/stray', stray);
+    const removed = removeWorktree(repo, {
+      name: 'bisect/stray',
+      backgroundDelete: () => {},
+      claudeJsonPath: path.join(tmp, 'claude.json'),
+    });
+    expect(removed.ok).toBe(true);
+    expect(removed.removalProof).toBe('reachable');
+    expect(listedWorktrees()).toEqual([repo]);
+  });
+
+  it("refuses a commit that only the worktree's HEAD reflog holds, after a checkout left it", () => {
+    const worktreePath = detachedAt('HEAD', 'review/left');
+    const base = gitIn(worktreePath, 'rev-parse', 'HEAD');
+    const left = commitFile(worktreePath, 'left.txt', 'left', 'left');
+    // git warns "leaving 1 commit behind": HEAD is back on a branch commit,
+    // and only this worktree's reflog still names the fixup.
+    gitIn(worktreePath, 'checkout', '-q', '--detach', base);
+
+    const refused = removeWorktree(repo, { name: 'review/left' });
+
+    expect(refused.ok).toBe(false);
+    expect(refused.stages[0]!.detail).toBe(
+      `detached HEAD ${base}, its reflog and its per-worktree refs reach 1 commit on no local or remote-tracking branch; refusing to remove it · put a branch on what you want to keep, or re-run with --force`,
+    );
+    expect(fs.existsSync(worktreePath)).toBe(true);
+
+    gitIn(repo, 'branch', 'keep/left', left);
+    const removed = removeWorktree(repo, {
+      name: 'review/left',
+      backgroundDelete: () => {},
+      claudeJsonPath: path.join(tmp, 'claude.json'),
+    });
+    expect(removed.ok).toBe(true);
+    expect(removed.removalProof).toBe('reachable');
+  });
+
+  it('refuses a commit that only a per-worktree ref holds', () => {
+    const worktreePath = detachedAt('HEAD', 'bisect/marked');
+    const base = gitIn(worktreePath, 'rev-parse', 'HEAD');
+    const marked = commitFile(worktreePath, 'marked.txt', 'marked', 'marked');
+    gitIn(worktreePath, 'update-ref', 'refs/worktree/keep', marked);
+    gitIn(worktreePath, 'checkout', '-q', '--detach', base);
+    // Expire the reflog, so the per-worktree ref is all that holds it.
+    gitIn(worktreePath, 'reflog', 'expire', '--expire=now', 'HEAD');
+
+    const refused = removeWorktree(repo, { name: 'bisect/marked' });
+
+    expect(refused.ok).toBe(false);
+    expect(refused.stages[0]!.detail).toContain(
+      'reach 1 commit on no local or remote-tracking branch',
+    );
+    expect(fs.existsSync(worktreePath)).toBe(true);
+  });
+
+  it('refuses a dirty detached worktree, and removes it with --force', () => {
+    const worktreePath = detachedAt('HEAD', 'review/dirty');
+    fs.writeFileSync(path.join(worktreePath, 'wip.txt'), 'wip');
+
+    const refused = removeWorktree(repo, { name: 'review/dirty' });
+    expect(refused.ok).toBe(false);
+    expect(refused.stages[0]!.detail).toBe(
+      'worktree is dirty; commit or stash changes, or re-run with --force',
+    );
+    expect(fs.existsSync(path.join(worktreePath, 'wip.txt'))).toBe(true);
+
+    const removed = removeWorktree(repo, {
+      name: 'review/dirty',
+      force: true,
+      backgroundDelete: () => {},
+      claudeJsonPath: path.join(tmp, 'claude.json'),
+    });
+    expect(removed.ok).toBe(true);
+    expect(removed.removalProof).toBe('forced');
+    expect(fs.readFileSync(path.join(removed.recycled!, 'wip.txt'), 'utf8')).toBe('wip');
+    expect(listedWorktrees()).toEqual([repo]);
+  });
+
+  it('refuses --name for a worktree on a branch, and names the flag that removes it', () => {
+    const branch = 'feat/named';
+    const created = createWorktree(repo, { branch, install: false, warmClaude: false });
+
+    const refused = removeWorktree(repo, { name: branch });
+
+    expect(refused.ok).toBe(false);
+    expect(refused.stages[0]!.detail).toBe(
+      'worktree is on branch feat/named, not detached; remove it with --branch feat/named',
+    );
+    expect(fs.existsSync(created.worktreePath)).toBe(true);
+    expect(branchExists(branch)).toBe(true);
+  });
+
+  it('a name with no worktree is already removed', () => {
+    const removed = removeWorktree(repo, {
+      name: 'review/never',
+      claudeJsonPath: path.join(tmp, 'claude.json'),
+    });
+
+    expect(removed.ok).toBe(true);
+    expect(removed.removalProof).toBe('not-needed');
+    expect(removed.stages[0]!.detail).toBe('proof not needed; worktree is already absent');
+  });
+
+  it('refuses --name with --branch or --merged-into, and a name git would refuse, before reading anything', () => {
+    const cases: Array<[RemoveOptions, string]> = [
+      [{ name: 'r/x', branch: 'feat/x' }, '--name and --branch are mutually exclusive'],
+      [{ name: 'r/x', mergedInto: 'main' }, '--name and --merged-into are mutually exclusive'],
+      [{ name: '../escape' }, 'worktree name "../escape"'],
+    ];
+    for (const [options, message] of cases) {
+      const remove = () => removeWorktree(repo, options);
+      expect(remove, message).toThrow(UsageError);
+      expect(remove).toThrow(message);
+    }
   });
 });

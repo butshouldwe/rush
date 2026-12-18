@@ -3,7 +3,12 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SEEDABLE_KEYS } from './claudeState.js';
-import { createWorktree, formatReport, type ProcessRunner } from './worktree.js';
+import {
+  createWorktree,
+  formatReport,
+  type CreateOptions,
+  type ProcessRunner,
+} from './worktree.js';
 import { PLUGIN_OPTIONS_FILE } from './pluginOptions.js';
 import { runProcess, UsageError } from './stages.js';
 import { realTmpDir } from './testing/realTmpDir.js';
@@ -1806,5 +1811,206 @@ describe('createWorktree (Rush engine reuse, recording runner)', () => {
     expect(installs[0]!.args).toEqual([running.bin, 'install', '--bypass-policy']);
     // The worktree itself still derives from the main checkout.
     expect(result.worktreePath.startsWith(linked)).toBe(false);
+  });
+});
+
+/** The repository's branches, one ref per line. */
+function branchRefs(): string {
+  return gitIn(repo, 'for-each-ref', '--format=%(refname)', 'refs/heads');
+}
+
+/** Whether a checkout's HEAD is detached: `git symbolic-ref -q HEAD` then
+ * exits 1 and prints nothing. */
+function isDetached(cwd: string): boolean {
+  return gitPassthrough(['symbolic-ref', '-q', 'HEAD'], cwd).status === 1;
+}
+
+describe('createWorktree (detached at a commit)', () => {
+  it('checks the commit out with no branch, and installs it like any other worktree', () => {
+    const calls: Array<{ bin: string; args: string[]; cwd: string }> = [];
+    const exec: ProcessRunner = (bin, args, cwd) => {
+      calls.push({ bin, args, cwd });
+      if (bin === 'git') return gitPassthrough(args, cwd);
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    fs.mkdirSync(path.join(repo, 'common', 'temp', 'pnpm-store'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'common', 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'common', 'scripts', 'install-run-rush.js'), '// stub');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-qm', 'scripts');
+    const reviewed = gitOid('HEAD');
+    // The source moves on; the worktree stays at the commit it was asked for.
+    commitFile('later.txt', 'later', 'later');
+    const before = branchRefs();
+
+    const result = createWorktree(
+      repo,
+      { detach: reviewed, name: 'review/scripts', warmClaude: false },
+      exec,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.stages.map((s) => s.name)).toEqual([
+      'git-worktree-add',
+      'share-store-and-cache',
+      'rush-install',
+    ]);
+    expect(result.worktreePath).toBe(path.join(tmp, '.worktrees', 'myrepo', 'review/scripts'));
+    expect(result.branch).toBeUndefined();
+    expect(result.base).toBeUndefined();
+    expect(result.detached).toEqual({
+      name: 'review/scripts',
+      commit: reviewed,
+      oid: reviewed,
+      baseRecorded: false,
+    });
+    expect(isDetached(result.worktreePath)).toBe(true);
+    expect(gitOid('HEAD', result.worktreePath)).toBe(reviewed);
+    expect(branchRefs()).toBe(before);
+    const adds = calls.filter((c) => c.args[0] === 'worktree' && c.args[1] === 'add');
+    expect(adds.map((c) => c.args)).toEqual([
+      ['worktree', 'add', '--detach', result.worktreePath, reviewed],
+    ]);
+    const install = calls.find((c) => c.bin === process.execPath);
+    expect(install?.args).toContain('install');
+    expect(install?.cwd).toBe(result.worktreePath);
+    expect(result.stages[0]!.detail).toBe(
+      `${result.worktreePath} · detached at ${reviewed} @ ${reviewed} · no base recorded (a detached worktree has no branch to record it on)`,
+    );
+    expect(formatReport(result)).toContain(
+      `worktree review/scripts (detached at ${reviewed.slice(0, 12)}) → ${result.worktreePath}`,
+    );
+  });
+
+  it('rejects a commit that does not resolve, or a tree, before creating anything', () => {
+    for (const commit of ['no-such-ref', gitOid('HEAD^{tree}')]) {
+      const create = () =>
+        createWorktree(repo, {
+          detach: commit,
+          name: 'review/bad',
+          install: false,
+          warmClaude: false,
+        });
+      expect(create, commit).toThrow(UsageError);
+      expect(create).toThrow(`--detach "${commit}" does not resolve to one unambiguous commit`);
+    }
+    expect(fs.existsSync(path.join(tmp, '.worktrees'))).toBe(false);
+    expect(gitIn(repo, 'worktree', 'list', '--porcelain')).not.toContain('review');
+  });
+
+  it('converges on the same commit, however it is named, and never moves HEAD to another', () => {
+    const first = gitOid('HEAD');
+    const options = { name: 'bisect/good', install: false, warmClaude: false };
+    const created = createWorktree(repo, { ...options, detach: first });
+    expect(created.ok).toBe(true);
+    expect(created.converged).toBe(false);
+
+    const again = createWorktree(repo, { ...options, detach: 'main' });
+    expect(again.ok).toBe(true);
+    expect(again.converged).toBe(true);
+    expect(again.stages[0]!.detail).toBe(
+      `${created.worktreePath} already exists detached at ${first} — converging · no base recorded (a detached worktree has no branch to record it on)`,
+    );
+
+    const later = commitFile('later.txt', 'later', 'later');
+    const moved = createWorktree(repo, { ...options, detach: later });
+    expect(moved.ok).toBe(false);
+    expect(moved.converged).toBe(false);
+    expect(moved.stages.map((s) => s.name)).toEqual(['git-worktree-add']);
+    expect(moved.stages[0]!.detail).toBe(
+      `${created.worktreePath} is detached at ${first}, not at ${later}, and its HEAD is left there — remove it or pick another name`,
+    );
+    expect(gitOid('HEAD', created.worktreePath)).toBe(first);
+    expect(isDetached(created.worktreePath)).toBe(true);
+  });
+
+  it('refuses a name whose path holds a worktree on a branch', () => {
+    const branch = 'review/taken';
+    const held = createWorktree(repo, { branch, install: false, warmClaude: false });
+
+    const refused = createWorktree(repo, {
+      detach: 'HEAD',
+      name: branch,
+      install: false,
+      warmClaude: false,
+    });
+
+    expect(refused.ok).toBe(false);
+    expect(refused.stages[0]!.detail).toBe(
+      `${held.worktreePath} holds branch "review/taken", not a detached HEAD — remove it or pick another name`,
+    );
+    expect(gitIn(held.worktreePath, 'symbolic-ref', 'HEAD')).toBe('refs/heads/review/taken');
+  });
+
+  it("resolves --detach in the checkout it runs in, so HEAD there is that checkout's", () => {
+    const quiet = { install: false, warmClaude: false };
+    const linked = createWorktree(repo, { ...quiet, branch: 'feat/ahead' });
+    expect(linked.ok).toBe(true);
+    fs.writeFileSync(path.join(linked.worktreePath, 'ahead.txt'), 'ahead');
+    gitIn(linked.worktreePath, 'add', 'ahead.txt');
+    gitIn(linked.worktreePath, 'commit', '-qm', 'ahead');
+    const ahead = gitOid('HEAD', linked.worktreePath);
+    expect(ahead).not.toBe(gitOid('HEAD'));
+
+    const snapshot = createWorktree(linked.worktreePath, {
+      ...quiet,
+      detach: 'HEAD',
+      name: 'review/ahead',
+    });
+
+    expect(snapshot.ok).toBe(true);
+    expect(snapshot.detached?.oid).toBe(ahead);
+    expect(gitOid('HEAD', snapshot.worktreePath)).toBe(ahead);
+  });
+
+  it('refuses a path inside another worktree, before creating anything', () => {
+    const quiet = { install: false, warmClaude: false };
+    const outer = createWorktree(repo, { ...quiet, branch: 'feat/x' });
+    expect(outer.ok).toBe(true);
+
+    // A detached name inside a branch worktree.
+    const inside = createWorktree(repo, { ...quiet, detach: 'HEAD', name: 'feat/x/bench' });
+    expect(inside.ok).toBe(false);
+    expect(inside.stages.map((s) => s.name)).toEqual(['git-worktree-add']);
+    expect(inside.stages[0]!.detail).toBe(
+      `${inside.worktreePath} would be inside the worktree at ${outer.worktreePath} — pick another name`,
+    );
+    expect(fs.existsSync(inside.worktreePath)).toBe(false);
+    expect(gitIn(outer.worktreePath, 'status', '--porcelain')).toBe('');
+
+    // A detached name around one: its folder exists, so it is refused as any
+    // existing path that is not a worktree is.
+    const around = createWorktree(repo, { ...quiet, detach: 'HEAD', name: 'feat' });
+    expect(around.ok).toBe(false);
+    expect(around.stages[0]!.detail).toBe(
+      `${around.worktreePath} exists but is not a git worktree — remove it or pick another name`,
+    );
+    // A branch inside a detached one.
+    const detached = createWorktree(repo, { ...quiet, detach: 'HEAD', name: 'bench' });
+    expect(detached.ok).toBe(true);
+    const branchInside = createWorktree(repo, { ...quiet, branch: 'bench/y' });
+    expect(branchInside.ok).toBe(false);
+    expect(branchInside.stages.map((s) => s.name)).toEqual(['git-worktree-add']);
+    expect(branchInside.stages[0]!.detail).toBe(
+      `${branchInside.worktreePath} would be inside the worktree at ${detached.worktreePath} — pick another branch`,
+    );
+    expect(gitIn(repo, 'branch', '--list', 'bench/y')).toBe('');
+  });
+
+  it('refuses every option a detached create cannot take, before reading anything', () => {
+    const cases: Array<[CreateOptions, string]> = [
+      [{ detach: 'x', branch: 'feat/x' }, '--detach and --branch are mutually exclusive'],
+      [{ detach: 'x', startPoint: 'x' }, '--detach and --start-point are mutually exclusive'],
+      [{ detach: 'x', base: 'main' }, '--detach and --base are mutually exclusive'],
+      [{ detach: 'x' }, '--detach needs --name <name> for the worktree directory'],
+      [{ branch: 'feat/x', name: 'r/x' }, '--name is valid only with --detach'],
+      [{ detach: 'x', name: '../escape' }, 'worktree name "../escape"'],
+    ];
+    for (const [options, message] of cases) {
+      const create = () => createWorktree(repo, { install: false, ...options });
+      expect(create, message).toThrow(UsageError);
+      expect(create).toThrow(message);
+    }
+    expect(fs.existsSync(path.join(tmp, '.worktrees'))).toBe(false);
   });
 });
