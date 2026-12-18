@@ -33,6 +33,7 @@ const RELEASE_PACKAGES = [
   'packages/rush-worktree-plugin',
   'packages/rush-oxfmt-plugin',
   'packages/rush-operation-priority-plugin',
+  'packages/rush-cache-key-plugin',
 ];
 const fixtureHome = scratch();
 

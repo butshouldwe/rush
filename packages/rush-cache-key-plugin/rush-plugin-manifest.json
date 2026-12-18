@@ -1,0 +1,10 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush-plugin-manifest.schema.json",
+  "plugins": [
+    {
+      "pluginName": "rush-cache-key-plugin",
+      "description": "Adds each operation's state hash and build cache entry ID to the operation results in Rush's telemetry, on the Rush versions listed in common/config/rush-plugins/rush-cache-key-plugin.json.",
+      "entryPoint": "dist/index.cjs"
+    }
+  ]
+}
