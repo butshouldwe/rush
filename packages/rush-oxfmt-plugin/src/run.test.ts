@@ -747,7 +747,7 @@ describe('process seam', () => {
     const { remote, runWith, gitCommands } = seamRepo();
     repos.push(remote);
     expect(runWith({})).toBe(ExitCode.Ok);
-    expect(gitCommands().map((args) => args[0])).toEqual(['rev-parse', 'merge-base', 'diff']);
+    expect(gitCommands().map((args) => args[0])).toEqual(['rev-parse', 'merge-base', 'diff-index']);
   });
 
   it('passes the fetch to git as separate arguments, before the merge base', () => {
@@ -761,7 +761,7 @@ describe('process seam', () => {
       'remote',
       'fetch',
       'merge-base',
-      'diff',
+      'diff-index',
     ]);
     expect(commands[3]).toEqual([
       'fetch',

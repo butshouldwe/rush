@@ -116,12 +116,23 @@ export class Git {
     return unstaged;
   }
 
-  /** Files that differ between the working tree and `base`, added or modified. */
+  /**
+   * Files that differ between the working tree and `base`, added or modified.
+   *
+   * Plumbing `git diff-index`, not porcelain `git diff`. To leave out a file whose stat data
+   * changed but whose content did not, porcelain reads that file's blob at `base`
+   * (`diff.autoRefreshIndex`, git-config(1)). In a partial clone the blob may be missing, and
+   * git before 2.53.0 can crash fetching it (git commit 56d388e6ad9e, "diff: avoid segfault with
+   * freed entries"). `diff-index` reads no file content (git-diff-index(1)): it reports such a
+   * file as modified, with an all-zero new object id. Hashing the working-tree copy and dropping
+   * it when it still matches `base` gives porcelain's answer without reading any blob, so a
+   * partial clone fetches nothing, and without writing the index.
+   */
   changedEntries(base: string): IndexEntry[] {
-    return parseRawDiff(
+    const records = parseRawRecords(
       this.run([
         ...ONE_STAT_THREAD,
-        'diff',
+        'diff-index',
         '--raw',
         '-z',
         '--relative',
@@ -132,6 +143,31 @@ export class Git {
         '--',
       ]),
     );
+    // An addition or a mode change is a change whatever the bytes are: git's own check keeps
+    // those without reading them too (diff_filespec_check_stat_unmatch in git's diff.c).
+    const unhashed = records.filter(
+      (r) => r.status === 'M' && r.oldMode === r.newMode && NULL_OID.test(r.newOid),
+    );
+    const oids = this.hashFiles(unhashed.map((r) => r.path));
+    const unchanged = new Set(unhashed.filter((r, i) => oids[i] === r.oldOid));
+    return records.filter((r) => !unchanged.has(r)).map(newSide);
+  }
+
+  /**
+   * The blob id `git add` would give each working-tree file, with the clean filters and
+   * end-of-line conversion its attributes choose (git-hash-object(1)). Writes no object.
+   */
+  hashFiles(paths: readonly string[]): string[] {
+    const oids: string[] = [];
+    for (const chunk of chunkArgs(paths)) {
+      oids.push(...splitLines(this.run(['hash-object', '--', ...chunk])));
+    }
+    if (oids.length !== paths.length) {
+      throw new OxfmtPluginError(
+        `git hash-object returned ${oids.length} object id(s) for ${paths.length} file(s).`,
+      );
+    }
+    return oids;
   }
 
   /** Tracked regular files plus untracked files that git does not ignore. */
@@ -263,21 +299,51 @@ export function splitNul(buffer: Buffer): string[] {
     .filter((part) => part.length > 0);
 }
 
+function splitLines(buffer: Buffer): string[] {
+  return buffer
+    .toString('utf8')
+    .split('\n')
+    .filter((line) => line.length > 0);
+}
+
+/** An object id of zeros: git has not hashed that side (git-diff-index(1)). */
+const NULL_OID = /^0+$/;
+
+/** One record of a `--raw` diff. */
+interface RawRecord {
+  path: string;
+  oldMode: string;
+  newMode: string;
+  oldOid: string;
+  newOid: string;
+  status: string;
+}
+
 /**
- * Parse `git diff --raw -z --no-renames`: each record is
+ * Parse `git diff --raw -z --no-renames` (or `diff-index`): each record is
  * `:<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0`.
  * Entries that are not regular files on the new side are dropped.
  */
-export function parseRawDiff(buffer: Buffer): IndexEntry[] {
+function parseRawRecords(buffer: Buffer): RawRecord[] {
   const parts = buffer.toString('utf8').split('\0');
-  const entries: IndexEntry[] = [];
+  const records: RawRecord[] = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const header = parts[i]!;
     const path = parts[i + 1]!;
     if (!header.startsWith(':')) continue;
-    const [, newMode, , newOid] = header.slice(1).split(' ');
-    if (!newMode || !newOid || !REGULAR_FILE_MODES.has(newMode)) continue;
-    entries.push({ path, mode: newMode, oid: newOid });
+    const [oldMode, newMode, oldOid, newOid, status] = header.slice(1).split(' ');
+    if (!oldMode || !newMode || !oldOid || !newOid || !status) continue;
+    if (!REGULAR_FILE_MODES.has(newMode)) continue;
+    records.push({ path, oldMode, newMode, oldOid, newOid, status });
   }
-  return entries;
+  return records;
+}
+
+function newSide({ path, newMode, newOid }: RawRecord): IndexEntry {
+  return { path, mode: newMode, oid: newOid };
+}
+
+/** `parseRawRecords`, keeping the new side of each record. */
+export function parseRawDiff(buffer: Buffer): IndexEntry[] {
+  return parseRawRecords(buffer).map(newSide);
 }

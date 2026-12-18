@@ -174,7 +174,7 @@ describe('Git', () => {
   // the command that failed.
   it('names the subcommand when a working-tree diff fails', () => {
     expect(() => new Git(fails, '/repo').changedEntries('abc')).toThrow(
-      'git diff failed (exit 128): fatal: bad revision',
+      'git diff-index failed (exit 128): fatal: bad revision',
     );
     expect(() => new Git(fails, '/repo').unstagedPaths(['a.ts'])).toThrow(
       'git diff failed (exit 128)',
@@ -193,10 +193,55 @@ describe('Git', () => {
     git.unstagedPaths(['a.ts']);
     git.stagedEntries();
     expect(calls.map((args) => args.slice(0, 3))).toEqual([
-      ['-c', 'core.preloadIndex=false', 'diff'],
+      ['-c', 'core.preloadIndex=false', 'diff-index'],
       ['-c', 'core.preloadIndex=false', '--literal-pathspecs'],
       ['diff', '--cached', '--raw'],
     ]);
+  });
+
+  // Failure class: a stat-only change reaches the changed scope, or a real change is dropped
+  // because its bytes were never compared with the base.
+  it('hashes only the same-mode modifications git did not hash, and drops those matching base', () => {
+    const zero = '0'.repeat(40);
+    const raw =
+      `:100644 100644 ${'1'.repeat(40)} ${zero} M\0same.ts\0` +
+      `:100644 100644 ${'2'.repeat(40)} ${zero} M\0edited.ts\0` +
+      `:100644 100644 ${'3'.repeat(40)} ${'4'.repeat(40)} M\0committed.ts\0` +
+      `:100644 100755 ${'5'.repeat(40)} ${zero} M\0mode.ts\0` +
+      `:000000 100644 ${zero} ${zero} A\0intent.ts\0`;
+    const calls: (readonly string[])[] = [];
+    const runner: ProcessRunner = (_bin, args) => {
+      calls.push(args);
+      // hash-object: same.ts still matches its base blob, edited.ts does not.
+      const stdout = args.includes('diff-index') ? raw : `${'1'.repeat(40)}\n${'9'.repeat(40)}\n`;
+      return { status: 0, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0) };
+    };
+    const entries = new Git(runner, '/repo').changedEntries('abc');
+    expect(entries.map((entry) => entry.path)).toEqual([
+      'edited.ts',
+      'committed.ts',
+      'mode.ts',
+      'intent.ts',
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(['hash-object', '--', 'same.ts', 'edited.ts']);
+  });
+
+  it('refuses a hash-object answer that does not name every file', () => {
+    const zero = '0'.repeat(40);
+    const runner: ProcessRunner = (_bin, args) => ({
+      status: 0,
+      stdout: Buffer.from(
+        args.includes('diff-index')
+          ? `:100644 100644 ${'1'.repeat(40)} ${zero} M\0a.ts\0` +
+              `:100644 100644 ${'2'.repeat(40)} ${zero} M\0b.ts\0`
+          : `${'1'.repeat(40)}\n`,
+      ),
+      stderr: Buffer.alloc(0),
+    });
+    expect(() => new Git(runner, '/repo').changedEntries('abc')).toThrow(
+      'git hash-object returned 1 object id(s) for 2 file(s).',
+    );
   });
 
   // Failure class: the staged path's unstaged check stats every tracked file to answer for a
