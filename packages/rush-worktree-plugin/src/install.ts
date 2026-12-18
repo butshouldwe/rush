@@ -85,6 +85,10 @@ export function linkSharedState(sourceRoot: string, worktreePath: string): Stage
   return { detail: parts.join(' · ') || 'already linked', ok: true };
 }
 
+/** A store-fault retry runs only with at least 1/RETRY_MIN_SHARE of
+ * install.timeoutSeconds left. */
+const RETRY_MIN_SHARE = 4;
+
 /** Where an install's complete output goes, relative to the checkout:
  * under common/temp, which Rush repositories ignore. */
 export const INSTALL_LOG = path.join('common', 'temp', 'rush-worktree-plugin', 'install.log');
@@ -112,8 +116,21 @@ export interface InstallReport {
   /** The complete output of the last install, or of every install of this
    * create when one was retried. */
   log: string;
-  /** Present when the install failed. */
+  /** Present when the install failed: why, read from the output of its last
+   * run alone. */
   failure?: InstallFailure;
+  /** Present when a store fault made the install run a second time. */
+  retry?: InstallRetry;
+}
+
+/** The second run of an install whose first run failed with a store fault
+ * (see {@link runRushInstall}). */
+export interface InstallRetry {
+  /** Why the first run failed: always class `store`. */
+  after: InstallFailure;
+  /** The second run completed. When it did not, the report's `failure` says
+   * why, read from that run's output alone. */
+  ok: boolean;
 }
 
 export interface RushInstallRun {
@@ -122,21 +139,68 @@ export interface RushInstallRun {
   report: InstallReport;
 }
 
-/** The end of the log, as text. */
-function readTail(file: string): string {
+/** The end of the log from byte `from` on, as text: the output of one run. */
+function readTail(file: string, from: number): string {
   let fd: number | undefined;
   try {
     fd = fs.openSync(file, 'r');
     const size = fs.fstatSync(fd).size;
-    const length = Math.min(size, CLASSIFY_TAIL_BYTES);
-    const buffer = Buffer.alloc(length);
-    fs.readSync(fd, buffer, 0, length, size - length);
+    const start = Math.min(size, Math.max(from, size - CLASSIFY_TAIL_BYTES));
+    const buffer = Buffer.alloc(size - start);
+    fs.readSync(fd, buffer, 0, buffer.length, start);
     return buffer.toString('utf8');
   } catch {
     return '';
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
+}
+
+/** How one run of the install ended. */
+interface InstallRun {
+  ok: boolean;
+  /** Why it failed, read from what this run wrote to the log. Absent when it
+   * completed, or when the runner reported an error of its own. */
+  failure?: InstallFailure;
+  /** For a failed run, what the stage detail says: the classified failure,
+   * or the runner's own message. */
+  why?: string;
+}
+
+interface InstallCommand {
+  exec: ProcessRunner;
+  engine: RushEngine;
+  args: string[];
+  checkout: string;
+  /** The log, and the descriptor it is open on. */
+  log: string;
+  fd: number;
+}
+
+/** Run the install once, its output added to the open log, and classify a
+ * failure from this run's output alone: a second run's failure is named for
+ * what it is, never for what the first run printed. */
+function runOnce(command: InstallCommand, timeoutMs: number, policy: InstallPolicy): InstallRun {
+  const { exec, engine, args, checkout, log, fd } = command;
+  const from = fs.fstatSync(fd).size;
+  const r = exec(engine.bin, args, checkout, {
+    ...(engine.env === undefined ? {} : { env: engine.env }),
+    timeoutMs,
+    outputFd: fd,
+  });
+  // A runner that captured the output instead of writing it to the log
+  // (the option is advisory) still gets it into the log.
+  if (r.stdout) fs.writeSync(fd, r.stdout.endsWith('\n') ? r.stdout : `${r.stdout}\n`);
+  if (r.stderr) fs.writeSync(fd, r.stderr.endsWith('\n') ? r.stderr : `${r.stderr}\n`);
+  if (r.status === 0 && r.error === undefined) return { ok: true };
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  if (r.error !== undefined && code !== 'ETIMEDOUT') return { ok: false, why: r.error.message };
+  const failure = classifyInstallFailure(readTail(log, from), {
+    timedOut: code === 'ETIMEDOUT',
+    timeoutSeconds: policy.timeoutSeconds,
+    hints: policy.hints,
+  });
+  return { ok: false, failure, why: formatInstallFailure(failure) };
 }
 
 /** `rush install --bypass-policy [--to <project>...]` in `checkout`.
@@ -150,7 +214,18 @@ function readTail(file: string): string {
  * lists the auth settings it found after a 401 or 403, with the first
  * characters of each token. A failure is classified from that log (see
  * installFailure.ts), and the stage detail names the class, the line that
- * proved it, what to do, and the log. */
+ * proved it, what to do, and the log.
+ *
+ * A `store` failure (pnpm could not link a package out of its store) runs
+ * the same command once more, with the same environment; no other class is
+ * retried. The second run changes no setting: whether or not the repository
+ * turns on pnpm's global virtual store, the worktree ends up installed the
+ * way the repository configures it, so its next `rush install` finds the
+ * layout it expects. Both runs share one deadline, install.timeoutSeconds
+ * from the start of the first, so the retry never makes an install wait
+ * longer than that; a second run cut off there is a `timeout`. Each run's
+ * failure is read from its own output, and the report keeps the first run's
+ * failure under `retry.after`. */
 export function runRushInstall(
   checkout: string,
   sourceRoot: string,
@@ -206,51 +281,54 @@ export function runRushInstall(
       report,
     };
   }
-  let r: ReturnType<ProcessRunner>;
+  const command: InstallCommand = { exec, engine, args, checkout, log, fd };
+  const timeoutMs = policy.timeoutSeconds * 1000;
+  let first: InstallRun;
+  let second: InstallRun | undefined;
+  let left = 0;
   try {
-    r = exec(engine.bin, args, checkout, {
-      ...(engine.env === undefined ? {} : { env: engine.env }),
-      timeoutMs: policy.timeoutSeconds * 1000,
-      outputFd: fd,
-    });
-    // A runner that captured the output instead of writing it to the log
-    // (the option is advisory) still gets it into the log.
-    if (r.stdout) fs.writeSync(fd, r.stdout.endsWith('\n') ? r.stdout : `${r.stdout}\n`);
-    if (r.stderr) fs.writeSync(fd, r.stderr.endsWith('\n') ? r.stderr : `${r.stderr}\n`);
+    const deadline = Date.now() + timeoutMs;
+    first = runOnce(command, timeoutMs, policy);
+    // A store fault is a fault of this install, not of the repository, so
+    // the install runs once more, unchanged, in what is left of the same
+    // deadline: install.timeoutSeconds bounds both runs together. A run
+    // started with less than a quarter of it left would most likely be cut
+    // off, and report a timeout where the store fault was the news.
+    left = deadline - Date.now();
+    if (first.failure?.class === 'store' && left >= timeoutMs / RETRY_MIN_SHARE) {
+      fs.writeSync(
+        fd,
+        `# ${new Date().toISOString()} rush-worktree-plugin: store fault; running the install a second time, with ${Math.ceil(left / 1000)} s left of install.timeoutSeconds\n`,
+      );
+      second = runOnce(command, left, policy);
+    }
   } finally {
     fs.closeSync(fd);
   }
-  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
-  if (r.status === 0 && r.error === undefined) {
-    return {
-      outcome: {
-        detail: `${
-          to.length > 0 ? `rush install ok (filtered: ${to.join(', ')})` : 'rush install ok'
-        } · engine: ${engine.detail}`,
-        ok: true,
-      },
-      engine,
-      report,
-    };
+  const where = `log: ${log} · engine: ${engine.detail}`;
+  const ok = to.length > 0 ? `rush install ok (filtered: ${to.join(', ')})` : 'rush install ok';
+  if (second === undefined) {
+    if (first.ok) {
+      return { outcome: { detail: `${ok} · engine: ${engine.detail}`, ok: true }, engine, report };
+    }
+    if (first.failure !== undefined) report.failure = first.failure;
+    const skipped =
+      first.failure?.class !== 'store'
+        ? ''
+        : left <= 0
+          ? ` · not run again: install.timeoutSeconds (${policy.timeoutSeconds} s) was used up`
+          : ` · not run again: ${Math.floor(left / 1000)} s of install.timeoutSeconds (${policy.timeoutSeconds} s) was left, less than the quarter a second run needs`;
+    return { outcome: { detail: `${first.why}${skipped} · ${where}`, ok: false }, engine, report };
   }
-  if (r.error !== undefined && code !== 'ETIMEDOUT') {
-    return {
-      outcome: { detail: `${r.error.message} · log: ${log} · engine: ${engine.detail}`, ok: false },
-      engine,
-      report,
-    };
+  const after = first.failure!;
+  report.retry = { after, ok: second.ok };
+  const retried = `a second run, after a store fault in the first (${after.evidence})`;
+  if (second.ok) {
+    return { outcome: { detail: `${ok} on ${retried} · ${where}`, ok: true }, engine, report };
   }
-  const failure = classifyInstallFailure(readTail(log), {
-    timedOut: code === 'ETIMEDOUT',
-    timeoutSeconds: policy.timeoutSeconds,
-    hints: policy.hints,
-  });
-  report.failure = failure;
+  if (second.failure !== undefined) report.failure = second.failure;
   return {
-    outcome: {
-      detail: `${formatInstallFailure(failure)} · log: ${log} · engine: ${engine.detail}`,
-      ok: false,
-    },
+    outcome: { detail: `${second.why} · that was ${retried} · ${where}`, ok: false },
     engine,
     report,
   };

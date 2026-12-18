@@ -21,6 +21,27 @@
  *    `META_FETCH_FAIL` or `FETCH_TIMEOUT`; a version the minimumReleaseAge
  *    policy rejects is `MINIMUM_RELEASE_AGE_VIOLATION` (lockfile
  *    verification) or `NO_MATURE_MATCHING_VERSION` (resolution).
+ *  - pnpm, a fault while linking packages out of its store: pnpm's worker
+ *    client (`@pnpm/worker`, `lib/index.js`) rethrows a failed store
+ *    operation as `PnpmError(error.code ?? 'LINKING_FAILED', …)` from
+ *    `importPackage`, and as the same with other fallbacks from its siblings,
+ *    and `@pnpm/error` prefixes the code with `ERR_PNPM_` (pnpm 10.30.3
+ *    `dist/pnpm.cjs`, pnpm 11.29.0 `dist/pnpm.mjs`, where the message also
+ *    starts `[importPackage <dir>]`). So a link step that failed without an
+ *    error code is `LINKING_FAILED`, and a rename into a directory that was
+ *    not empty is `ENOTEMPTY`: `renameOverwriteSync` (rename-overwrite 7.0.1,
+ *    in pnpm 11.29.0's `dist/worker.js`) clears the target and renames
+ *    again, so the error gets out only when the target was filled again in
+ *    between, by another writer linking the same package.
+ *  - pnpm's trust policy: `@pnpm/npm-resolver`'s `lib/trustChecks.js`
+ *    throws `TRUST_DOWNGRADE` with `High-risk trust downgrade for
+ *    "<name>@<version>"` (pnpm 10.30.3 and 11.29.0). pnpm 11's lockfile
+ *    verification (`verifyLockfileResolutions.js`) reports that code when
+ *    every refused entry has it; when entries were refused for different
+ *    reasons it reports `LOCKFILE_RESOLUTION_VERIFICATION` and tags each
+ *    entry `[TRUST_DOWNGRADE]` with the same sentence, so the sentence is
+ *    matched too. pnpm 12.6.0's binary carries the same code and sentence;
+ *    its store faults carry other codes, which `store` does not match.
  *  - npm (which bootstraps Rush through install-run-rush.js): `npm error code
  *    E403` (npm 10 and 11). The patterns also accept the older `npm ERR!`
  *    prefix.
@@ -28,13 +49,26 @@
 
 /** The failure classes, in the order they are tested. A log can carry more
  * than one signature: an install Rush refused to start never reached the
- * registry, so its refusal wins over anything pnpm printed on the way. */
+ * registry, so its refusal wins over anything pnpm printed on the way. Then:
+ *  - `registry-auth` before pnpm's policy refusals, which read the same
+ *    registry: until it accepts the credentials, no verdict is complete.
+ *  - `trust` before `release-age`: one lockfile report can carry both, and
+ *    only the release-age entries clear with time.
+ *  - `store` after the registry and policy classes: when one log carries
+ *    both, no second run passes until those are fixed, so the retry would
+ *    only cost time. And before `network`, whose bare error names pnpm also
+ *    prints in its retry warnings (`GET <url> error (ETIMEDOUT). Will retry
+ *    in …`, pnpm 11.29.0's default reporter) during installs that then fail
+ *    for another reason. `store` and `store-path` never meet in one install:
+ *    Rush refuses to start before pnpm links anything. */
 export const INSTALL_FAILURE_CLASSES = [
   'timeout',
   'store-path',
   'lockfile',
   'registry-auth',
+  'trust',
   'release-age',
+  'store',
   'network',
   'unknown',
 ] as const;
@@ -111,10 +145,13 @@ const SIGNATURES: readonly Signature[] = [
   { class: 'lockfile', pattern: /\bERR_PNPM_OUTDATED_LOCKFILE\b/ },
   { class: 'registry-auth', pattern: /\bERR_PNPM_FETCH_40[13]\b/ },
   { class: 'registry-auth', pattern: /^npm (?:error|ERR!) code E40[13]\b/ },
+  { class: 'trust', pattern: /\bERR_PNPM_TRUST_DOWNGRADE\b/ },
+  { class: 'trust', pattern: /High-risk trust downgrade for "/ },
   {
     class: 'release-age',
     pattern: /\bERR_PNPM_(?:MINIMUM_RELEASE_AGE_VIOLATION|NO_MATURE_MATCHING_VERSION)\b/,
   },
+  { class: 'store', pattern: /\bERR_PNPM_(?:ENOTEMPTY|LINKING_FAILED)\b/ },
   { class: 'network', pattern: /\bERR_PNPM_(?:META_FETCH_FAIL|FETCH_TIMEOUT)\b/ },
   { class: 'network', pattern: /\bUND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT\b/ },
   {
@@ -212,6 +249,19 @@ function tooRecent(lines: readonly string[]): string | undefined {
   return undefined;
 }
 
+/** The `name@version` entries pnpm's trust policy refused, from its
+ * `High-risk trust downgrade for "<name>@<version>"` sentences. */
+function trustRefused(lines: readonly string[]): string | undefined {
+  const refused = new Set<string>();
+  for (const line of lines) {
+    const match = /High-risk trust downgrade for "([^"]+)"/.exec(line);
+    if (match) refused.add(match[1]!);
+  }
+  const [first, ...rest] = [...refused];
+  if (first === undefined) return undefined;
+  return rest.length === 0 ? first : `${first} and ${rest.length} more`;
+}
+
 function remedyFor(
   kind: InstallFailureClass,
   lines: readonly string[],
@@ -232,6 +282,12 @@ function remedyFor(
       return 'the lockfile at this commit does not satisfy its package.json files: run `rush update` and commit the lockfile, or base the worktree on a commit whose lockfile is current.';
     case 'registry-auth':
       return 'the registry refused the credentials pnpm sent (HTTP 401 or 403), so they are missing, expired or not allowed for this package: renew the token for that registry, then run the create again, which converges. Running it again without new credentials fails the same way.';
+    case 'trust': {
+      const which = trustRefused(lines);
+      return `pnpm's trust policy refused ${which ?? 'a lockfile entry'}: it compared the trust evidence of that version with the versions published before it, and an earlier one had stronger evidence. Inspect the package and the lockfile change that brought this version in; running the create again fails the same way.`;
+    }
+    case 'store':
+      return "pnpm failed while linking packages out of its store: a directory it moved a package into was not empty (ENOTEMPTY), or a link step failed (LINKING_FAILED). Such an install is run once more when at least a quarter of install.timeoutSeconds is left; the detail says whether it was. When that run fails the same way, or was not run, run `rush install` in the worktree; a repository that turns on pnpm's global virtual store can try that install with it off (pnpm 11: pnpm_config_virtual_store_type=project; pnpm 10: npm_config_enable_global_virtual_store=false).";
     case 'release-age': {
       const which = tooRecent(lines);
       return `pnpm's minimumReleaseAge policy rejected ${which ?? 'a version published too recently'}. It installs once the version is older than the policy's cutoff; exempting a package (minimumReleaseAgeExclude) is a decision for the repository, not for one worktree.`;
