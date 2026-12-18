@@ -187,7 +187,14 @@ describe('cli contract (in-process, no build required)', () => {
     const commandLine = JSON.parse(
       fs.readFileSync(path.join(pkgDir, 'command-line.json'), 'utf8'),
     ) as { parameters: Array<{ longName: string; associatedCommands: string[] }> };
-    for (const flag of ['--hydrate', '--no-hydrate', '--no-post-create', '--refresh', '--remove']) {
+    for (const flag of [
+      '--hydrate',
+      '--no-hydrate',
+      '--no-pre-create',
+      '--no-post-create',
+      '--refresh',
+      '--remove',
+    ]) {
       expect(stdout, flag).toContain(`  ${flag} `);
       expect(
         commandLine.parameters.some((p) => p.longName === flag),
@@ -204,6 +211,8 @@ describe('cli contract (in-process, no build required)', () => {
     [['remove', 'x', '--hydrate'], '--hydrate is valid only for create'],
     [['remove', 'x', '--no-post-create'], '--no-post-create is valid only for create'],
     [['list', '--no-post-create'], '--no-post-create is not valid for list'],
+    [['remove', 'x', '--no-pre-create'], '--no-pre-create is valid only for create'],
+    [['list', '--no-pre-create'], '--no-pre-create is not valid for list'],
     [
       ['create', 'x', '--hydrate', '--no-hydrate'],
       '--hydrate and --no-hydrate are mutually exclusive',
@@ -418,6 +427,54 @@ describe('cli contract (in-process, no build required)', () => {
       );
       expect(result.status).toBe(1);
       expect(result.stdout).toContain('not a git worktree');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('a failing pre-create check exits 1 with nothing created; --no-pre-create skips it', () => {
+    const tmp = realTmpDir('worktree-cli-');
+    try {
+      const repo = path.join(tmp, 'demo');
+      initRepo(repo);
+      const options = path.join(repo, 'common', 'config', 'rush-plugins');
+      fs.mkdirSync(options, { recursive: true });
+      fs.writeFileSync(
+        path.join(options, 'rush-worktree-plugin.json'),
+        JSON.stringify({
+          preCreate: {
+            command: [process.execPath, '-e', "console.error('token rejected'); process.exit(4)"],
+          },
+        }),
+      );
+      const worktreePath = path.join(tmp, '.worktrees', 'demo', 'feat/checked');
+
+      const failed = runCliInProcess(
+        ['create', 'feat/checked', '--no-install', '--no-warm-claude', '--json'],
+        repo,
+      );
+      expect(failed.status).toBe(1);
+      const report = JSON.parse(failed.stdout) as {
+        ok: boolean;
+        stages: Array<{ name: string; ok: boolean; detail: string }>;
+        preCreate: { command: string[]; log: string; status: number };
+      };
+      expect(report.ok).toBe(false);
+      expect(report.stages.map((s) => s.name)).toEqual(['pre-create']);
+      expect(report.stages[0]!.detail).toContain('token rejected');
+      expect(report.preCreate.status).toBe(4);
+      expect(report.preCreate.log).toBe(
+        path.join(repo, 'common', 'temp', 'rush-worktree-plugin', 'pre-create', 'feat~checked.log'),
+      );
+      expect(fs.existsSync(worktreePath)).toBe(false);
+
+      const skipped = runCliInProcess(
+        ['create', 'feat/checked', '--no-install', '--no-warm-claude', '--no-pre-create'],
+        repo,
+      );
+      expect(skipped.status).toBe(0);
+      expect(skipped.stdout).not.toContain('pre-create');
+      expect(fs.existsSync(path.join(worktreePath, 'rush.json'))).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

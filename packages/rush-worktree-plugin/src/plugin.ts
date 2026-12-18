@@ -37,6 +37,7 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
     '--no-share-store',
     '--hydrate',
     '--no-hydrate',
+    '--no-pre-create',
     '--no-post-create',
     '--layout',
     '--json',

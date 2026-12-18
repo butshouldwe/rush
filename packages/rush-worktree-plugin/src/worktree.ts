@@ -39,6 +39,7 @@ import {
   type SharedFolder,
 } from './install.js';
 import { runPostCreate, type PostCreateReport } from './postCreate.js';
+import { runPreCreate, type PreCreateReport, type PreCreateSubject } from './preCreate.js';
 import {
   loadPluginOptions,
   PLUGIN_OPTIONS_FILE,
@@ -141,6 +142,9 @@ export interface CreateOptions {
   /** Starts a background refresh of the template (tests). Default: a
    * detached run of this package's bin. */
   spawnRefresh?: SpawnRefresh;
+  /** Run `preCreate.command` from the options file. Default true;
+   * `--no-pre-create` turns it off for one run. */
+  preCreate?: boolean;
   /** Run `postCreate.command` from the options file. Default true;
    * `--no-post-create` turns it off for one run. */
   postCreate?: boolean;
@@ -177,6 +181,9 @@ export interface CreateResult {
   /** Where the install's complete output went and, when it failed, why
    * (`failure.class`) and what to do. Absent when no install ran. */
   install?: InstallReport;
+  /** What the pre-create check was, its exit status and its log. Absent
+   * when none is configured, or it did not run. */
+  preCreate?: PreCreateReport;
   /** What the post-create command was, its exit status and its log. Absent
    * when none is configured, or it did not run. */
   postCreate?: PostCreateReport;
@@ -509,6 +516,27 @@ function clearedClauses(blocking: { removed: string[]; kept: string[] }): string
 }
 
 /**
+ * The pre-create stage, when the options file names a check and the caller
+ * did not pass --no-pre-create (see preCreate.ts). Both create paths call it
+ * after their read-only refusals and before their first write. Returns
+ * whether the create may go on.
+ */
+function preCreateStage(
+  context: CreateContext,
+  subject: PreCreateSubject,
+  exec: ProcessRunner,
+): boolean {
+  const { from, worktreePath, options, pluginOptions, result, stage } = context;
+  const { command, timeoutSeconds } = pluginOptions.preCreate;
+  if (command === undefined || options.preCreate === false) return true;
+  return stage('pre-create', () => {
+    const run = runPreCreate(from, subject, worktreePath, command, timeoutSeconds, exec);
+    result.preCreate = run.report;
+    return run.outcome;
+  });
+}
+
+/**
  * The git-worktree-add stage of a detached create: `git worktree add --detach
  * <path> <oid>` at the commit `--detach` names. It is resolved locally, never
  * fetched, before anything is created, and one that does not resolve is a
@@ -535,9 +563,21 @@ function addDetached(context: CreateContext, target: DetachTarget, exec: Process
     const ignored = checkIgnored(from, worktreePath, exec);
     if (!ignored.ok) return stage('git-worktree-add', () => ignored);
   }
+  // Read-only too, so a path the create refuses never costs the check: one
+  // at another commit, or one that is not this worktree.
+  const existing = pathExists ? classifyExistingDetached(from, worktreePath, oid, exec) : undefined;
+  if (existing !== undefined && !existing.ok) return stage('git-worktree-add', () => existing);
+  if (!preCreateStage(context, { name: target.name, commit: oid }, exec)) return false;
   let sweep: ReturnType<typeof sweepRecycler>;
   const created = stage('git-worktree-add', () => {
-    if (pathExists) {
+    if (existing !== undefined) {
+      // Checked again, as for a branch: a remove may have run during the check.
+      if (!fs.existsSync(worktreePath)) {
+        return {
+          detail: `${worktreePath} was removed while create ran; nothing was converged — run create again`,
+          ok: false,
+        };
+      }
       const outcome = classifyExistingDetached(from, worktreePath, oid, exec);
       result.converged = outcome.ok;
       if (outcome.ok) outcome.detail += noBase;
@@ -564,6 +604,9 @@ function addDetached(context: CreateContext, target: DetachTarget, exec: Process
 /**
  * The whole point of this plugin, in order (RUSH-WORKTREE-PRD §3.1, amended
  * by the 2026-07-23 hardening decisions):
+ * -1. the repository's pre-create check, when the options file names one
+ *     (see preCreate.ts): after the read-only refusals and before the first
+ *     write, so a check that fails leaves nothing fetched or created.
  *  0. resolve the base, new branches only: the upstream remote's default
  *     branch, fetched first, unless --base, --start-point or base.ref says
  *     otherwise (see base.ts).
@@ -664,6 +707,20 @@ export function createWorktree(
       return result;
     }
   }
+  // Read-only too, and decided here so a path create refuses never costs the
+  // pre-create check either.
+  const existing = pathExists ? classifyExisting(from, worktreePath, branch, exec) : undefined;
+  if (existing !== undefined && !existing.ok) {
+    stage('git-worktree-add', () => existing);
+    return result;
+  }
+
+  // Before the first write: resolve-base may fetch, which writes refs, and
+  // every stage after it writes the worktree, the branch or git config. A
+  // check that fails stops the create with nothing fetched or created. A
+  // converge runs it too: it installs and runs postCreate again, which is
+  // what the check guards.
+  if (!preCreateStage(context, { branch }, exec)) return result;
 
   // Only a branch that does not exist yet needs a base, so only then is
   // anything fetched: converging never touches the network.
@@ -728,14 +785,20 @@ export function createWorktree(
 
   let sweep: ReturnType<typeof sweepRecycler>;
   const created = stage('git-worktree-add', () => {
-    if (pathExists) {
-      const outcome = classifyExisting(from, worktreePath, branch, exec);
-      result.converged = outcome.ok;
-      if (outcome.ok) {
-        outcome.detail += notReapplied.join('');
-        outcome.detail += recordMissingBase(from, branch, convergeBase, pluginOptions, exec);
+    if (existing !== undefined) {
+      // Checked again: the pre-create check may have run for a minute, and a
+      // remove running at the same time may have taken the worktree.
+      if (!fs.existsSync(worktreePath)) {
+        return {
+          detail: `${worktreePath} was removed while create ran; nothing was converged — run create again`,
+          ok: false,
+        };
       }
-      return outcome;
+      const still = classifyExisting(from, worktreePath, branch, exec);
+      if (!still.ok) return still;
+      result.converged = true;
+      const base = recordMissingBase(from, branch, convergeBase, pluginOptions, exec);
+      return { detail: `${existing.detail}${notReapplied.join('')}${base}`, ok: true };
     }
     // A worktree dir deleted by hand (rm -rf, no `git worktree remove`)
     // stays registered and blocks re-adding. Only the registrations that

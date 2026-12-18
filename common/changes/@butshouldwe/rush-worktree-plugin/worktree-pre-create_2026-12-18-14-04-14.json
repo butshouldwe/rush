@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "New option preCreate.command: a check create runs in the source checkout before it fetches or creates anything, so a create that cannot succeed (a registry token that has expired, a VPN that is down) stops with nothing left behind, instead of failing at the install after a branch and a worktree exist. It is an argument array run with no shell, like postCreate.command, and gets the branch and the worktree path as WORKTREE_RUSH_BRANCH and WORKTREE_RUSH_PATH. A detached create runs it too, before git worktree add --detach, with WORKTREE_RUSH_NAME and WORKTREE_RUSH_COMMIT in place of the branch. A non-zero exit or preCreate.timeoutSeconds (default 60) fails the create with the last lines of its log, written per branch to common/temp/rush-worktree-plugin/pre-create/ in the source checkout. A create that converges checks the worktree again after the check, so a remove that ran meanwhile is reported rather than converged on. --no-pre-create skips it for one create.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}

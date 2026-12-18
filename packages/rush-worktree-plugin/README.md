@@ -87,6 +87,7 @@ Optional. One plain-JSON file (no comments) at
     "copySettingsLocal": false
   },
   "hydrate": { "enabled": true, "refresh": "background" },
+  "preCreate": { "command": ["node", "scripts/check-registry.mjs"] },
   "postCreate": { "command": ["node", "scripts/worktree-setup.mjs", "--quiet"] }
 }
 ```
@@ -104,6 +105,8 @@ Optional. One plain-JSON file (no comments) at
 | `hydrate.refresh` | `background`: a create that finds the template missing, built with another Rush, pnpm or Node, or on another lockfile refreshes it after its own install, detached · `manual`: only `rush worktree-template --refresh` does | `background` |
 | `install.timeoutSeconds` | `1`–`86400`: stop `rush install`, with every process it started, after this long ([When the install fails](#when-the-install-fails)) | `1200` |
 | `install.hints` | a sentence per failure class (`timeout`, `store-path`, `lockfile`, `registry-auth`, `trust`, `release-age`, `store`, `network`, `unknown`), at most 500 characters, added to that class's remedy: say how *this* repository renews a token or reaches its registry | `{}`: none |
+| `preCreate.command` | the program, then each argument as its own string (1 to 64 strings), run in the source checkout before the create fetches or creates anything; a failure stops the create ([A check before create](#a-check-before-create)); `--no-pre-create` skips it for one create | unset: nothing runs |
+| `preCreate.timeoutSeconds` | `1`–`86400`: stop the check, with every process it started, after this long | `60` |
 | `postCreate.command` | the program, then each argument as its own string (1 to 64 strings), run in every worktree after the other stages ([A command after create](#a-command-after-create)); `--no-post-create` skips it for one create | unset: nothing runs |
 | `postCreate.timeoutSeconds` | `1`–`86400`: stop the command, with every process it started, after this long | `600` |
 | `share.pnpmStore` | the folder every worktree's `common/temp/pnpm-store` links to: an absolute path, one relative to the main checkout, or one starting with `~/` (the home folder) ([Sharing folders outside the checkout](#sharing-folders-outside-the-checkout)) | unset: the main checkout's `common/temp/pnpm-store` |
@@ -220,6 +223,10 @@ The worktree lands at the configured layout's path:
 or `<repo>/.worktrees/<branch>` with `layout: "in-repo"`. Stages, each
 timed and reported:
 
+0. **pre-create** — with `preCreate.command` only: runs that check in the
+   source checkout before anything is fetched or created. A failure stops
+   the create with nothing left behind
+   ([A check before create](#a-check-before-create)).
 1. **resolve-base** — new branches only: resolves the base to one commit,
    fetching first as described above. The detail names the ref, the commit
    and whether it was fetched, fresh, offline, or a warning fallback.
@@ -602,6 +609,87 @@ branch on the class instead of parsing text. After a `store` retry,
 second run completed as `ok`; `install.failure` is then the second run's.
 `rush worktree-template --refresh` reports its own install the same way.
 
+### A check before create
+
+`preCreate.command` names a check for create to run before it fetches or
+creates anything, so a create that cannot succeed stops while nothing
+exists yet: a registry token that has expired, a VPN that is down, a tool
+missing from `PATH`. Without one, such a create fetches, makes the branch
+and the worktree, and only then fails, at the install.
+
+```json
+{ "preCreate": { "command": ["node", "scripts/check-registry.mjs"], "timeoutSeconds": 30 } }
+```
+
+```js
+// scripts/check-registry.mjs: exit non-zero when the registry turns the token away.
+const registry = 'https://npm.example.com/';
+const token = process.env.NPM_TOKEN;
+if (!token) {
+  console.error('NPM_TOKEN is not set: sign in to the registry, then create again');
+  process.exit(1);
+}
+// The request `npm whoami` makes.
+const response = await fetch(`${registry.replace(/\/?$/, '')}/-/whoami`, {
+  headers: { authorization: `Bearer ${token}` },
+  signal: AbortSignal.timeout(10_000),
+});
+if (!response.ok) {
+  console.error(`${registry} answered ${response.status}: renew the token, then create again`);
+  process.exit(1);
+}
+```
+
+It is the first stage, and it runs in the source checkout, since the
+worktree does not exist yet. It comes after the checks that only read (the
+branch name, `--start-point`, an `in-repo` path the repository does not
+ignore, a path that holds something other than this branch's worktree), so
+a create refused for those never runs it. It comes before `resolve-base`,
+whose fetch writes refs, and before every stage that writes. `--base` is
+resolved after it, because resolving it can fetch: a `--base` that does not
+exist is reported once the check has passed. A converge runs the check too:
+it installs and runs `postCreate.command` again, which is what the check
+guards. A detached create runs it as well, after `--detach` resolves and the
+same path checks pass, and before `git worktree add --detach`.
+
+The command starts as `postCreate.command` does: from its argument array,
+with no shell. A relative program path resolves against the source
+checkout; a bare name is looked up on `PATH`. On top of the environment
+create runs in, it gets:
+
+| Variable | Value |
+| --- | --- |
+| `WORKTREE_RUSH_BRANCH` | the branch the create is for; set only for a branch |
+| `WORKTREE_RUSH_NAME` | a detached worktree's `--name`; set only for a detached create |
+| `WORKTREE_RUSH_COMMIT` | the full object id a detached worktree checks out; set with `WORKTREE_RUSH_NAME` |
+| `WORKTREE_RUSH_PATH` | the worktree's path, which a new create has not made yet |
+
+Neither starts with `RUSH_`: Rush stops with an error when it finds a
+`RUSH_` variable it does not know, so a check that runs `rush` would fail
+on them.
+
+The output goes to `common/temp/rush-worktree-plugin/pre-create/<branch>.log`
+in the source checkout, with each `/` of the branch written as `~`
+(`feat/x` logs to `feat~x.log`; no branch name holds a `~`). A name over
+200 bytes keeps its start and ends in a hash of the whole branch, so it
+stays under the file-name limit and apart from every other branch's. The
+log is
+mode `0600` and started over on every run. There is one per branch, so
+creates of different branches running at once never write to the same
+file; two creates of the *same* branch at once share it. A detached
+create's log is `pre-create/detached/<name>.log`, apart from the branches',
+whose names share the layout path with it. Rush repositories
+ignore `common/temp`. In another repository, ignore it too, or the log
+shows up in `git status`.
+
+A check that exits non-zero, cannot start, or is still running after
+`preCreate.timeoutSeconds` (default `60`; stopped together with every
+process it started) fails the stage: the create exits 1 with nothing
+fetched or created, and the detail quotes the last lines of output and the
+log's path. `--no-pre-create` skips the check for one create. With
+`--json`, the report carries `preCreate.command`, `preCreate.status` (the
+exit status) and `preCreate.log`.
+
 ### A command after create
 
 `postCreate.command` names a command for every worktree to run once it
@@ -954,9 +1042,9 @@ Best-effort, honestly labeled:
   front on every platform.
 - Hook wiring needs the `node -e` import-guard form (above) — the POSIX `sh`
   snippet does not run under cmd.exe.
-- `postCreate.command` starts the same way, from an argument array: name an
-  `.exe` (or a script's interpreter, such as `node`) as its program, not a
-  `.cmd` or `.bat` file.
+- `preCreate.command` and `postCreate.command` start the same way, from an
+  argument array: name an `.exe` (or a script's interpreter, such as
+  `node`) as the program, not a `.cmd` or `.bat` file.
 
 ## Requirements
 
