@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Git } from './git.js';
 import { TestRepo } from './testRepo.js';
@@ -26,11 +27,29 @@ const GIT_ENV: Readonly<Record<string, string>> = {
   GIT_CONFIG_VALUE_0: 'false',
 };
 
+/** Points every git child at an empty global config with `GIT_ENV`. Returns the undo. */
+function isolateGitConfig(): () => void {
+  const configDir = realTmpDir('rush-oxfmt-gitconfig-');
+  const globalConfig = path.join(configDir, 'config');
+  fs.writeFileSync(globalConfig, '');
+  const saved = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries({ ...GIT_ENV, GIT_CONFIG_GLOBAL: globalConfig })) {
+    saved.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+  return () => {
+    for (const [key, value] of saved) {
+      if (value === undefined) Reflect.deleteProperty(process.env, key);
+      else process.env[key] = value;
+    }
+    fs.rmSync(configDir, { recursive: true, force: true });
+  };
+}
+
 describe('working-tree diffs on one stat thread (real git)', () => {
   let repo: TestRepo;
   let base: string;
-  let configDir: string;
-  const savedEnv = new Map<string, string | undefined>();
+  let restoreConfig: () => void;
 
   const runGit = (args: readonly string[], extraEnv: NodeJS.ProcessEnv = {}): ProcessResult => {
     const result = spawnSync('git', args, {
@@ -79,13 +98,7 @@ describe('working-tree diffs on one stat thread (real git)', () => {
   };
 
   beforeAll(() => {
-    configDir = realTmpDir('rush-oxfmt-gitconfig-');
-    const globalConfig = path.join(configDir, 'config');
-    fs.writeFileSync(globalConfig, '');
-    for (const [key, value] of Object.entries({ ...GIT_ENV, GIT_CONFIG_GLOBAL: globalConfig })) {
-      savedEnv.set(key, process.env[key]);
-      process.env[key] = value;
-    }
+    restoreConfig = isolateGitConfig();
     repo = TestRepo.init();
     for (let i = 0; i < TRACKED; i++) {
       repo.write(`pkg-${i % 40}/f${i}.ts`, `export const v${i} = ${i};\n`);
@@ -121,11 +134,7 @@ describe('working-tree diffs on one stat thread (real git)', () => {
 
   afterAll(() => {
     repo.dispose();
-    fs.rmSync(configDir, { recursive: true, force: true });
-    for (const [key, value] of savedEnv) {
-      if (value === undefined) Reflect.deleteProperty(process.env, key);
-      else process.env[key] = value;
-    }
+    restoreConfig();
   });
 
   it('runs git’s threaded preload by default on this fixture, and not with the flag', () => {
@@ -192,5 +201,155 @@ describe('working-tree diffs on one stat thread (real git)', () => {
     }
     // Literal: `pkg-1/*` is a file name, not a glob over pkg-1's unstaged f1.ts.
     expect(git.unstagedPaths(['pkg-1/*', 'pkg-1/f*.ts'])).toEqual(new Set());
+  });
+});
+
+/** Real git through the plugin's process seam, in the caller's environment. */
+const realGit: ProcessRunner = (bin, args, { cwd, input }) => {
+  const result = spawnSync(bin, args, { cwd, input });
+  return {
+    status: result.status,
+    stdout: result.stdout ?? Buffer.alloc(0),
+    stderr: result.stderr ?? Buffer.alloc(0),
+    error: result.error,
+  };
+};
+
+// Failure class: the changed scope reads a file's blob at the merge base. In a partial clone that
+// blob may be missing, and git before 2.53.0 can crash fetching it (git commit 56d388e6ad9e, "diff:
+// avoid segfault with freed entries"). The scope must still give porcelain `git diff <base>`'s
+// answer, without reading a blob or writing the index.
+describe('changed files without reading a blob (real git)', () => {
+  const BASE: Readonly<Record<string, string>> = {
+    '.gitattributes': 'crlf.ts text eol=crlf\n',
+    'crlf.ts': 'export const crlf = 1;\r\n',
+    'edited.ts': 'export const edited = 1;\n',
+    'mode.ts': 'export const mode = 1;\n',
+    'reverted.ts': 'export const reverted = 1;\n',
+    'same.ts': 'export const same = 1;\n',
+    'touched-edited.ts': 'export const touchedEdited = 1;\n',
+    'worktree.ts': 'export const worktree = 1;\n',
+  };
+  /**
+   * Left out: same.ts, crlf.ts and .gitattributes changed only their stat data, and reverted.ts
+   * is back to its base content. crlf.ts matches its blob only after end-of-line conversion.
+   */
+  const CHANGED = [
+    'added.ts',
+    'edited.ts',
+    'intent.ts',
+    'mode.ts',
+    'touched-edited.ts',
+    'worktree.ts',
+  ];
+  const dirs: string[] = [];
+  let restoreConfig: () => void;
+
+  beforeAll(() => {
+    restoreConfig = isolateGitConfig();
+  });
+
+  afterAll(() => {
+    for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+    restoreConfig();
+  });
+
+  /** A base commit and a branch commit on top. Returns the base. */
+  const commitHistory = (repo: TestRepo): string => {
+    for (const [file, content] of Object.entries(BASE)) repo.write(file, content);
+    repo.commitAll('base');
+    const base = repo.git('rev-parse', 'HEAD').trim();
+    repo.write('edited.ts', 'export const edited = 2;\n');
+    repo.write('touched-edited.ts', 'export const touchedEdited = 2;\n');
+    repo.write('reverted.ts', 'export const reverted = 2;\n');
+    repo.write('added.ts', 'export const added = 1;\n');
+    repo.commitAll('branch');
+    return base;
+  };
+
+  /**
+   * Uncommitted: one edit, one file put back to its base content, one mode change, one
+   * intent-to-add file, and new stat data on every tracked file, as a checkout or a build that
+   * rewrites files unchanged leaves them.
+   */
+  const dirtyWorktree = (repo: TestRepo): void => {
+    repo.write('worktree.ts', 'export const worktree = 2;\n');
+    repo.write('reverted.ts', BASE['reverted.ts']!);
+    fs.chmodSync(path.join(repo.root, 'mode.ts'), 0o755);
+    repo.write('intent.ts', 'export const intent = 1;\n');
+    repo.git('add', '-N', 'intent.ts');
+    const later = new Date(Date.now() + 60_000);
+    for (const file of repo
+      .git('ls-files', '-z')
+      .split('\0')
+      .filter((f) => f.length > 0)) {
+      fs.utimesSync(path.join(repo.root, file), later, later);
+    }
+  };
+
+  const changed = (repo: TestRepo, base: string): string[] =>
+    new Git(realGit, repo.root)
+      .changedEntries(base)
+      .map((entry) => entry.path)
+      .toSorted();
+
+  const porcelain = (repo: TestRepo, base: string): ProcessResult =>
+    realGit(
+      'git',
+      ['diff', '--name-only', '-z', '--relative', '--no-renames', '--diff-filter=AM', base, '--'],
+      { cwd: repo.root },
+    );
+
+  it('reports what porcelain git diff reports, and leaves the index as it was', () => {
+    const repo = TestRepo.init();
+    dirs.push(repo.root);
+    const base = commitHistory(repo);
+    dirtyWorktree(repo);
+    const indexFile = path.join(repo.root, '.git', 'index');
+    const index = fs.readFileSync(indexFile);
+
+    expect(changed(repo, base)).toEqual(CHANGED);
+    // Porcelain rewrites the index when it drops a stat-only change. A check must not.
+    expect(fs.readFileSync(indexFile).equals(index)).toBe(true);
+
+    // Last, because it rewrites the index: porcelain's own answer on the same tree.
+    const out = porcelain(repo, base);
+    expect(out.status).toBe(0);
+    expect(
+      out.stdout
+        .toString('utf8')
+        .split('\0')
+        .filter((f) => f.length > 0)
+        .toSorted(),
+    ).toEqual(CHANGED);
+  });
+
+  it('needs no blob from the promisor remote of a partial clone', () => {
+    const server = TestRepo.init();
+    const gone = `${server.root}-gone`;
+    dirs.push(server.root, gone);
+    const base = commitHistory(server);
+    server.git('config', 'uploadpack.allowFilter', 'true');
+    server.git('config', 'uploadpack.allowAnySHA1InWant', 'true');
+    const parent = realTmpDir('rush-oxfmt-partial-');
+    dirs.push(parent);
+    const client = new TestRepo(path.join(parent, 'client'));
+    const clone = realGit(
+      'git',
+      ['clone', '-q', '--filter=blob:none', pathToFileURL(server.root).href, client.root],
+      { cwd: parent },
+    );
+    expect(clone.status, clone.stderr.toString('utf8')).toBe(0);
+    dirtyWorktree(client);
+    // With the remote gone, a blob the clone lacks can no longer be fetched.
+    fs.renameSync(server.root, gone);
+
+    expect(changed(client, base)).toEqual(CHANGED);
+
+    // The fixture's trip state: porcelain needs base blobs the clone lacks, the fetch that crashes
+    // git before 2.53.0. Here it fails cleanly, because the remote is gone.
+    const out = porcelain(client, base);
+    expect(out.status).not.toBe(0);
+    expect(out.stderr.toString('utf8')).toMatch(/promisor remote/);
   });
 });

@@ -116,12 +116,24 @@ export class Git {
     return unstaged;
   }
 
-  /** Files that differ between the working tree and `base`, added or modified. */
+  /**
+   * Files that differ between the working tree and `base`, added or modified.
+   *
+   * Plumbing `git diff-index`, not porcelain `git diff`. To leave out a file whose stat data
+   * changed but whose content did not, porcelain reads that file's blob at `base`
+   * (`diff.autoRefreshIndex`, git-config(1)). In a partial clone the blob may be missing, and
+   * git before 2.53.0 can crash fetching it (git commit 56d388e6ad9e, "diff: avoid segfault with
+   * freed entries"). `diff-index` reads no file content (git-diff-index(1)): it reports such a
+   * file as modified, with an all-zero new object id. Hashing the working-tree copy and dropping
+   * it when it still matches `base` gives porcelain's answer without reading any blob, so a
+   * partial clone fetches nothing, and without writing the index.
+   */
   changedEntries(base: string): IndexEntry[] {
-    return parseRawDiff(
+    const unhashed: Unhashed[] = [];
+    const entries = parseRawDiff(
       this.run([
         ...ONE_STAT_THREAD,
-        'diff',
+        'diff-index',
         '--raw',
         '-z',
         '--relative',
@@ -131,7 +143,31 @@ export class Git {
         base,
         '--',
       ]),
+      unhashed,
     );
+    if (unhashed.length === 0) return entries;
+    const oids = this.hashFiles(unhashed.map(({ index }) => entries[index]!.path));
+    const unchanged = new Set(
+      unhashed.filter((candidate, i) => oids[i] === candidate.baseOid).map(({ index }) => index),
+    );
+    return unchanged.size === 0 ? entries : entries.filter((_, i) => !unchanged.has(i));
+  }
+
+  /**
+   * The blob id `git add` would give each working-tree file, with the clean filters and
+   * end-of-line conversion its attributes choose (git-hash-object(1)). Writes no object.
+   */
+  hashFiles(paths: readonly string[]): string[] {
+    const oids: string[] = [];
+    for (const chunk of chunkArgs(paths)) {
+      oids.push(...splitLines(this.run(['hash-object', '--', ...chunk])));
+    }
+    if (oids.length !== paths.length) {
+      throw new OxfmtPluginError(
+        `git hash-object returned ${oids.length} object id(s) for ${paths.length} file(s).`,
+      );
+    }
+    return oids;
   }
 
   /** Tracked regular files plus untracked files that git does not ignore. */
@@ -263,20 +299,52 @@ export function splitNul(buffer: Buffer): string[] {
     .filter((part) => part.length > 0);
 }
 
+function splitLines(buffer: Buffer): string[] {
+  return buffer
+    .toString('utf8')
+    .split('\n')
+    .filter((line) => line.length > 0);
+}
+
+/** An object id of zeros: git has not hashed that side (git-diff-index(1)). */
+const NULL_OID = /^0+$/;
+
+/** A modification git reported without hashing the working-tree side: entry `index`, base blob. */
+interface Unhashed {
+  index: number;
+  baseOid: string;
+}
+
 /**
- * Parse `git diff --raw -z --no-renames`: each record is
+ * Parse `git diff --raw -z --no-renames` (or `diff-index`): each record is
  * `:<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0`.
  * Entries that are not regular files on the new side are dropped.
+ *
+ * With `unhashed`, also collects each modification whose new side is an all-zero object id and
+ * whose mode did not change. An addition or a mode change is a change whatever the bytes are, so
+ * git's own check keeps those without reading them (`diff_filespec_check_stat_unmatch`, diff.c).
  */
-export function parseRawDiff(buffer: Buffer): IndexEntry[] {
+export function parseRawDiff(buffer: Buffer, unhashed?: Unhashed[]): IndexEntry[] {
   const parts = buffer.toString('utf8').split('\0');
   const entries: IndexEntry[] = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const header = parts[i]!;
     const path = parts[i + 1]!;
     if (!header.startsWith(':')) continue;
-    const [, newMode, , newOid] = header.slice(1).split(' ');
+    const fields = header.slice(1).split(' ');
+    const newMode = fields[1];
+    const newOid = fields[3];
     if (!newMode || !newOid || !REGULAR_FILE_MODES.has(newMode)) continue;
+    const baseOid = fields[2];
+    if (
+      unhashed &&
+      baseOid &&
+      fields[4] === 'M' &&
+      fields[0] === newMode &&
+      NULL_OID.test(newOid)
+    ) {
+      unhashed.push({ index: entries.length, baseOid });
+    }
     entries.push({ path, mode: newMode, oid: newOid });
   }
   return entries;

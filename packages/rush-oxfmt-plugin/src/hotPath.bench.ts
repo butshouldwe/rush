@@ -63,7 +63,7 @@ const fakeExec: ProcessRunner = (bin, args) => {
   if (args[0] === 'rev-parse') return ok('true\n');
   if (args[0] === 'merge-base') return ok(`${OID}\n`);
   if (args[0] === 'ls-files') return args.includes('--others') ? ok() : ok(lsFiles);
-  if (args.includes('diff')) return ok(rawDiff);
+  if (args.includes('diff') || args.includes('diff-index')) return ok(rawDiff);
   throw new Error(`unexpected process: ${bin} ${args.join(' ')}`);
 };
 

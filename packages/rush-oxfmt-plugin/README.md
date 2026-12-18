@@ -61,7 +61,7 @@ Error: #/commands/0/commandKind
 | Rush | 5.172.0 or later. This is the first release with `globalPlugin` commands. |
 | Node.js | 22 or later |
 | oxfmt | `>=0.67.0 <1`, a peer dependency: you choose the version |
-| git | any version that supports `git diff -z` and `git ls-files -z` |
+| git | any version that supports `git diff -z`, `git diff-index -z` and `git ls-files -z` |
 
 The tests run against oxfmt 0.67.0 and 0.82.0. The end-to-end suite runs at Rush 5.172.0
 and at the testbed's own Rush version.
@@ -268,8 +268,13 @@ with exit 1 rather than the configuration exit code 2.
   from its index blob and written back to the index only. To tell the two apart, git
   compares only the staged files with the working tree, so a commit's cost follows what it
   stages, not the size of the tree.
-- **Changed:** `git diff <merge-base>` against the working tree, additions and
-  modifications to tracked files. Untracked files are not included; stage them first.
+- **Changed:** `git diff-index <merge-base>` against the working tree, additions and
+  modifications to tracked files. Untracked files are not included; stage them first. A
+  file whose stat data changed but whose content did not, as after a checkout or a build
+  that rewrites files unchanged, is left out, as `git diff` leaves it out. The plugin
+  decides that by hashing the working-tree copy, so it reads no blob at the merge base: a
+  partial clone fetches nothing, and git before 2.53.0 does not crash fetching it. The
+  check does not write the index.
 - Paths are relative to the folder holding `rush.json`, which may sit below the git root.
   Files outside it are not touched.
 - oxfmt decides which file types it supports and which files its ignore rules exclude.
