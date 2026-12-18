@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "share-store-and-cache can link new worktrees, and the template, to a pnpm store or build cache kept outside every checkout: name it as share.pnpmStore or share.buildCache in the options file, as an absolute path, one relative to the main checkout, or one starting with ~/ for the home folder of whoever runs it. Without the setting, worktrees link to the main checkout's folders as before. The stage detail names each target the options file set, and the --json report lists every shared folder with its target and what happened. A worktree whose folder already links somewhere else is left as is and reported as linked elsewhere, with advice to relink it only when a share setting names that folder. A template made before the setting changed keeps its links, because its install was made against that store; its refresh and the hydration skip say to rebuild it.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin",
+  "email": "chief@butshouldwe.com"
+}
