@@ -2,6 +2,18 @@
   "name": "@butshouldwe/rush-oxfmt-plugin",
   "entries": [
     {
+      "version": "0.4.1",
+      "tag": "@butshouldwe/rush-oxfmt-plugin_v0.4.1",
+      "date": "Fri, 18 Dec 2026 22:38:55 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "`--changed` no longer crashes git before 2.53.0 in a partial clone. The changed scope asked porcelain `git diff <merge-base>`, which reads a file's blob at the merge base to leave out a file whose stat data changed but whose content did not. In a blobless clone that blob is missing, and git before 2.53.0 can segfault fetching it (git commit 56d388e6ad9e), so the run failed with `git diff failed (exit signal)`. The scope now uses `git diff-index` and hashes those files itself: the same files as before, no blob read, nothing fetched, and the index is not written."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.4.0",
       "tag": "@butshouldwe/rush-oxfmt-plugin_v0.4.0",
       "date": "Fri, 18 Dec 2026 14:43:35 GMT",
