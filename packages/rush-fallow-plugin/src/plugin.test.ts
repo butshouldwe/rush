@@ -8,9 +8,20 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 
 vi.mock('./loadRun.js', () => ({ loadRun: vi.fn() }));
 
-import { REPORT_OPTIONS, type run } from './cliMain.js';
+// Wrapped, not replaced, so one test can run the real scan with a fake engine and see what each
+// fallow run is given. The other tests stop at `run` and never reach it.
+vi.mock('./scan.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./scan.js')>();
+  return { ...actual, scanPooled: vi.fn(actual.scanPooled) };
+});
+
+import { REPORT_OPTIONS, run } from './cliMain.js';
+import type { NativeEngine } from './engine.js';
 import { loadRun } from './loadRun.js';
 import RushFallowPlugin, { PARAMETERS, VERB_ARGS, type CommandName } from './plugin.js';
+import { scanPooled, type AsyncProcessRunner, type ProcessRunner, type RunWatch } from './scan.js';
+import { noRepoConfig } from './testing/fallowConfig.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distPlugin = path.join(pkgDir, 'dist', 'plugin.cjs');
@@ -197,6 +208,76 @@ describe('RushFallowPlugin', () => {
         );
         expect(failure, name).toBeInstanceOf(AlreadyReportedError);
         expect(process.exitCode, name).toBe(code);
+      }
+    },
+  );
+});
+
+const gitHead: ProcessRunner = () => ({ status: 0, stdout: 'abc123\n', stderr: '' });
+
+// Until command-line.json declared it, Rush refused --stall-timeout before the plugin ran (0.6.0
+// and 0.6.1). This follows the value from Rush's parsed parameter, through the plugin and the real
+// `run` and pooled scan, to the watch on each fallow run.
+describe('--stall-timeout given to Rush', () => {
+  const STUB_ENGINE: NativeEngine = {
+    command: 'fallow',
+    prefixArgs: [],
+    verification: 'verified',
+  };
+  const COMBINED = JSON.stringify({
+    kind: 'combined',
+    schema_version: 16,
+    check: { total_issues: 0 },
+  });
+  const DEAD_CODE = JSON.stringify({ kind: 'dead-code', schema_version: 13, total_issues: 0 });
+
+  it.each([
+    ['60', { stallMs: 60_000 }],
+    ['0', undefined],
+  ] as const)(
+    '--stall-timeout %s reaches the stall watch of every fallow run',
+    async (seconds, watch) => {
+      const repoRoot = realTmpDir('fallow-plugin-stall-');
+      try {
+        const projectDir = path.join(repoRoot, 'apps', 'web');
+        fs.mkdirSync(projectDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(repoRoot, 'rush.json'),
+          JSON.stringify({ projects: [{ packageName: 'web-app', projectFolder: 'apps/web' }] }),
+        );
+        const runs: Array<{ pass: string; watch: RunWatch | undefined }> = [];
+        const exec: AsyncProcessRunner = async (_command, args, cwd, _timeoutMs, given) => {
+          let pass = args.join(' ');
+          if (args.includes('--config')) pass = 'root';
+          else if (cwd === projectDir) pass = 'project';
+          runs.push({ pass, watch: given });
+          const stdout = args[0] === 'dead-code' ? DEAD_CODE : COMBINED;
+          return noRepoConfig(args) ?? { status: 0, stdout, stderr: '' };
+        };
+        const actual = await vi.importActual<typeof import('./scan.js')>('./scan.js');
+        vi.mocked(scanPooled).mockImplementationOnce((repo, plan, pool) =>
+          actual.scanPooled(repo, plan, { ...pool, engine: STUB_ENGINE, exec, gitExec: gitHead }),
+        );
+        vi.mocked(loadRun).mockResolvedValue(run);
+        const stderr: string[] = [];
+        vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+        vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+          stderr.push(String(chunk));
+          return true;
+        });
+
+        const handler = applyPlugin(repoRoot).get('fallow-report')!;
+        const command = fakeCommand({ ...unset('fallow-report'), '--stall-timeout': seconds });
+        const outcome = await handler(command).then(
+          () => 'exit 0',
+          () => `exit ${String(process.exitCode)}: ${stderr.join('')}`,
+        );
+
+        expect(outcome).toBe('exit 0');
+        expect(runs.map(({ pass }) => pass)).toEqual(expect.arrayContaining(['root', 'project']));
+        for (const { pass, watch: given } of runs) expect(given, pass).toEqual(watch);
+      } finally {
+        fs.rmSync(repoRoot, { recursive: true, force: true });
       }
     },
   );
