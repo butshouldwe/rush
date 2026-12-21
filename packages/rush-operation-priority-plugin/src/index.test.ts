@@ -2,13 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { AlreadyReportedError as RushAlreadyReportedError } from '@rushstack/node-core-library';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import RushOperationPriorityPlugin, {
+  ALREADY_REPORTED_ERROR_UUID,
+  AlreadyReportedError,
+  type GlobalCommandLike,
   type OperationPriorityOptions,
   type RushSessionLike,
 } from './index.js';
 import type { ExecutionRecordLike } from './priority.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 type Fn = (...args: any[]) => any;
 interface Tap {
@@ -31,18 +36,29 @@ function hook() {
 }
 
 function session() {
-  const lines = { line: [] as string[], warning: [] as string[] };
+  const lines = { line: [] as string[], warning: [] as string[], error: [] as string[] };
   const runAnyPhasedCommand = hook();
+  const customCommandTaps = new Map<string, Fn>();
   const rushSession: RushSessionLike = {
     getLogger: () => ({
       terminal: {
         writeLine: (text) => lines.line.push(text),
         writeWarningLine: (text) => lines.warning.push(text),
+        writeErrorLine: (text) => lines.error.push(text),
       },
     }),
-    hooks: { runAnyPhasedCommand },
+    hooks: {
+      runAnyPhasedCommand,
+      runGlobalCustomCommand: {
+        for: (name: string) => ({
+          tapPromise: (_plugin, fn) => {
+            customCommandTaps.set(name, fn);
+          },
+        }),
+      },
+    },
   };
-  return { lines, runAnyPhasedCommand, rushSession };
+  return { lines, runAnyPhasedCommand, customCommandTaps, rushSession };
 }
 
 function record(packageName: string, weight = 1): ExecutionRecordLike {
@@ -102,18 +118,26 @@ async function runCommand(
   records: ExecutionRecordLike[],
   sort: (records: ExecutionRecordLike[]) => void = () => {},
   iterationOptions: object = {},
+  graphParallelism?: number,
 ) {
   const { lines, runAnyPhasedCommand, rushSession } = session();
   plugin.apply(rushSession, {
     rushConfigurationJson: rushVersion === undefined ? undefined : { rushVersion },
   });
   // What apply() alone printed: all that a command other than a phased one would show.
-  const atApply = structuredClone(lines);
+  const atApply = { line: [...lines.line], warning: [...lines.warning] };
   const command = { hooks: { onGraphCreatedAsync: hook(), createOperationsAsync: hook() } };
-  const graph = { hooks: { configureIteration: hook(), beforeExecuteIterationAsync: hook() } };
+  const graph = {
+    ...(graphParallelism !== undefined ? { parallelism: graphParallelism } : {}),
+    hooks: { configureIteration: hook(), beforeExecuteIterationAsync: hook() },
+  };
   await Promise.all(runAnyPhasedCommand.taps.map(({ fn }) => fn(command)));
   await createOperations(command.hooks, 'createOperationsAsync', RUSH_TEST);
-  await Promise.all(command.hooks.onGraphCreatedAsync.taps.map(({ fn }) => fn(graph, {})));
+  await Promise.all(
+    command.hooks.onGraphCreatedAsync.taps.map(({ fn }) =>
+      fn(graph, graphParallelism !== undefined ? { parallelism: graphParallelism } : {}),
+    ),
+  );
   const byOperation = new Map(records.map((r) => [{ op: r.name }, r]));
   const [configure] = graph.hooks.configureIteration.taps;
   const [before] = graph.hooks.beforeExecuteIterationAsync.taps;
@@ -155,7 +179,7 @@ async function startCommands(
   plugin.apply(rushSession, {
     rushConfigurationJson: rushVersion === undefined ? undefined : { rushVersion },
   });
-  const atApply = structuredClone(lines);
+  const atApply = { line: [...lines.line], warning: [...lines.warning] };
   const warnings: string[][] = [];
   const results: Array<Awaited<ReturnType<typeof createOperations>>> = [];
   for (const phases of commands) {
@@ -183,10 +207,32 @@ const OFF_BY_VERSION =
   "plugin's contract tests against the new version, then add it to supportedRushVersions in " +
   'common/config/rush-plugins/rush-operation-priority-plugin.json.';
 
+// Failure class: Rush stops recognising the plugin's "already reported" error, so a nonzero exit
+// code from `rush operation-priority` prints a second generic error and becomes exit 1.
+describe('AlreadyReportedError interop (parity pin with @rushstack/node-core-library)', () => {
+  it('is an instance of the real class, through its version-independent TypeUuid check', () => {
+    expect(new AlreadyReportedError()).toBeInstanceOf(RushAlreadyReportedError);
+  });
+
+  it('pins the same type UUID the real class registers', () => {
+    const real = RushAlreadyReportedError.prototype as unknown as Record<symbol, unknown>;
+    expect(real[Symbol.for('TypeUuid.classPrototypeUuid')]).toBe(ALREADY_REPORTED_ERROR_UUID);
+  });
+});
+
 describe('RushOperationPriorityPlugin', () => {
+  const savedExitCode = process.exitCode;
+  const scratchDirs: string[] = [];
+  afterEach(() => {
+    process.exitCode = savedExitCode;
+    for (const dir of scratchDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // Failure class: a repo that leaves the plugin off on purpose, by not listing its Rush version,
   // got "Off: …" on every phased command, `rush build` included. It now says so only where it
-  // would have acted: in a command that runs a phase in the priority table.
+  // would have acted: in a command that runs a phase in the priority or slotWeights table.
   describe.each<CreateOperationsName>(['createOperationsAsync', 'createOperations'])(
     'off only because the Rush version is not listed (hook %s)',
     (name) => {
@@ -199,6 +245,17 @@ describe('RushOperationPriorityPlugin', () => {
         const { warnings, results } = await startCommands(OPTIONS, '5.182.1', [phases], { name });
         expect(warnings).toEqual([expected]);
         for (const { given, operations } of results) expect(operations).toBe(given);
+      });
+
+      it('warns on a phase configured only in slotWeights', async () => {
+        const slotOnlyOptions: OperationPriorityOptions = {
+          supportedRushVersions: [VERSION],
+          slotWeights: { '_phase:build': { a: 3 } },
+        };
+        const { warnings } = await startCommands(slotOnlyOptions, '5.182.1', [RUSH_BUILD], {
+          name,
+        });
+        expect(warnings).toEqual([[OFF_BY_VERSION]]);
       });
 
       it('warns once per command, though Rush creates operations again in watch mode', async () => {
@@ -324,7 +381,7 @@ describe('RushOperationPriorityPlugin', () => {
     const plugin = new RushOperationPriorityPlugin({ ...OPTIONS, supportedRushVersions: [old] });
     const { lines, runAnyPhasedCommand, rushSession } = session();
     plugin.apply(rushSession, { rushConfigurationJson: { rushVersion: old } });
-    expect(lines, 'apply() must print nothing').toEqual({ line: [], warning: [] });
+    expect(lines, 'apply() must print nothing').toEqual({ line: [], warning: [], error: [] });
     const onGraphCreatedAsync = hook();
     const command = { hooks: graph ? { onGraphCreatedAsync } : {} };
     await Promise.all(runAnyPhasedCommand.taps.map(({ fn }) => fn(command)));
@@ -360,6 +417,71 @@ describe('RushOperationPriorityPlugin', () => {
     expect(lines.warning).toEqual([]);
   });
 
+  it('restores decoupled slotWeights clamped at graph.parallelism', async () => {
+    const records = ['a', 'b', 'z'].map((name) => record(name));
+    const options: OperationPriorityOptions = {
+      supportedRushVersions: [VERSION],
+      priorities: { '_phase:test': { a: 300, b: 200 } },
+      slotWeights: { '_phase:test': { a: 3, b: 12, z: 2 } },
+    };
+    let weightsAtSort: unknown[] = [];
+    const { lines } = await runCommand(
+      new RushOperationPriorityPlugin(options),
+      VERSION,
+      records,
+      (rs) => {
+        weightsAtSort = rs.map((r) => r.weight);
+        for (const r of rs) r.criticalPathLength = r.weight as number;
+      },
+      {},
+      8, // maxParallelism = 8 -> b's slotWeight 12 clamps to 8
+    );
+    expect(weightsAtSort).toEqual([300, 200, 1]);
+    expect(records.map((r) => r.weight)).toEqual([3, 8, 2]);
+    expect(lines.line).toEqual(['[operation-priority] Longest first: a (test), b (test)']);
+  });
+
+  it('auto-skips with a concise diagnostic note when graph.parallelism < minParallelism', async () => {
+    const records = ['a', 'b'].map((name) => record(name));
+    const options: OperationPriorityOptions = {
+      supportedRushVersions: [VERSION],
+      minParallelism: 6,
+      priorities: { '_phase:test': { a: 300, b: 200 } },
+      slotWeights: { '_phase:test': { a: 3 } },
+    };
+    const { lines } = await runCommand(
+      new RushOperationPriorityPlugin(options),
+      VERSION,
+      records,
+      () => {},
+      {},
+      4, // laptop -p 4 run
+    );
+    expect(records.map((r) => r.weight)).toEqual([1, 1]);
+    expect(lines.line).toEqual([
+      '[operation-priority] Skipped: parallelism 4 is below minParallelism 6.',
+    ]);
+    expect(lines.warning).toEqual([]);
+  });
+
+  it('stays quiet under minParallelism when no listed operations are in the iteration', async () => {
+    const records = [record('unlisted')];
+    const options: OperationPriorityOptions = {
+      supportedRushVersions: [VERSION],
+      minParallelism: 6,
+      priorities: { '_phase:test': { a: 300 } },
+    };
+    const { lines } = await runCommand(
+      new RushOperationPriorityPlugin(options),
+      VERSION,
+      records,
+      () => {},
+      {},
+      4,
+    );
+    expect(lines).toEqual({ line: [], warning: [], error: [] });
+  });
+
   it('leaves an iteration extension alone, since its queue is already sorted', async () => {
     const records = [record('a')];
     const { lines } = await runCommand(
@@ -370,7 +492,7 @@ describe('RushOperationPriorityPlugin', () => {
       { startedOperations: new Set() },
     );
     expect(records[0]!.weight).toBe(1);
-    expect(lines).toEqual({ line: [], warning: [] });
+    expect(lines).toEqual({ line: [], warning: [], error: [] });
   });
 
   it('warns when Rush did not order the prioritized operations', async () => {
@@ -391,7 +513,74 @@ describe('RushOperationPriorityPlugin', () => {
   it('stays quiet when nothing listed is selected', async () => {
     const plugin = new RushOperationPriorityPlugin(OPTIONS);
     const { lines } = await runCommand(plugin, VERSION, [record('z')]);
-    expect(lines).toEqual({ line: [], warning: [] });
+    expect(lines).toEqual({ line: [], warning: [], error: [] });
+  });
+
+  describe('rush operation-priority globalPlugin hook', () => {
+    function fakeGlobalCommand(values: Record<string, unknown>): GlobalCommandLike & {
+      handled: boolean;
+    } {
+      const cmd = {
+        handled: false,
+        setHandled() {
+          cmd.handled = true;
+        },
+        getCustomParametersByLongName(longName: string) {
+          if (!(longName in values)) throw new Error(`undeclared ${longName}`);
+          const raw = values[longName];
+          return Array.isArray(raw) ? { values: raw as string[] } : { value: raw };
+        },
+      };
+      return cmd;
+    }
+
+    it('runs --validate in-process, marks the command handled, and exits 0 when valid', async () => {
+      const tmp = realTmpDir('rush-op-priority-plugin-');
+      scratchDirs.push(tmp);
+      const { lines, customCommandTaps, rushSession } = session();
+      const plugin = new RushOperationPriorityPlugin({
+        supportedRushVersions: [VERSION],
+        priorities: { '_phase:build': { 'pkg-a': 30 } },
+      });
+      plugin.apply(rushSession, {
+        rushJsonFolder: tmp,
+        rushConfigurationJson: { rushVersion: VERSION },
+        projects: [
+          {
+            packageName: 'pkg-a',
+            projectFolder: path.join(tmp, 'packages/pkg-a'),
+            packageJson: { scripts: { '_phase:build': 'tsdown' } },
+          },
+        ],
+      });
+
+      const cmd = fakeGlobalCommand({ '--validate': true });
+      await expect(customCommandTaps.get('operation-priority')!(cmd)).resolves.toBeUndefined();
+      expect(cmd.handled).toBe(true);
+      expect(lines.line[0]).toContain('[operation-priority] Valid:');
+    });
+
+    it('sets process.exitCode = 2 and throws AlreadyReportedError on validation failure', async () => {
+      const tmp = realTmpDir('rush-op-priority-plugin-');
+      scratchDirs.push(tmp);
+      const { lines, customCommandTaps, rushSession } = session();
+      const plugin = new RushOperationPriorityPlugin({
+        supportedRushVersions: [VERSION],
+        priorities: { '_phase:build': { 'missing-pkg': 30 } },
+      });
+      plugin.apply(rushSession, {
+        rushJsonFolder: tmp,
+        rushConfigurationJson: { rushVersion: VERSION },
+        projects: [],
+      });
+
+      const cmd = fakeGlobalCommand({ '--validate': true });
+      await expect(customCommandTaps.get('operation-priority')!(cmd)).rejects.toBeInstanceOf(
+        RushAlreadyReportedError,
+      );
+      expect(process.exitCode).toBe(2);
+      expect(lines.error.join('\n')).toContain('UNKNOWN_PROJECT');
+    });
   });
 });
 
@@ -403,32 +592,48 @@ function readPackageJson(file: string): Record<string, unknown> {
   >;
 }
 
-// Failure class: the manifest drifts from the code, or regains an optionsSchema. With a schema,
-// Rush refuses every command, `rush install` included, in a repo that has no options file yet,
-// because this plugin has no associated commands and loads for all of them (Rush 5.181.0).
+// Failure class: the manifest drifts from the code, regains an optionsSchema, or sets
+// associatedCommands (which would stop Rush from loading the plugin during phased commands!).
 describe('published contract', () => {
-  const pkg = readPackageJson('package.json') as { name: string; files: string[] };
+  const pkg = readPackageJson('package.json') as {
+    name: string;
+    files: string[];
+    dependencies?: Record<string, string>;
+  };
   const manifest = readPackageJson('rush-plugin-manifest.json') as {
     plugins: Array<Record<string, unknown>>;
   };
+  const commandLine = readPackageJson('command-line.json') as {
+    commands: Array<{ commandKind: string; name: string }>;
+    parameters: Array<{ longName: string; associatedCommands: string[] }>;
+  };
 
-  it('declares one plugin, named as the code names it, with no optionsSchema', () => {
+  it('declares one plugin, named as the code names it, with no optionsSchema and zero runtime dependencies', () => {
     expect(pkg.name).toBe('@butshouldwe/rush-operation-priority-plugin');
+    expect(pkg.dependencies).toBeUndefined();
     expect(manifest.plugins).toHaveLength(1);
     const [plugin] = manifest.plugins;
     expect(plugin!.pluginName).toBe(new RushOperationPriorityPlugin().pluginName);
     expect(plugin).not.toHaveProperty('optionsSchema');
   });
 
-  it('loads for every phased command: no associated commands and no command-line.json', () => {
+  it('loads for every phased command (no associatedCommands) while registering command-line.json', () => {
     const [plugin] = manifest.plugins;
     expect(plugin).not.toHaveProperty('associatedCommands');
-    expect(plugin).not.toHaveProperty('commandLineJsonFilePath');
+    expect(plugin!.commandLineJsonFilePath).toBe('./command-line.json');
+    expect(commandLine.commands.map((c) => `${c.commandKind}:${c.name}`)).toEqual([
+      'globalPlugin:operation-priority',
+    ]);
+    for (const parameter of commandLine.parameters) {
+      expect(parameter.associatedCommands, parameter.longName).toEqual(['operation-priority']);
+    }
   });
 
-  it('points its entry point at the published CommonJS build', () => {
+  it('publishes dist, manifest, command-line.json, and schemas', () => {
     const [plugin] = manifest.plugins;
     expect(plugin!.entryPoint).toBe('dist/index.cjs');
-    expect(pkg.files).toContain('dist');
+    expect(pkg.files).toEqual(
+      expect.arrayContaining(['dist', 'rush-plugin-manifest.json', 'command-line.json', 'schemas']),
+    );
   });
 });

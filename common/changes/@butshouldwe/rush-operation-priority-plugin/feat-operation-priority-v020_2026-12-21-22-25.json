@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Add decoupled `slotWeights` execution concurrency budgeting (`Math.min(maxParallelism, slotWeight ?? previousWeight)` in `beforeExecuteIterationAsync`, pinned against Rush's weighted `Async.forEachAsync` dispatcher in `rushLibContract.test.ts`), `minParallelism` auto-gating (global or per-phase) so low-parallelism runs such as `-p 4` skip overrides cleanly with a concise diagnostic note, optional deterministic `cobuildJitter` (`fnv1a`) that preserves strict critical-path order on high-fan-out ancestors while spreading low-fan-out leaves across cobuild runners, a published JSON schema (`schemas/rush-operation-priority-plugin.schema.json`), CodSpeed benchmarks (`src/priority.bench.ts`), and the `rush operation-priority` `globalPlugin` CLI (`--validate`, `--from-telemetry <dir>`, `--explain`, `--json`, and `--json-file`).",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-operation-priority-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-operation-priority-plugin",
+  "email": "chief@butshouldwe.com"
+}

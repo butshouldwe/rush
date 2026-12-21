@@ -1,0 +1,91 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/butshouldwe/rush/main/packages/rush-operation-priority-plugin/schemas/rush-operation-priority-plugin.schema.json",
+  "title": "Rush Operation Priority Plugin Options",
+  "description": "Configuration for @butshouldwe/rush-operation-priority-plugin at common/config/rush-plugins/rush-operation-priority-plugin.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "JSON Schema URI for editor validation and completion."
+    },
+    "supportedRushVersions": {
+      "type": "array",
+      "description": "Rush versions whose scheduler has been verified against src/rushLibContract.test.ts. On any other Rush version, the plugin stays off.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "source": {
+      "type": "string",
+      "description": "Provenance note describing where the duration medians came from (query, time window, and date)."
+    },
+    "minParallelism": {
+      "description": "Minimum graph parallelism required before priority and slot-weight overrides apply. Either a global positive integer (for example 6, so laptop -p 4 runs auto-skip) or a map of phase name to positive integer.",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      ]
+    },
+    "cobuildJitter": {
+      "description": "Optional deterministic FNV-1a tie-breaking jitter when RUSH_COBUILD_CONTEXT_ID and RUSH_COBUILD_RUNNER_ID are both set. Preserves strict critical-path order on high-fan-out ancestors while spreading low-fan-out leaves across cobuild runners.",
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Whether deterministic cobuild jitter is enabled when cobuild environment variables are set (default: true)."
+            },
+            "maxJitterSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum +/- jitter in whole seconds applied to low-fan-out operations (default: 3)."
+            },
+            "fanOutThreshold": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Minimum direct active consumer count at or above which an ancestor keeps strict unjittered critical-path order (default: 3)."
+            }
+          }
+        }
+      ]
+    },
+    "priorities": {
+      "type": "object",
+      "description": "Expected non-cached operation duration in whole seconds, keyed by phase name (for example _phase:test) and then package name. Values of 1 or less are ignored.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "slotWeights": {
+      "type": "object",
+      "description": "Execution concurrency slot cost (1 or more), keyed by phase name and then package name. Applied in beforeExecuteIterationAsync as Math.min(maxParallelism, slotWeight) after queue sorting completes.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

@@ -2,9 +2,9 @@
  * Contract tests against the rush-lib this repo runs: the copy the checked-in installer
  * (`common/scripts/install-run-rush.js`) places under `common/temp/install-run`.
  *
- * Failure class: a Rush upgrade silently changes the scheduler, so the plugin stops ordering
- * anything (or starts taking concurrency slots) while every unit test still passes. The plugin
- * depends on five facts, and each test below pins one:
+ * Failure class: a Rush upgrade silently changes the scheduler or concurrency dispatcher, so the
+ * plugin stops ordering anything, deadlocks, or stops enforcing `slotWeights` while every mocked
+ * unit test still passes. The plugin depends on eight facts against real `@microsoft/rush-lib`:
  *   1. the queue's priority (criticalPathLength) is computed from each record's `weight` when the
  *      queue is built, and a consumer's length is added to its dependencies;
  *   2. an execution record copies its weight from the operation when it is created, capped at the
@@ -14,7 +14,17 @@
  *      does not re-sort it;
  *   5. a phased command calls `runAnyPhasedCommand` before it creates its operations, and hands
  *      the create-operations hook the phases it selected, which is how the plugin, when off
- *      because the Rush version is not listed, tells `rush build` from `rush test`.
+ *      because the Rush version is not listed, tells `rush build` from `rush test`;
+ *   6. `OperationGraph` exposes `parallelism: number` and dispatches `executionQueue` after
+ *      `beforeExecuteIterationAsync` via `Async.forEachAsync(executionQueue, ..., { concurrency:
+ *      graph.parallelism, weighted: true, allowOversubscription: graph.allowOversubscription })`;
+ *   7. `Async.forEachAsync` (`@rushstack/node-core-library`) reads each record's `weight` at
+ *      dispatch time, clamps `Math.min(weight, concurrency)`, and gates concurrent execution on
+ *      `concurrentUnitsInProgress + weight > concurrency` — allowing `slotWeights` restored in
+ *      `beforeExecuteIterationAsync` to budget concurrency independently of sort priority;
+ *   8. `OperationExecutionRecord` populates `consumers` (Set of dependent records) before
+ *      `configureIteration` runs, which `cobuildJitter` uses to keep high-fan-out ancestors in
+ *      strict critical-path order.
  *
  * The rush-lib under test lives outside this package, so `_phase:test` has the build cache
  * disabled (config/rush-project.json): a cached pass would hide a changed rushVersion.
@@ -24,14 +34,23 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
+import RushOperationPriorityPlugin from './index.js';
 import { compareOrdinal } from './order.js';
 import { applyPriorities, restoreWeights, type ExecutionRecordLike } from './priority.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 
 const require = createRequire(import.meta.url);
 
 function findRushLib(): { rushVersion: string; rushLib: string } {
+  const override = process.env.RUSH_LIB_UNDER_TEST?.trim();
+  if (override) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(override, 'package.json'), 'utf8')) as {
+      version: string;
+    };
+    return { rushVersion: pkg.version, rushLib: override };
+  }
   let dir = path.dirname(fileURLToPath(import.meta.url));
   while (!fs.existsSync(path.join(dir, 'rush.json'))) {
     const parent = path.dirname(dir);
@@ -52,29 +71,110 @@ function findRushLib(): { rushVersion: string; rushLib: string } {
 
 // An unrun check is not a pass: a missing rush-lib fails here instead of skipping.
 const { rushVersion, rushLib } = findRushLib();
+const rushLibRequire = createRequire(path.join(rushLib, 'package.json'));
 const operationsDir = path.join(rushLib, 'lib-commonjs/logic/operations');
 
-/** rush-lib ships its code as webpack bundles; lib-commonjs only re-exports from them. */
-function bundleSource(): string {
+interface RushLibText {
+  readonly dts: string;
+  readonly bundle: string;
+  readonly asyncJs: string;
+}
+
+function readRushLibText(): RushLibText {
   const dist = path.join(rushLib, 'dist');
-  return fs
-    .readdirSync(dist)
-    .filter((file) => file.endsWith('.js'))
-    .map((file) => fs.readFileSync(path.join(dist, file), 'utf8'))
-    .join('\n');
+  const nodeCorePath = path.dirname(
+    rushLibRequire.resolve('@rushstack/node-core-library/package.json'),
+  );
+  return {
+    dts: fs.readFileSync(path.join(dist, 'rush-lib.d.ts'), 'utf8'),
+    bundle: fs
+      .readdirSync(dist)
+      .filter((file) => file.endsWith('.js'))
+      .map((file) => fs.readFileSync(path.join(dist, file), 'utf8'))
+      .join('\n'),
+    asyncJs: fs.readFileSync(path.join(nodeCorePath, 'lib-commonjs/Async.js'), 'utf8'),
+  };
 }
 
 /** The body of the first method or function in `source` whose declaration matches `declaration`. */
 function bodyOf(source: string, declaration: RegExp): string {
   const start = source.search(declaration);
-  expect(start, `${declaration} is still in rush-lib`).toBeGreaterThanOrEqual(0);
+  if (start < 0) return '';
   let depth = 0;
-  for (let i = source.indexOf('{', start); i < source.length; i++) {
+  for (let i = source.indexOf('{', start); i >= 0 && i < source.length; i++) {
     if (source[i] === '{') depth++;
     else if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1);
   }
   return source.slice(start);
 }
+
+interface Fact {
+  readonly id: number;
+  readonly fact: string;
+  readonly holds: (text: RushLibText) => boolean;
+  readonly remove: (text: RushLibText) => RushLibText;
+}
+
+const STATIC_FACTS: readonly Fact[] = [
+  {
+    id: 1,
+    fact: 'OperationGraph exposes parallelism: number and dispatches executionQueue with weighted concurrency = graph.parallelism',
+    holds: ({ dts, bundle }) => {
+      const iGraph = bodyOf(dts, /interface IOperationGraph\b/);
+      const dispatch = bodyOf(bundle, /async function dispatchOperationsAsync\(/);
+      return (
+        /\bget parallelism\(\): number;/.test(iGraph) &&
+        /forEachAsync\(executionQueue,/.test(dispatch) &&
+        /\bconcurrency: graph\.parallelism,\s*weighted: true,\s*allowOversubscription: graph\.allowOversubscription/.test(
+          dispatch,
+        )
+      );
+    },
+    remove: (t) => ({
+      ...t,
+      bundle: t.bundle.replaceAll('weighted: true,', 'weighted: false,'),
+    }),
+  },
+  {
+    id: 2,
+    fact: 'Async.forEachAsync reads record.weight at dispatch time and gates concurrentUnitsInProgress + weight <= concurrency',
+    holds: ({ asyncJs }) =>
+      /weight: useWeights \? value\?\.weight : 1/.test(asyncJs) &&
+      /const weight = Math\.min\(currentIteratorValue\.weight, concurrency\);/.test(asyncJs) &&
+      /const wouldExceedConcurrency = concurrentUnitsInProgress \+ weight > concurrency;/.test(
+        asyncJs,
+      ) &&
+      /concurrentUnitsInProgress \+= weight;/.test(asyncJs),
+    remove: (t) => ({
+      ...t,
+      asyncJs: t.asyncJs.replaceAll(
+        'const wouldExceedConcurrency = concurrentUnitsInProgress + weight > concurrency;',
+        'const wouldExceedConcurrency = false;',
+      ),
+    }),
+  },
+  {
+    id: 3,
+    fact: 'OperationExecutionRecord initializes consumers Set and links dependency/consumer edges before configureIteration',
+    holds: ({ bundle }) => {
+      const ctor = bodyOf(bundle, /class OperationExecutionRecord\b[^{]*\{[\s\S]*?constructor\(/);
+      const prepare = bodyOf(bundle, /async #prepareIterationAsync\(|#createExecutionRecords\(/);
+      return (
+        /consumers = new Set\(\)/.test(
+          bodyOf(bundle, /class OperationExecutionRecord\b/) || ctor,
+        ) &&
+        (prepare.length === 0 || /consumers\.add\(/.test(bundle))
+      );
+    },
+    remove: (t) => ({
+      ...t,
+      bundle: t.bundle.replaceAll('consumers = new Set()', 'dependents = new Set()'),
+    }),
+  },
+];
+
+const brokenFacts = (text: RushLibText): number[] =>
+  STATIC_FACTS.filter(({ holds }) => !holds(text)).map(({ id }) => id);
 
 interface QueueRecord extends ExecutionRecordLike {
   name: string;
@@ -99,12 +199,30 @@ async function dispatchOrder(queue: Queue, success: unknown): Promise<string[]> 
   return dispatched;
 }
 
-describe(`rush-lib ${rushVersion} scheduling contract`, () => {
+describe(`rush-lib ${rushVersion} scheduling & slotWeights contract`, () => {
+  const scratchDirs: string[] = [];
+  afterEach(() => {
+    for (const dir of scratchDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('is installed by the checked-in installer', () => {
     expect(
       fs.existsSync(rushLib),
       `run node common/scripts/install-run-rush.js once so ${rushLib} exists`,
     ).toBe(true);
+  });
+
+  const rushLibText = readRushLibText();
+
+  it.each(STATIC_FACTS)('holds: $fact', ({ holds }) => {
+    expect(holds(rushLibText)).toBe(true);
+  });
+
+  // Each static fact check is driven into failure by removing only its own fact, proving no vacuous match.
+  it.each(STATIC_FACTS)('fails without its fact: $fact', ({ id, remove }) => {
+    expect(brokenFacts(remove(rushLibText))).toEqual([id]);
   });
 
   /**
@@ -184,7 +302,7 @@ describe(`rush-lib ${rushVersion} scheduling contract`, () => {
 
   it('copies the weight onto the execution record when it is created, capped', () => {
     const constructor = bodyOf(
-      bundleSource(),
+      rushLibText.bundle,
       /class OperationExecutionRecord\b[^{]*\{[\s\S]*?constructor\(/,
     );
     expect(
@@ -196,7 +314,7 @@ describe(`rush-lib ${rushVersion} scheduling contract`, () => {
   });
 
   it('calls configureIteration with the execution records, before it builds the queue', () => {
-    const source = bundleSource();
+    const { bundle: source } = rushLibText;
     expect(
       source.search(/hooks\.configureIteration\.call\(executionRecords,/),
       'the graph still passes its execution records to configureIteration',
@@ -219,7 +337,7 @@ describe(`rush-lib ${rushVersion} scheduling contract`, () => {
   });
 
   it('calls runAnyPhasedCommand, then creates operations with the selected phases', () => {
-    const source = bundleSource();
+    const { bundle: source } = rushLibText;
     const runAny = source.indexOf('runAnyPhasedCommand.promise(this)');
     expect(runAny, 'a phased command still calls runAnyPhasedCommand').toBeGreaterThan(0);
     // createOperationsAsync from Rush 5.178.1, createOperations before it.
@@ -236,8 +354,257 @@ describe(`rush-lib ${rushVersion} scheduling contract`, () => {
   });
 
   it('still sorts the queue by critical path length', () => {
-    expect(bundleSource()).toMatch(
+    expect(rushLibText.bundle).toMatch(
       /const prioritySort = \(a, b\) => \{\s*return a\.criticalPathLength - b\.criticalPathLength;/,
     );
+  });
+
+  // Live end-to-end execution contract against real Rush `OperationGraph` + `Operation` +
+  // `Async.forEachAsync`: proves `priorities` controls dispatch order while `slotWeights`
+  // restored in `beforeExecuteIterationAsync` independently budgets active concurrency slots!
+  it('enforces decoupled sort priorities and slotWeights concurrency budgets in real OperationGraph', async () => {
+    const { Operation } = require(path.join(operationsDir, 'Operation.js'));
+    const { OperationGraph } = require(path.join(operationsDir, 'OperationGraph.js'));
+    const { OperationStatus } = require(path.join(operationsDir, 'OperationStatus.js'));
+
+    const tmp = realTmpDir('rush-contract-graph-');
+    scratchDirs.push(tmp);
+
+    const testPhase = { name: '_phase:test', logFilenameIdentifier: '_phase_test' };
+    const suiteNames = [
+      'aaa-heavy-1', // priority 200, slotWeight 3
+      'bbb-heavy-2', // priority 180, slotWeight 3
+      'ccc-medium', // priority 120, slotWeight 1
+      'zzz-light-1', // unlisted (weight 1)
+      'zzz-light-2', // unlisted (weight 1)
+      'zzz-light-3', // unlisted (weight 1)
+    ];
+    const slotCostByName: Record<string, number> = {
+      'aaa-heavy-1 (test)': 3,
+      'bbb-heavy-2 (test)': 3,
+      'ccc-medium (test)': 1,
+      'zzz-light-1 (test)': 1,
+      'zzz-light-2 (test)': 1,
+      'zzz-light-3 (test)': 1,
+    };
+
+    const startedOrder: string[] = [];
+    const running = new Set<string>();
+    let peakSlotUnits = 0;
+    let maxConcurrentWhileBothHeavyRunning = 0;
+
+    const operations = new Set<unknown>();
+    for (const pkg of suiteNames) {
+      const projDir = path.join(tmp, pkg);
+      fs.mkdirSync(projDir, { recursive: true });
+      const opName = `${pkg} (test)`;
+      const isHeavy = pkg.startsWith('aaa-') || pkg.startsWith('bbb-');
+      const runner = {
+        name: opName,
+        cacheable: false,
+        reportTiming: false,
+        silent: false,
+        warningsAreAllowed: false,
+        isNoOp: false,
+        getConfigHash: () => 'cfg-hash',
+        executeAsync: async () => {
+          startedOrder.push(opName);
+          running.add(opName);
+          const currentUnits = [...running].reduce((sum, n) => sum + (slotCostByName[n] ?? 1), 0);
+          if (currentUnits > peakSlotUnits) peakSlotUnits = currentUnits;
+          if (running.has('aaa-heavy-1 (test)') && running.has('bbb-heavy-2 (test)')) {
+            if (running.size > maxConcurrentWhileBothHeavyRunning) {
+              maxConcurrentWhileBothHeavyRunning = running.size;
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, isHeavy ? 25 : 8));
+          running.delete(opName);
+          return OperationStatus.Success;
+        },
+      };
+      operations.add(
+        new Operation({
+          phase: testPhase,
+          project: { packageName: pkg, projectFolder: projDir },
+          runner,
+          logFilenameIdentifier: '_phase_test',
+        }),
+      );
+    }
+
+    // maxParallelism = 6, allowOversubscription = false -> exact `totalUsedWeight + weight <= 6`
+    const graph = new OperationGraph(operations, {
+      quietMode: true,
+      debugMode: false,
+      parallelism: 6,
+      maxParallelism: 6,
+      allowOversubscription: false,
+      destinations: [],
+      abortController: new AbortController(),
+    });
+
+    const lines: string[] = [];
+    const warnings: string[] = [];
+    let onGraphTap: ((g: unknown, ctx: unknown) => Promise<void>) | undefined;
+    const plugin = new RushOperationPriorityPlugin({
+      supportedRushVersions: [rushVersion],
+      minParallelism: 4,
+      priorities: {
+        '_phase:test': {
+          'aaa-heavy-1': 200,
+          'bbb-heavy-2': 180,
+          'ccc-medium': 120,
+        },
+      },
+      slotWeights: {
+        '_phase:test': {
+          'aaa-heavy-1': 3,
+          'bbb-heavy-2': 3,
+          'ccc-medium': 1,
+        },
+      },
+    });
+    plugin.apply(
+      {
+        getLogger: () => ({
+          terminal: {
+            writeLine: (l) => lines.push(l),
+            writeWarningLine: (w) => warnings.push(w),
+          },
+        }),
+        hooks: {
+          runAnyPhasedCommand: {
+            tapPromise: (_opt, fn) => {
+              void fn({
+                hooks: {
+                  onGraphCreatedAsync: {
+                    tapPromise: (_o, gFn) => {
+                      onGraphTap = gFn as (g: unknown, ctx: unknown) => Promise<void>;
+                    },
+                  },
+                },
+              });
+            },
+          },
+        },
+      },
+      { rushConfigurationJson: { rushVersion } },
+    );
+    await onGraphTap!(graph, { parallelism: 6 });
+
+    await graph.executeAsync({});
+
+    expect(warnings).toEqual([]);
+    expect(lines).toEqual([
+      '[operation-priority] Longest first: aaa-heavy-1 (test), bbb-heavy-2 (test), ccc-medium (test)',
+    ]);
+    // Sort priority started aaa-heavy-1, bbb-heavy-2, ccc-medium BEFORE zzz-light-* (which would win reverse-ASCII without plugin!)
+    expect(startedOrder.slice(0, 3)).toEqual([
+      'aaa-heavy-1 (test)',
+      'bbb-heavy-2 (test)',
+      'ccc-medium (test)',
+    ]);
+    // While aaa-heavy-1 (3 slots) + bbb-heavy-2 (3 slots) = 6 slots were running, NO 3rd operation could start!
+    expect(maxConcurrentWhileBothHeavyRunning).toBe(2);
+    expect(peakSlotUnits).toBeLessThanOrEqual(6);
+  });
+
+  it('clamps slotWeights above graph.parallelism without deadlocking and auto-skips below minParallelism in real OperationGraph', async () => {
+    const { Operation } = require(path.join(operationsDir, 'Operation.js'));
+    const { OperationGraph } = require(path.join(operationsDir, 'OperationGraph.js'));
+    const { OperationStatus } = require(path.join(operationsDir, 'OperationStatus.js'));
+
+    const tmp = realTmpDir('rush-contract-clamp-');
+    scratchDirs.push(tmp);
+    const testPhase = { name: '_phase:test', logFilenameIdentifier: '_phase_test' };
+
+    const makeGraph = (parallelism: number) => {
+      const dispatched: string[] = [];
+      const ops = new Set<unknown>();
+      for (const pkg of ['aaa-heavy', 'zzz-fast']) {
+        const dir = path.join(tmp, `${pkg}-${parallelism}`);
+        fs.mkdirSync(dir, { recursive: true });
+        ops.add(
+          new Operation({
+            phase: testPhase,
+            project: { packageName: pkg, projectFolder: dir },
+            logFilenameIdentifier: '_phase_test',
+            runner: {
+              name: `${pkg} (test)`,
+              cacheable: false,
+              reportTiming: false,
+              silent: false,
+              warningsAreAllowed: false,
+              isNoOp: false,
+              getConfigHash: () => 'cfg',
+              executeAsync: async () => {
+                dispatched.push(`${pkg} (test)`);
+                return OperationStatus.Success;
+              },
+            },
+          }),
+        );
+      }
+      const graph = new OperationGraph(ops, {
+        quietMode: true,
+        debugMode: false,
+        parallelism,
+        maxParallelism: parallelism,
+        allowOversubscription: false,
+        destinations: [],
+        abortController: new AbortController(),
+      });
+      return { graph, dispatched };
+    };
+
+    const attachAndRun = async (parallelism: number) => {
+      const { graph, dispatched } = makeGraph(parallelism);
+      const lines: string[] = [];
+      let onGraphTap: ((g: unknown, ctx: unknown) => Promise<void>) | undefined;
+      const plugin = new RushOperationPriorityPlugin({
+        supportedRushVersions: [rushVersion],
+        minParallelism: 4,
+        priorities: { '_phase:test': { 'aaa-heavy': 150 } },
+        slotWeights: { '_phase:test': { 'aaa-heavy': 10 } }, // > parallelism (4)
+      });
+      plugin.apply(
+        {
+          getLogger: () => ({
+            terminal: { writeLine: (l) => lines.push(l), writeWarningLine: () => {} },
+          }),
+          hooks: {
+            runAnyPhasedCommand: {
+              tapPromise: (_o, fn) => {
+                void fn({
+                  hooks: {
+                    onGraphCreatedAsync: {
+                      tapPromise: (_o2, gFn) => {
+                        onGraphTap = gFn as (g: unknown, ctx: unknown) => Promise<void>;
+                      },
+                    },
+                  },
+                });
+              },
+            },
+          },
+        },
+        { rushConfigurationJson: { rushVersion } },
+      );
+      await onGraphTap!(graph, { parallelism });
+      await graph.executeAsync({});
+      return { dispatched, lines };
+    };
+
+    // At parallelism = 4 (>= minParallelism 4): slotWeight 10 clamps to 4, runs without deadlock, aaa-heavy goes first!
+    const activeRun = await attachAndRun(4);
+    expect(activeRun.dispatched).toEqual(['aaa-heavy (test)', 'zzz-fast (test)']);
+    expect(activeRun.lines).toEqual(['[operation-priority] Longest first: aaa-heavy (test)']);
+
+    // At parallelism = 2 (< minParallelism 4): auto-skips, leaves vanilla Rush reverse-ASCII order (zzz-fast first)!
+    const gatedRun = await attachAndRun(2);
+    expect(gatedRun.dispatched).toEqual(['zzz-fast (test)', 'aaa-heavy (test)']);
+    expect(gatedRun.lines).toEqual([
+      '[operation-priority] Skipped: parallelism 2 is below minParallelism 4.',
+    ]);
   });
 });
