@@ -61,7 +61,7 @@ Error: #/commands/0/commandKind
 | Rush | 5.172.0 or later. This is the first release with `globalPlugin` commands. |
 | Node.js | 22 or later |
 | oxfmt | `>=0.67.0 <1`, a peer dependency: you choose the version |
-| git | any version that supports `git diff -z`, `git diff-index -z` and `git ls-files -z` |
+| git | any version that supports `git diff -z`, `git diff-files -z`, `git diff-index -z` and `git ls-files -z` |
 
 The tests run against oxfmt 0.67.0 and 0.82.0. The end-to-end suite runs at Rush 5.172.0
 and at the testbed's own Rush version.
@@ -260,8 +260,9 @@ with exit 1 rather than the configuration exit code 2.
 
 ## How it selects files
 
-- **Whole repo:** `git ls-files` (tracked regular files, plus untracked files that are not
-  ignored). Symlinks and submodules are skipped.
+- **Whole repo:** `git ls-files` (tracked regular files, plus untracked regular files that
+  are not ignored), minus tracked paths `git diff-files --diff-filter=DT` reports as deleted
+  or replaced in the working tree. Symlinks and submodules are skipped.
 - **Staged:** `git diff --cached`, additions and modifications, with renames counted as
   additions. A file whose working tree matches the index is formatted on disk by a single
   `oxfmt --write`, and re-staged if that changed it. A partially staged file is formatted

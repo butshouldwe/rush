@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { chunkArgs } from './chunk.js';
 import { DEFAULT_NAMES, optionsFileFor } from './names.js';
 import { ExitCode, OxfmtPluginError, type ProcessRunner } from './types.js';
@@ -12,9 +14,17 @@ const REGULAR_FILE_MODES = new Set(['100644', '100755']);
  * 0.50 s of CPU, almost all of it in the kernel, for a 68 ms diff; on one thread the same diff
  * took 0.08 s of CPU and 95 ms. A format check runs beside other work, so the CPU matters more
  * than the 27 ms. The setting changes how git stats the tree, not what a diff reports
- * (git.test.ts). Only the two working-tree diffs take this.
+ * (git.test.ts). Only the working-tree diffs take this.
  */
 const ONE_STAT_THREAD = ['-c', 'core.preloadIndex=false'] as const;
+
+export function isFile(root: string, file: string): boolean {
+  try {
+    return fs.lstatSync(path.join(root, file)).isFile();
+  } catch {
+    return false;
+  }
+}
 
 /** One staged or changed entry: a repo-relative path plus its blob in the index. */
 export interface IndexEntry {
@@ -146,11 +156,19 @@ export class Git {
       unhashed,
     );
     if (unhashed.length === 0) return entries;
-    const oids = this.hashFiles(unhashed.map(({ index }) => entries[index]!.path));
-    const unchanged = new Set(
-      unhashed.filter((candidate, i) => oids[i] === candidate.baseOid).map(({ index }) => index),
-    );
-    return unchanged.size === 0 ? entries : entries.filter((_, i) => !unchanged.has(i));
+    const dropped = new Set<number>();
+    const hashable: Unhashed[] = [];
+    for (const candidate of unhashed) {
+      if (isFile(this.cwd, entries[candidate.index]!.path)) hashable.push(candidate);
+      else dropped.add(candidate.index);
+    }
+    if (hashable.length > 0) {
+      const oids = this.hashFiles(hashable.map(({ index }) => entries[index]!.path));
+      for (let i = 0; i < hashable.length; i++) {
+        if (oids[i] === hashable[i]!.baseOid) dropped.add(hashable[i]!.index);
+      }
+    }
+    return dropped.size === 0 ? entries : entries.filter((_, i) => !dropped.has(i));
   }
 
   /**
@@ -170,7 +188,27 @@ export class Git {
     return oids;
   }
 
-  /** Tracked regular files plus untracked files that git does not ignore. */
+  /**
+   * Tracked entries deleted from the working tree (`D`) or replaced by a directory or symlink
+   * (`T`), read from git's index stat cache in one pass rather than per-file `lstat` calls.
+   */
+  missingWorktreeFiles(): Set<string> {
+    return new Set(
+      splitNul(
+        this.run([
+          ...ONE_STAT_THREAD,
+          'diff-files',
+          '--name-only',
+          '-z',
+          '--relative',
+          '--diff-filter=DT',
+          '--no-ext-diff',
+        ]),
+      ),
+    );
+  }
+
+  /** Tracked regular files plus untracked regular files that git does not ignore. */
   allFiles(): string[] {
     const tracked = splitNul(this.run(['ls-files', '-z', '--stage']))
       .map((record) => {
@@ -180,7 +218,9 @@ export class Git {
       })
       .filter((entry) => REGULAR_FILE_MODES.has(entry.mode))
       .map((entry) => entry.path);
-    const untracked = splitNul(this.run(['ls-files', '-z', '--others', '--exclude-standard']));
+    const untracked = splitNul(
+      this.run(['ls-files', '-z', '--others', '--exclude-standard']),
+    ).filter((file) => isFile(this.cwd, file));
     return [...new Set([...tracked, ...untracked])];
   }
 

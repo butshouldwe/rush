@@ -86,8 +86,8 @@ export class Oxfmt {
   /**
    * Load oxfmt's config without formatting anything: a path that matches no
    * file is a clean no-op when the config is readable and exit 1 when it is
-   * not. Run once up front, so a later stdin exit 1 can only mean
-   * "unsupported file type".
+   * not. Run only when a batch fails ambiguously with exit 1, or before
+   * `--stdin-filepath` when no batch has shown the config loads.
    */
   preflight(): OxfmtResult | undefined {
     const result = this.invoke([
@@ -117,9 +117,14 @@ export class Oxfmt {
   }
 
   /** The files in `files` that are not formatted, plus any oxfmt failures. */
-  listDifferent(files: readonly string[]): { unformatted: string[]; failures: OxfmtResult[] } {
+  listDifferent(files: readonly string[]): {
+    unformatted: string[];
+    failures: OxfmtResult[];
+    configLoaded: boolean;
+  } {
     const unformatted: string[] = [];
     const failures: OxfmtResult[] = [];
+    let configLoaded = false;
     for (const chunk of chunkArgs(files)) {
       const result = this.invoke([
         '--list-different',
@@ -132,8 +137,10 @@ export class Oxfmt {
       const lines = result.stdout.split(/\r?\n/);
       const listed = lines.map(normalizeListedPath).filter((line) => requested.has(line));
       unformatted.push(...listed);
-      if (result.status === 0) continue;
-      if (result.status === 1 && listed.length > 0) continue;
+      if (result.status === 0 || (result.status === 1 && listed.length > 0)) {
+        configLoaded = true;
+        continue;
+      }
       if (result.status === null && listed.length > 0) {
         // Failure diagnostics echo stdout. The caller already reports the listed paths.
         result.stdout = lines
@@ -142,7 +149,7 @@ export class Oxfmt {
       }
       failures.push(result);
     }
-    return { unformatted, failures };
+    return { unformatted, failures, configLoaded };
   }
 
   /**

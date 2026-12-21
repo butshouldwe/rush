@@ -17,6 +17,7 @@ import { ExitCode, RUSH_MANAGED_GLOBS, type ProcessResult, type ProcessRunner } 
 
 const TRACKED = 40_000;
 const CHANGED = 2_000;
+const STAGED = 500;
 const UNFORMATTED_EVERY = 10;
 /** The path oxfmt's configuration preflight asks about (`Oxfmt.preflight`): it matches no file. */
 const PREFLIGHT_PATH = '.rush-oxfmt-plugin-preflight.no-such-file.ts';
@@ -35,11 +36,24 @@ const changed = Array.from(
   { length: CHANGED },
   (_, i) => `packages/pkg-${i % 400}/src/changed-${i}.ts`,
 );
+const staged = Array.from(
+  { length: STAGED },
+  (_, i) => `packages/pkg-${i % 50}/src/staged-${i}.tsx`,
+);
 
 const OID = 'a'.repeat(40);
 const lsFiles = Buffer.from(tracked.map((p) => `100644 ${OID} 0\t${p}\0`).join(''));
 const rawDiff = Buffer.from(
   changed.map((p) => `:100644 100644 ${OID} ${'b'.repeat(40)} M\0${p}\0`).join(''),
+);
+const stagedDiff = Buffer.from(
+  staged.map((p) => `:100644 100644 ${OID} ${OID} M\0${p}\0`).join(''),
+);
+const stagedDirtyAfterWrite = Buffer.from(
+  staged
+    .filter((_, i) => i % UNFORMATTED_EVERY === 0)
+    .map((p) => `${p}\0`)
+    .join(''),
 );
 
 function ok(stdout: Buffer | string = ''): ProcessResult {
@@ -57,12 +71,24 @@ function listDifferent(args: readonly string[]): ProcessResult {
   };
 }
 
+let oxfmtSpawns = 0;
+let stagedWriteRan = false;
 const fakeExec: ProcessRunner = (bin, args) => {
-  // A readable config makes the preflight a clean no-op, as with real oxfmt.
-  if (bin !== 'git') return args[args.length - 1] === PREFLIGHT_PATH ? ok() : listDifferent(args);
+  if (bin !== 'git') {
+    oxfmtSpawns++;
+    if (args.includes('--write')) {
+      stagedWriteRan = true;
+      return ok();
+    }
+    return args[args.length - 1] === PREFLIGHT_PATH ? ok() : listDifferent(args);
+  }
   if (args[0] === 'rev-parse') return ok('true\n');
   if (args[0] === 'merge-base') return ok(`${OID}\n`);
   if (args[0] === 'ls-files') return args.includes('--others') ? ok() : ok(lsFiles);
+  if (args.includes('diff-files')) return ok();
+  if (args.includes('--cached')) return ok(stagedDiff);
+  if (args.includes('--name-only')) return stagedWriteRan ? ok(stagedDirtyAfterWrite) : ok();
+  if (args.includes('add')) return ok();
   if (args.includes('diff') || args.includes('diff-index')) return ok(rawDiff);
   throw new Error(`unexpected process: ${bin} ${args.join(' ')}`);
 };
@@ -94,6 +120,29 @@ function runChanged(): ExitCode {
   });
 }
 
+function runAll(): ExitCode {
+  return runOxfmt({
+    repoRoot: root,
+    mode: 'check',
+    scope: 'all',
+    io: quiet,
+    exec: fakeExec,
+    oxfmt: install,
+  });
+}
+
+function runStagedWrite(): ExitCode {
+  stagedWriteRan = false;
+  return runOxfmt({
+    repoRoot: root,
+    mode: 'write',
+    scope: 'staged',
+    io: quiet,
+    exec: fakeExec,
+    oxfmt: install,
+  });
+}
+
 function expectEqual(actual: unknown, expected: unknown, what: string): void {
   if (actual !== expected)
     throw new Error(`${what}: expected ${String(expected)}, got ${String(actual)}`);
@@ -107,7 +156,11 @@ expectEqual(
   CHANGED / UNFORMATTED_EVERY,
   'unformatted files',
 );
+oxfmtSpawns = 0;
 expectEqual(runChanged(), ExitCode.Unformatted, '--changed exit code');
+expectEqual(oxfmtSpawns, 1, '--changed oxfmt spawns (no eager preflight)');
+expectEqual(runAll(), ExitCode.Unformatted, '--all exit code');
+expectEqual(runStagedWrite(), ExitCode.Ok, '--staged write exit code');
 
 describe('scope', () => {
   bench(`parse a ${CHANGED}-entry raw diff`, () => {
@@ -130,5 +183,15 @@ describe('check', () => {
 
   bench(`--changed end to end, ${CHANGED} files`, () => {
     runChanged();
+  });
+
+  bench(`--all end to end, ${TRACKED} tracked files`, () => {
+    runAll();
+  });
+});
+
+describe('write', () => {
+  bench(`--staged write end to end, ${STAGED} staged files`, () => {
+    runStagedWrite();
   });
 });
