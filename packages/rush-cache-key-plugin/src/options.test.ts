@@ -8,22 +8,38 @@ describe('readOptions', () => {
     expect(readOptions({})).toEqual({ ok: true, options: {} });
   });
 
-  it('reads the supported Rush versions', () => {
+  it('reads the supported Rush versions and optional phases', () => {
     expect(
       readOptions({
         $schema: 'https://example.com/schema.json',
         supportedRushVersions: ['5.182.1'],
       }),
     ).toEqual({ ok: true, options: { supportedRushVersions: ['5.182.1'] } });
+
+    expect(
+      readOptions({
+        supportedRushVersions: ['5.182.1'],
+        phases: ['_phase:build', '_phase:test'],
+      }),
+    ).toEqual({
+      ok: true,
+      options: {
+        supportedRushVersions: ['5.182.1'],
+        phases: ['_phase:build', '_phase:test'],
+      },
+    });
   });
 
   it('reports every problem, not only the first', () => {
-    expect(readOptions({ supportedRushVersions: '5.182.1', $schema: 1, priorities: {} })).toEqual({
+    expect(
+      readOptions({ supportedRushVersions: '5.182.1', $schema: 1, phases: [''], priorities: {} }),
+    ).toEqual({
       ok: false,
       problems: [
         'unknown field "priorities"',
         '"$schema" must be a string',
         '"supportedRushVersions" must be an array of version strings',
+        '"phases" must be an array of non-empty phase names',
       ],
     });
   });

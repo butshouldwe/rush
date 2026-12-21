@@ -21,7 +21,8 @@ same work. With it, those are queries:
 ## What it writes
 
 Rush writes one JSON file per command under `common/temp/telemetry/`. With the plugin, each
-operation result carries two more fields:
+operation result carries its state hash and, when the build cache is on, its cache entry ID and
+cacheability posture:
 
 ```jsonc
 // From `rush build`, with "cacheEntryNamePattern": "[projectName:normalize]-[phaseName:normalize]-[hash]"
@@ -37,21 +38,25 @@ operation result carries two more fields:
       "result": "FROM CACHE",
       "dependencies": [],
       "stateHash": "4b93c237e0efba9f1f20bccc9d6560d1d9762ace",
-      "cacheEntryId": "scope+ui-kit-_phase_build-bb7e94b80645770ca57a72a6e8bb2a9209e0d8c4"
+      "cacheEntryId": "scope+ui-kit-_phase_build-bb7e94b80645770ca57a72a6e8bb2a9209e0d8c4",
+      "cacheable": true,
+      "cacheDisabled": false
     }
   }
 }
 ```
 
-| Field          | What it is                                                                                                                                                                                                                                                                                                      |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stateHash`    | `getStateHash()`: Rush's hash of every input to the operation (tracked files, dependencies' hashes, parameters, declared environment variables and files). It does not change with the cache configuration.                                                                                                     |
-| `cacheEntryId` | The build cache entry ID: your `cacheEntryNamePattern` around a hash of the state hash salted with Rush's build cache version and your `cacheHashSalt` (with no pattern, that hash alone). It is the key Rush reads and writes. It changes when a Rush upgrade bumps the build cache version, or when you change the salt, and `stateHash` does not. |
+| Field           | What it is                                                                                                                                                                                                                                                                                                      |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stateHash`     | `getStateHash()`: Rush's hash of every input to the operation (tracked files, dependencies' hashes, parameters, declared environment variables and files). It does not change with the cache configuration.                                                                                                     |
+| `cacheEntryId`  | The build cache entry ID: your `cacheEntryNamePattern` around a hash of the state hash salted with Rush's build cache version and your `cacheHashSalt` (with no pattern, that hash alone). It is the key Rush reads and writes. It changes when a Rush upgrade bumps the build cache version, or when you change the salt, and `stateHash` does not. |
+| `cacheable`     | `true` when Rush allows this operation to use the build cache (`runner.cacheable` is `true` and Rush reports no `cacheDisabledReason`).                                                                                                                                                                         |
+| `cacheDisabled` | `true` when project or phase configuration disabled caching (`disableBuildCacheForOperation`, `disableBuildCacheForProject`, missing `rush-project.json`, unconfigured phase, hotlinked subspace, or tracked files inside an output folder). `false` for non-cacheable no-op runners, which have no output to cache. |
 
-`cacheEntryId` is left out when the command runs without the build cache (the repo has none
-configured, or `buildCacheEnabled` is false). It is the key the operation would use; whether the
-operation was allowed to use the cache (`disableBuildCacheForOperation`, a missing
-`rush-project.json`) is not recorded. An operation's `result` tells you what happened.
+`cacheEntryId`, `cacheable`, and `cacheDisabled` are left out when the command runs without the
+build cache (the repo has none configured, or `buildCacheEnabled` is false). With `cacheable` and
+`cacheDisabled`, telemetry queries can tell a real cache miss (`cacheable: true`) apart from an
+operation whose configuration turned caching off (`cacheDisabled: true`).
 
 Every operation in the entry is covered, including operations Rush blocked because a dependency
 failed: those never reach `afterExecuteOperationAsync`, which is why the plugin does not read the
@@ -124,15 +129,17 @@ Then `rush update-autoinstaller --name rush-plugins` and one `rush update`. The 
 }
 ```
 
-| Field                   | Meaning                                                                                                 |
-| ----------------------- | ------------------------------------------------------------------------------------------------------- |
-| `supportedRushVersions` | Rush versions you have verified with the contract tests (see Upgrading Rush). On any other, it is off. |
+| Field                   | Meaning                                                                                                                                                                     |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `supportedRushVersions` | Rush versions you have verified with the contract tests (see Upgrading Rush). On any other, it is off.                                                                      |
+| `phases`                | Optional array of phase names (for example `["_phase:build", "_phase:test"]`) to scope cache-key annotation and deliberate `Off:` warnings to. Omit to cover every phase. |
 
 Without the file, with an empty list, or with a value the plugin cannot use, the plugin is off:
 each phased command (`rush build`, `rush test`, …) prints one warning that says why, other commands
 (`rush install`, `rush list`) print nothing, and Rush runs every command as if the plugin were not
-installed. A Rush upgrade that is not yet listed shows up the same way, so missing keys are never
-silent.
+installed. When `phases` is set and the plugin is off only because the Rush version is not listed
+in `supportedRushVersions`, the `Off:` warning is printed only in phased commands that run one of
+the listed phases (matching `rush-operation-priority-plugin`).
 
 The plugin checks the file itself rather than through an `optionsSchema` in its manifest: Rush
 refuses every command, `rush install` included, when a plugin that loads for every command
@@ -141,21 +148,24 @@ declares a schema and its options file is missing.
 ## Upgrading Rush
 
 `getStateHash()`, the graph hooks and the phased command hooks are `@alpha` in rush-lib, so a Rush
-release can move them. `src/rushLibContract.test.ts` checks nine facts against the rush-lib the
+release can move them. `src/rushLibContract.test.ts` checks eleven facts against the rush-lib the
 repo's checked-in installer runs, and each check is also run against a copy of rush-lib with its
 fact removed, to show that it can fail:
 
 1. an execution record has `getStateHash(): string`;
 2. the operation graph has `configureIteration` and `beforeLog`;
 3. `onGraphCreatedAsync` gets the context Rush created the operations with, which carries
-   `buildCacheConfiguration`;
+   `buildCacheConfiguration` and `projectConfigurations`;
 4. `BuildCacheConfiguration` has `buildCacheEnabled` and
    `getCacheEntryId({ projectName, phaseName, projectStateHash })`;
 5. Rush reads every record's state hash, then calls `configureIteration` with the records;
 6. Rush builds the telemetry entry from the same records, keyed by operation name;
 7. `beforeLog` runs on that entry before it is written;
 8. the build cache derives its entry ID with the same `getCacheEntryId` call the plugin makes;
-9. the build cache is used only when `buildCacheEnabled` is set.
+9. the build cache is used only when `buildCacheEnabled` is set;
+10. per-operation cacheability follows `runner.cacheable` and
+    `RushProjectConfiguration.getCacheDisabledReason` over `inputsSnapshot` tracked files;
+11. a phased command calls `runAnyPhasedCommand` before creating operations with `phaseSelection`.
 
 Verified against Rush 5.181.0 and 5.182.1. Earlier releases have not been checked. To verify a new
 release, set `rushVersion` in this repository's `rush.json` to it, run

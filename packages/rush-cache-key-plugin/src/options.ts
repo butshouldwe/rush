@@ -13,13 +13,18 @@
 export interface CacheKeyOptions {
   /** Rush versions this plugin has been verified against. On any other version it stays off. */
   readonly supportedRushVersions?: readonly string[];
+  /**
+   * Optional phase names (for example `["_phase:build", "_phase:test"]`) to scope cache-key
+   * annotation and deliberate `Off:` warnings to. When omitted, every phased operation is covered.
+   */
+  readonly phases?: readonly string[];
 }
 
 export type OptionsResult =
   | { readonly ok: true; readonly options: CacheKeyOptions }
   | { readonly ok: false; readonly problems: readonly string[] };
 
-const KNOWN_FIELDS: ReadonlySet<string> = new Set(['$schema', 'supportedRushVersions']);
+const KNOWN_FIELDS: ReadonlySet<string> = new Set(['$schema', 'supportedRushVersions', 'phases']);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -34,7 +39,7 @@ export function readOptions(raw: unknown): OptionsResult {
   for (const field of Object.keys(raw)) {
     if (!KNOWN_FIELDS.has(field)) problems.push(`unknown field "${field}"`);
   }
-  const { $schema, supportedRushVersions } = raw;
+  const { $schema, supportedRushVersions, phases } = raw;
   if ($schema !== undefined && typeof $schema !== 'string') {
     problems.push('"$schema" must be a string');
   }
@@ -47,8 +52,23 @@ export function readOptions(raw: unknown): OptionsResult {
   ) {
     problems.push('"supportedRushVersions" must be an array of version strings');
   }
+  if (
+    phases !== undefined &&
+    !(
+      Array.isArray(phases) &&
+      phases.every((phase) => typeof phase === 'string' && phase.length > 0)
+    )
+  ) {
+    problems.push('"phases" must be an array of non-empty phase names');
+  }
   if (problems.length > 0) return { ok: false, problems };
-  if (supportedRushVersions === undefined) return { ok: true, options: {} };
-  // Checked above: an array of strings.
-  return { ok: true, options: { supportedRushVersions: supportedRushVersions as string[] } };
+  return {
+    ok: true,
+    options: {
+      ...(supportedRushVersions === undefined
+        ? {}
+        : { supportedRushVersions: supportedRushVersions as string[] }),
+      ...(phases === undefined ? {} : { phases: phases as string[] }),
+    },
+  };
 }

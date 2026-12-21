@@ -17,7 +17,11 @@
  *   8. the build cache derives its entry ID with the same call the plugin makes: the project's
  *      package name, the phase name and `getStateHash()`, through `getCacheEntryId`;
  *   9. the build cache is used only when `buildCacheEnabled` is set, which is when the plugin
- *      records a cache entry ID.
+ *      records a cache entry ID;
+ *  10. Rush determines per-operation cacheability from `runner.cacheable`, `projectConfigurations`,
+ *      `inputsSnapshot` and `RushProjectConfiguration.getCacheDisabledReason`;
+ *  11. a phased command calls `runAnyPhasedCommand` before creating its operations with
+ *      `phaseSelection`, which scopes deliberate `Off:` warnings when `phases` is configured.
  *
  * Each check is first driven into its failing state, on a copy of the real files with that one
  * fact removed, so a pattern that stops matching fails here instead of passing everything.
@@ -247,6 +251,70 @@ const FACTS: readonly Fact[] = [
         'if (buildCacheConfiguration?.buildCacheEnabled) {',
         'if (buildCacheConfiguration) {',
       ),
+    ),
+  },
+  {
+    id: 10,
+    fact: 'per-operation cacheability follows runner.cacheable, projectConfigurations, inputsSnapshot and getCacheDisabledReason',
+    holds: ({ dts, bundle }) =>
+      has(bodyOf(dts, /interface IOperationRunner\b/), /\bcacheable: boolean;/) &&
+      has(bodyOf(dts, /class Operation\b/), /\brunner: IOperationRunner \| undefined;/) &&
+      has(
+        bodyOf(dts, /interface ICreateOperationsContext\b/),
+        /readonly projectConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration>;/,
+      ) &&
+      has(
+        bodyOf(dts, /class RushProjectConfiguration\b/),
+        /getCacheDisabledReason\(trackedFileNames: Iterable<string>, phaseName: string, isNoOp: boolean\): string \| undefined;/,
+      ) &&
+      has(
+        bodyOf(dts, /interface IOperationGraphIterationOptions\b/),
+        /inputsSnapshot\?: IInputsSnapshot;/,
+      ) &&
+      has(
+        bodyOf(dts, /interface IInputsSnapshot\b/),
+        /getTrackedFileHashesForOperation\(project: IRushConfigurationProjectForSnapshot, operationName\?: string\): ReadonlyMap<string, string>;/,
+      ) &&
+      /!record\.operation\.runner\?\.cacheable \|\|\s*buildCacheContext\.cacheDisabledReason/.test(
+        bundle,
+      ) &&
+      /projectConfiguration\.getCacheDisabledReason\(fileHashes\.keys\(\), phaseName, isNoOp\)/.test(
+        bundle,
+      ),
+    remove: dtsOnly((dts) =>
+      dts.replaceAll(
+        'getCacheDisabledReason(trackedFileNames: Iterable<string>, phaseName: string, isNoOp: boolean): string | undefined;',
+        'getCacheDisabledReason2(trackedFileNames: Iterable<string>, phaseName: string, isNoOp: boolean): string | undefined;',
+      ),
+    ),
+  },
+  {
+    id: 11,
+    fact: 'a phased command calls runAnyPhasedCommand before creating operations with phaseSelection',
+    holds: ({ dts, bundle }) => {
+      if (
+        !has(
+          bodyOf(dts, /interface ICreateOperationsContext\b/),
+          /readonly phaseSelection: ReadonlySet<IPhase>;/,
+        )
+      ) {
+        return false;
+      }
+      const runAny = bundle.indexOf('runAnyPhasedCommand.promise(this)');
+      if (runAny < 0) return false;
+      const create = /hooks\.createOperations(?:Async)?\.promise\(new Set\(\), ([\w$]+)\)/.exec(
+        bundle.slice(runAny),
+      );
+      if (!create) return false;
+      const [, contextName = ''] = create;
+      const declared = new RegExp(`const ${contextName.replaceAll('$', '\\$')} = \\{`);
+      return has(
+        bodyOf(bundle.slice(runAny, runAny + create.index), declared),
+        /\bphaseSelection: /,
+      );
+    },
+    remove: bundleOnly((bundle) =>
+      bundle.replaceAll('runAnyPhasedCommand.promise(this)', 'runPhasedCommand.promise(this)'),
     ),
   },
 ];
