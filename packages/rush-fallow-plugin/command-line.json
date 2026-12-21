@@ -67,6 +67,13 @@
       "associatedCommands": ["fallow-report"]
     },
     {
+      "parameterKind": "string",
+      "longName": "--stall-timeout",
+      "argumentName": "SECONDS",
+      "description": "Seconds a fallow run may go with no CPU in its process tree before it is killed and run once more; a second stall fails the scan with FALLOW_RUSH_TIMEOUT. 0 turns the watch off (default 120; not on Windows).",
+      "associatedCommands": ["fallow-report"]
+    },
+    {
       "parameterKind": "flag",
       "longName": "--fail-on-findings",
       "description": "Exit 3 when any attributed finding or unsupported Fallow category exists; with --base, when the change introduces one.",
@@ -83,6 +90,12 @@
       "longName": "--json-file",
       "argumentName": "FILE",
       "description": "Also write the run result to FILE, a new file, as one JSON document: {status, exitCode, data}, where data is what --json prints. Prints \"Result: FILE\". An existing path is refused. Relative paths resolve from the folder you ran the command in.",
+      "associatedCommands": ["fallow-report"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--timings",
+      "description": "Print on stderr how long each step of the scan took: the git scope, the engine check, the root pass, the project passes (with the slowest by name) and the report write. Also printed when the scan fails.",
       "associatedCommands": ["fallow-report"]
     }
   ]

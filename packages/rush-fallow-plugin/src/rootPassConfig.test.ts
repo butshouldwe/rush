@@ -9,6 +9,7 @@ import {
   resolvedFramework,
   rootPassConfigDocument,
   TEST_FILE_PATTERNS,
+  TEST_FILES_DETECTION,
   TEST_FILES_PLUGIN_NAME,
   testFilesPlugin,
   writeRootPassConfig,
@@ -33,13 +34,17 @@ describe('the test-files plugin', () => {
   it('makes the files fallow names as tests entry points with the test role', () => {
     expect(testFilesPlugin()).toEqual({
       name: TEST_FILES_PLUGIN_NAME,
-      detection: {
-        type: 'any',
-        conditions: TEST_FILE_PATTERNS.map((pattern) => ({ type: 'fileExists', pattern })),
-      },
+      detection: { type: 'fileExists', pattern: '**/*' },
       entryPoints: TEST_FILE_PATTERNS,
       entryPointRole: 'test',
     });
+  });
+
+  it('turns on with one plain glob, not with the brace-set entry patterns', () => {
+    // On a large monorepo, fallow 3.57.0 spent most of the root pass evaluating the entry patterns as fileExists
+    // conditions; one plain glob gave the same entry points and findings in under a second.
+    expect(TEST_FILES_DETECTION.type).toBe('fileExists');
+    expect(TEST_FILES_DETECTION.pattern).not.toMatch(/[{}]/u);
   });
 
   it('names test files by their name, not by a folder that also holds fixtures', () => {

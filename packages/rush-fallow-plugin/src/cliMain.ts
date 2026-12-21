@@ -4,13 +4,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import { findRushRepo } from './rushRepo.js';
-import { DEFAULT_PASS_TIMEOUT_MS, DEFAULT_STALL_MS, scanPooled } from './scan.js';
+import {
+  DEFAULT_PASS_TIMEOUT_MS,
+  DEFAULT_STALL_MS,
+  scanPooled,
+  type ScanStep,
+  type StepTiming,
+} from './scan.js';
 import { parseConcurrency } from './engine.js';
-import { guardDefaultReportDir, ScopeConflictError, writeReports } from './report.js';
+import {
+  guardDefaultReportDir,
+  guardScopeConflict,
+  ScopeConflictError,
+  writeReports,
+} from './report.js';
 import { FallowRushError } from './errors.js';
 import { fallowMcpBin, fallowVersion } from './fallowBin.js';
 import { publish } from './publish.js';
 import type { Rollup } from './types.js';
+
+/** `--timings` names this many of the slowest project passes. HELP reads it, so it comes first. */
+const TIMINGS_SLOWEST = 5;
 
 const HELP = `fallow-rush: Fallow codebase intelligence across a Rush monorepo
 
@@ -37,9 +51,10 @@ Options:
                           Cannot be combined with --changed-since.
   --project <name>        Narrow to the named Rush project(s). Repeatable.
                           Narrows project rollups, aggregate counts, and the
-                          --fail-on-findings gate; monorepo-wide dupes/health
-                          and the root pass are unaffected. The rollup records
-                          the filter in "projectsFilter".
+                          --fail-on-findings gate. The root pass still covers
+                          the whole repo, for dead code only: dupes and health
+                          are not computed. The rollup records the filter in
+                          "projectsFilter".
   --out <dir>             Report directory (default: common/temp/fallow-rush;
                           relative paths resolve from the repo root). Writes
                           monorepo.{json,md} + projects/<name>.{json,md}
@@ -80,6 +95,10 @@ Options:
                           path is refused (exit 2) before anything runs.
                           Relative paths resolve from the folder you ran the
                           command in, not from the Rush root as --out does.
+  --timings               Print on stderr how long each step took: the git
+                          scope, the engine check, the root pass, the project
+                          passes (the slowest ${TIMINGS_SLOWEST} by name) and the report
+                          write. Printed when the scan fails, too.
   -h, --help              Show this help.
 
 Subcommand:
@@ -234,6 +253,26 @@ function envelopeOf({ exitCode, data, error }: Outcome): ResultEnvelope {
   };
 }
 
+/**
+ * The options `fallow-report` parses. Every one but `help` must also be declared in
+ * `command-line.json`, or Rush rejects it before the plugin sees it (a test holds the two equal).
+ */
+export const REPORT_OPTIONS = {
+  'changed-since': { type: 'string' },
+  base: { type: 'string' },
+  project: { type: 'string', multiple: true },
+  report: { type: 'string' },
+  out: { type: 'string' },
+  concurrency: { type: 'string' },
+  'pass-timeout': { type: 'string' },
+  'stall-timeout': { type: 'string' },
+  'fail-on-findings': { type: 'boolean' },
+  json: { type: 'boolean' },
+  'json-file': { type: 'string' },
+  timings: { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+} as const;
+
 /** The options `fallow-report` takes, as `parseArgs` returns them. */
 interface ReportOptions {
   'changed-since'?: string;
@@ -247,7 +286,70 @@ interface ReportOptions {
   'fail-on-findings'?: boolean;
   json?: boolean;
   'json-file'?: string;
+  timings?: boolean;
   help?: boolean;
+}
+
+const STEP_LABELS: Readonly<Record<ScanStep, string>> = {
+  'git-scope': 'git scope',
+  engine: 'engine check',
+  'config-path': 'config path',
+  'resolved-config': 'resolved config',
+  'root-pass': 'root pass',
+  'changed-files': 'changed files',
+  'project-pass': 'project pass',
+  'project-passes': 'project passes',
+  'list-files': 'file list',
+  rollup: 'rollup',
+};
+
+/** The order `--timings` prints the steps in: the scan's own, whichever step ends first. */
+const STEP_ORDER: readonly ScanStep[] = Object.keys(STEP_LABELS) as ScanStep[];
+
+/** `--timings`: each step's wall time on stderr, the project passes as one line. */
+function writeTimings(
+  stderr: Writable,
+  timings: readonly StepTiming[],
+  reportsMs: number | undefined,
+  totalMs: number,
+): void {
+  const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)} s`;
+  const line = (label: string, text: string): string => `  ${label.padEnd(16)} ${text}`;
+  const passes = timings.filter(({ step }) => step === 'project-pass');
+  const lines: string[] = [];
+  const ordered = timings.toSorted(
+    (a, b) => STEP_ORDER.indexOf(a.step) - STEP_ORDER.indexOf(b.step),
+  );
+  for (const timing of ordered) {
+    if (timing.step === 'project-pass') continue;
+    let text = seconds(timing.ms);
+    if (timing.restarted) text += ' (stalled once, started again)';
+    if (timing.alongsideRootPass) text += ', alongside the root pass';
+    if (timing.step === 'project-passes') {
+      const summed = passes.reduce((sum, pass) => sum + pass.ms, 0);
+      const slowest = passes.toSorted((a, b) => b.ms - a.ms).slice(0, TIMINGS_SLOWEST);
+      text +=
+        `: ${timing.passes ?? passes.length} pass(es), at most ${timing.concurrency ?? 1} at once, ` +
+        `${seconds(summed)} summed`;
+      if (slowest.length > 0) {
+        text += `; slowest: ${slowest
+          .map(
+            (pass) =>
+              `${terminalText(pass.project ?? '?')} ${seconds(pass.ms)}` +
+              `${pass.restarted ? ' (started again)' : ''}`,
+          )
+          .join(', ')}`;
+      }
+    }
+    lines.push(line(STEP_LABELS[timing.step], text));
+  }
+  // A scan that failed inside the pool never reaches its project-passes line: list what ran.
+  if (passes.length > 0 && !timings.some(({ step }) => step === 'project-passes')) {
+    lines.push(line(STEP_LABELS['project-passes'], `${passes.length} pass(es) finished or failed`));
+  }
+  if (reportsMs !== undefined) lines.push(line('reports written', seconds(reportsMs)));
+  lines.push(line('total', seconds(totalMs)));
+  stderr.write(`fallow-rush: timings (wall time)\n${lines.join('\n')}\n`);
 }
 
 /** How a report run ended: its exit code, the rollup `--json` prints, and why it stopped early. */
@@ -330,20 +432,7 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
   try {
     ({ values } = parseArgs({
       args: argv,
-      options: {
-        'changed-since': { type: 'string' },
-        base: { type: 'string' },
-        project: { type: 'string', multiple: true },
-        report: { type: 'string' },
-        out: { type: 'string' },
-        concurrency: { type: 'string' },
-        'pass-timeout': { type: 'string' },
-        'stall-timeout': { type: 'string' },
-        'fail-on-findings': { type: 'boolean' },
-        json: { type: 'boolean' },
-        'json-file': { type: 'string' },
-        help: { type: 'boolean', short: 'h' },
-      },
+      options: REPORT_OPTIONS,
     }));
   } catch (err) {
     stderr.write(`${err instanceof Error ? err.message : String(err)}\n\n${HELP}`);
@@ -423,12 +512,29 @@ async function report(
 
   const output = values.out ?? values.report;
   const explicitOut = output !== undefined;
+  const timings: StepTiming[] = [];
+  const started = performance.now();
+  let reportsMs: number | undefined;
+  const flushTimings = (): void => {
+    if (values.timings) writeTimings(stderr, timings, reportsMs, performance.now() - started);
+  };
   try {
     const reportDir =
       output !== undefined
         ? path.resolve(repo.rushJsonFolder, output)
         : path.join(repo.rushJsonFolder, 'common', 'temp', 'fallow-rush');
     if (!explicitOut) guardDefaultReportDir(reportDir);
+    // Refuse a scope clash now, from the arguments, rather than after the scan: the same check
+    // runs again under the report lock before anything is written.
+    const narrowed = values.project !== undefined && values.project.length > 0;
+    guardScopeConflict(
+      {
+        projectsFilter: narrowed ? [...values.project!].toSorted() : null,
+        scoped: narrowed || values['changed-since'] !== undefined || values.base !== undefined,
+      },
+      reportDir,
+      { explicitOut },
+    );
     const rollup = await scanPooled(
       repo,
       { changedSince: values['changed-since'], base: values.base, projects: values.project },
@@ -443,6 +549,7 @@ async function report(
               'killed it and started it again\n',
           );
         },
+        ...(values.timings ? { onTiming: (timing: StepTiming) => timings.push(timing) } : {}),
         onEngine: ({ package: used, passedOver }) => {
           if (used === undefined || passedOver === undefined) return;
           stderr.write(
@@ -460,7 +567,9 @@ async function report(
           .join(', ')}\n`,
       );
     }
+    const writing = performance.now();
     writeReports(rollup, reportDir, { explicitOut });
+    reportsMs = performance.now() - writing;
     const degraded = rollup.monorepo.degraded ?? [];
     if (degraded.length > 0) {
       // A project pass is listed before the root pass. The root pass's entries are notes on the
@@ -539,8 +648,10 @@ async function report(
     const gated =
       values['fail-on-findings'] &&
       (rollup.monorepo.totalFindings > 0 || rollup.monorepo.unsupported.length > 0);
+    flushTimings();
     return { exitCode: gated ? 3 : 0, data: rollup };
   } catch (err) {
+    flushTimings();
     if (err instanceof FallowRushError) {
       stderr.write(`fallow-rush: ${err.code}: ${terminalText(err.message)}\n`);
       return { exitCode: err.exitCode, data: null, error: `${err.code}: ${err.message}` };

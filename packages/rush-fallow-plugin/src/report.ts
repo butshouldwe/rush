@@ -103,7 +103,7 @@ export function monorepoMarkdown(rollup: Rollup): string {
       : []),
     ...(rollup.projectsFilter
       ? [
-          `- **Narrowed to project(s): ${rollup.projectsFilter.map((project) => markdownCode(project)).join(', ')}** — not a full-repo view`,
+          `- **Narrowed to project(s): ${rollup.projectsFilter.map((project) => markdownCode(project)).join(', ')}** — not a full-repo view; duplication and health are not computed`,
         ]
       : []),
     `- Attributed findings: **${rollup.monorepo.totalFindings}**`,
@@ -258,6 +258,24 @@ export interface WriteReportsOptions {
   explicitOut?: boolean;
 }
 
+/** What the scope-clobber guard compares: the project narrowing a run records, and whether the
+ * run is scoped at all (`--project`, `--changed-since` or `--base`). */
+export interface ReportScope {
+  projectsFilter: string[] | null;
+  scoped: boolean;
+}
+
+/** The scope a rollup records. */
+export function scopeOf(rollup: Rollup): ReportScope {
+  return {
+    projectsFilter: rollup.projectsFilter,
+    scoped:
+      rollup.projectsFilter !== null ||
+      rollup.changedSince !== null ||
+      (rollup.base ?? null) !== null,
+  };
+}
+
 function describeScope(filter: string[] | null | 'corrupt'): string {
   if (filter === 'corrupt') return 'unreadable (existing monorepo.json did not parse)';
   return filter === null ? 'the full repo (unscoped)' : `project(s) ${filter.join(', ')}`;
@@ -290,8 +308,8 @@ function readExistingProjectsFilter(
 }
 
 /**
- * Guard against issue #5: a **scoped** run (`--project` and/or
- * `--changed-since`) that would land on top of a report recorded for a
+ * Guard against issue #5: a **scoped** run (`--project`, `--changed-since`
+ * or `--base`) that would land on top of a report recorded for a
  * *different* project scope refuses outright, rather than silently dropping
  * the other scope's projects when `projects/` is rebuilt. The comparison is
  * on `projectsFilter` specifically - that's the field whose change actually
@@ -301,23 +319,27 @@ function readExistingProjectsFilter(
  * Unscoped (full) runs always proceed - a full snapshot supersedes anything
  * that was there before. An explicit `--out`/`--report` is also always
  * exempt: the user picked this destination on purpose.
+ *
+ * The CLI calls it before the scan, from the arguments alone, so a clash is
+ * refused before minutes of analysis rather than after; `writeReports` calls
+ * it again, under the report lock, before it writes.
  */
-function guardScopeConflict(rollup: Rollup, reportDir: string, options: WriteReportsOptions): void {
+export function guardScopeConflict(
+  scope: ReportScope,
+  reportDir: string,
+  options: WriteReportsOptions,
+): void {
   if (options.explicitOut) return;
-  const isScopedRun =
-    rollup.projectsFilter !== null ||
-    rollup.changedSince !== null ||
-    (rollup.base ?? null) !== null;
-  if (!isScopedRun) return;
+  if (!scope.scoped) return;
 
   const existing = readExistingProjectsFilter(path.join(reportDir, 'monorepo.json'));
   if (existing === 'absent') return; // nothing recorded yet — nothing to conflict with
-  const differs = existing === 'corrupt' || !scopesEqual(existing, rollup.projectsFilter);
+  const differs = existing === 'corrupt' || !scopesEqual(existing, scope.projectsFilter);
   if (!differs) return;
 
   throw new ScopeConflictError(
     `refusing to overwrite "${reportDir}": the existing report was generated for ${describeScope(existing)}, ` +
-      `but this run is scoped to ${describeScope(rollup.projectsFilter)}. Rebuilding "projects/" here would ` +
+      `but this run is scoped to ${describeScope(scope.projectsFilter)}. Rebuilding "projects/" here would ` +
       `silently drop the other scope's project files. Pass --out <fresh-dir> for this run, or delete ` +
       `"${reportDir}" first if you intend to replace it.`,
   );
@@ -545,7 +567,7 @@ export function writeReports(
   fs.mkdirSync(reportDir, { recursive: true });
   const lock = acquireReportLock(reportDir);
   try {
-    guardScopeConflict(rollup, reportDir, options);
+    guardScopeConflict(scopeOf(rollup), reportDir, options);
     guardForeignProjectsDir(reportDir);
 
     const written: string[] = [];

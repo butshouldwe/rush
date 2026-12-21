@@ -26,7 +26,7 @@ vi.mock('./scan.js', async (importOriginal) => {
   return { ...actual, scanPooled: vi.fn(actual.scanPooled) };
 });
 
-import { run as runFallow, type RunContext } from './cliMain.js';
+import { REPORT_OPTIONS, run as runFallow, type RunContext } from './cliMain.js';
 import type { NativeEngine } from './engine.js';
 import { FallowRushError } from './errors.js';
 import { fallowMcpBin } from './fallowBin.js';
@@ -119,19 +119,9 @@ describe('cli contract (in-process, no build required)', () => {
   it('--help exits 0 and documents every accepted flag', async () => {
     const { status, stdout } = await runCliInProcess(['--help']);
     expect(status).toBe(0);
-    for (const flag of [
-      '--changed-since',
-      '--base',
-      '--project',
-      '--out',
-      '--report',
-      '--concurrency',
-      '--pass-timeout',
-      '--fail-on-findings',
-      '--json',
-      'mcp',
-    ]) {
-      expect(stdout).toContain(flag);
+    // Every option the CLI parses, read from the parser's own table, so a new one can't go undocumented.
+    for (const flag of [...Object.keys(REPORT_OPTIONS).map((name) => `--${name}`), 'mcp']) {
+      expect(stdout, flag).toContain(flag);
     }
     expect(stdout).toContain('Deprecated alias of --out');
     expect(stdout).toMatch(
@@ -296,6 +286,40 @@ describe('cli contract (in-process, no build required)', () => {
     }
   });
 
+  it('refuses a scoped run onto a differently scoped report before it scans', async () => {
+    try {
+      await withRushRepo(async (dir) => {
+        const reportDir = path.join(dir, 'common', 'temp', 'fallow-rush');
+        fs.mkdirSync(reportDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(reportDir, 'monorepo.json'),
+          JSON.stringify({ projectsFilter: ['@x/a'] }),
+        );
+        vi.mocked(scanPooled).mockClear();
+        // One after another: each run reads the same report folder.
+        const projectRun = await runCliInProcess(['--project', '@x/b'], dir);
+        const changedRun = await runCliInProcess(['--changed-since', 'HEAD~1'], dir);
+        const baseRun = await runCliInProcess(['--base', 'main'], dir);
+        for (const refused of [projectRun, changedRun, baseRun]) {
+          expect(refused.status).toBe(2);
+          expect(refused.stderr).toContain('this run is scoped to');
+        }
+        expect(vi.mocked(scanPooled)).not.toHaveBeenCalled();
+
+        // The same scope, and an explicit --out, still reach the scan.
+        vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+        expect((await runCliInProcess(['--project', '@x/a'], dir)).status).toBe(0);
+        vi.mocked(scanPooled).mockResolvedValueOnce(cliRollup({}));
+        expect(
+          (await runCliInProcess(['--project', '@x/b', '--out', 'elsewhere'], dir)).status,
+        ).toBe(0);
+        expect(vi.mocked(scanPooled)).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
   it('says on stderr which run stalled and was started again, and keeps the exit code', async () => {
     try {
       await withRushRepo(async (dir) => {
@@ -312,6 +336,95 @@ describe('cli contract (in-process, no build required)', () => {
         expect(stderr.split('\n').filter(Boolean)).toEqual([
           'fallow-rush: fallow dead-code --threads 1 --format json --quiet stopped making progress in ' +
             '/repo/projects/lib\\x1B[2J (no CPU in its process tree for 120 s); killed it and started it again',
+        ]);
+      });
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
+  it('--timings prints each step on stderr, after a scan and after a failed one, and nothing without it', async () => {
+    try {
+      await withRushRepo(async (dir) => {
+        const tell = (args: Parameters<typeof scanPooled>): void => {
+          const onTiming = args[2]?.onTiming;
+          onTiming?.({ step: 'git-scope', ms: 400 });
+          onTiming?.({ step: 'root-pass', ms: 52_310, restarted: true });
+          onTiming?.({ step: 'project-pass', ms: 1_500, project: '@x/fast' });
+          onTiming?.({ step: 'project-pass', ms: 9_120, project: '@x/slow\u001b[2J' });
+          onTiming?.({ step: 'project-passes', ms: 9_200, passes: 2, concurrency: 2 });
+        };
+        vi.mocked(scanPooled).mockImplementationOnce(async (...args) => {
+          tell(args);
+          return cliRollup({});
+        });
+        const timed = await runCliInProcess(['--timings'], dir);
+        expect(timed.status).toBe(0);
+        const lines = timed.stderr.split('\n').filter(Boolean);
+        expect(lines.slice(0, 4)).toEqual([
+          'fallow-rush: timings (wall time)',
+          '  git scope        0.40 s',
+          '  root pass        52.31 s (stalled once, started again)',
+          '  project passes   9.20 s: 2 pass(es), at most 2 at once, 10.62 s summed; ' +
+            'slowest: @x/slow\\x1B[2J 9.12 s, @x/fast 1.50 s',
+        ]);
+        expect(lines[4]).toMatch(/^ {2}reports written +\d+\.\d{2} s$/);
+        expect(lines[5]).toMatch(/^ {2}total +\d+\.\d{2} s$/);
+        expect(lines).toHaveLength(6);
+
+        vi.mocked(scanPooled).mockImplementationOnce(async (...args) => {
+          tell(args);
+          throw new FallowRushError('FALLOW_RUSH_TIMEOUT', 'a pass did not finish');
+        });
+        const failed = await runCliInProcess(['--timings'], dir);
+        expect(failed.status).toBe(1);
+        expect(failed.stderr).toContain('fallow-rush: timings (wall time)\n  git scope');
+        expect(failed.stderr).not.toContain('reports written');
+        expect(failed.stderr).toContain('fallow-rush: FALLOW_RUSH_TIMEOUT: a pass did not finish');
+
+        vi.mocked(scanPooled).mockImplementationOnce(async (...args) => {
+          expect(args[2]?.onTiming).toBeUndefined();
+          return cliRollup({});
+        });
+        const quiet = await runCliInProcess([], dir);
+        expect(quiet.status).toBe(0);
+        expect(quiet.stderr).toBe('');
+      });
+    } finally {
+      vi.mocked(scanPooled).mockClear();
+    }
+  });
+
+  it('--timings prints the steps in the scan’s order, and marks those that ran alongside the root pass', async () => {
+    try {
+      await withRushRepo(async (dir) => {
+        vi.mocked(scanPooled).mockImplementationOnce(async (...args) => {
+          const onTiming = args[2]?.onTiming;
+          // A --base run: the listing and the pool end before the root pass does.
+          onTiming?.({ step: 'git-scope', ms: 40 });
+          onTiming?.({ step: 'changed-files', ms: 800, alongsideRootPass: true });
+          onTiming?.({ step: 'project-pass', ms: 1_000, project: '@x/docs' });
+          onTiming?.({
+            step: 'project-passes',
+            ms: 1_010,
+            passes: 1,
+            concurrency: 1,
+            alongsideRootPass: true,
+          });
+          onTiming?.({ step: 'root-pass', ms: 5_200 });
+          onTiming?.({ step: 'rollup', ms: 40 });
+          return cliRollup({});
+        });
+        const timed = await runCliInProcess(['--timings'], dir);
+        expect(timed.status).toBe(0);
+        expect(timed.stderr.split('\n').filter(Boolean).slice(0, 6)).toEqual([
+          'fallow-rush: timings (wall time)',
+          '  git scope        0.04 s',
+          '  root pass        5.20 s',
+          '  changed files    0.80 s, alongside the root pass',
+          '  project passes   1.01 s, alongside the root pass: 1 pass(es), at most 1 at once, 1.00 s summed; ' +
+            'slowest: @x/docs 1.00 s',
+          '  rollup           0.04 s',
         ]);
       });
     } finally {

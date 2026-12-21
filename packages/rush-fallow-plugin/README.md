@@ -76,6 +76,7 @@ rush fallow-report --out reports/fallow     # override report dir (default commo
 rush fallow-report --concurrency 50%        # project passes at once (default: RUSH_PARALLELISM, else all cores)
 rush fallow-report --pass-timeout 120       # seconds per Fallow run before it is killed (default 600)
 rush fallow-report --stall-timeout 60       # seconds a run may sit idle before it is killed and run again (default 120, 0 = off)
+rush fallow-report --base origin/main --timings  # how long each step took, on stderr (also when the scan fails)
 ```
 
 Run it from any folder in the repository: the scan, the default report
@@ -243,9 +244,12 @@ Semantics worth knowing:
   it leaves code spans alone. The JSON reports keep each value as Fallow gave
   it.
 - **`--project` narrows** the project rollups, the aggregate counts, and the
-  `--fail-on-findings` gate. The monorepo-wide sections (dupes, health,
-  plumbing) and the root pass's cost are unaffected; the rollup records the
-  narrowing in `projectsFilter`, so a partial view is always labeled.
+  `--fail-on-findings` gate. The root pass still scans the whole repo, so
+  exports and cycles are judged against every importer, but for dead code
+  only: duplication and health are monorepo-wide and attributed to no project,
+  so a narrowed run leaves them out (as `--base` does). Run without
+  `--project` for those. The rollup records the narrowing in
+  `projectsFilter`, so a partial view is always labeled.
 - **Clobber guard (closes [issue #5](https://github.com/butshouldwe/rush/issues/5))**:
   a scoped run (`--project` and/or `--changed-since`) that would land on top
   of a report recorded for a *different* `--project` scope refuses (exit 2)
@@ -282,11 +286,16 @@ Semantics worth knowing:
   binary that fails is never run (`FALLOW_RUSH_ENGINE_ERROR`). It must then
   answer `fallow --version` with the pinned version; on Linux, a build that
   cannot load is passed over for the next installed one (see "Old glibc").
-  The root pass
-  then runs alone, and the per-project passes run in a bounded pool
-  (`--concurrency`, parsed like Rush's `--parallelism`: an integer, `50%`, or
-  `max`; default `RUSH_PARALLELISM`, else the core count, less one on
-  Windows), each with one thread and no incremental cache, so projects no
+  In a full or `--changed-since` run the root pass
+  then runs alone, and the per-project passes run after it in a bounded pool,
+  so the two never hold memory at once. A scoped run (`--base` or
+  `--project`) usually has few project passes, and none needs the root pass's result:
+  they run while it does, and so does `--base`'s listing of the changed files
+  (`--timings` marks those steps "alongside the root pass"). The pool is
+  bounded by `--concurrency` (parsed like Rush's `--parallelism`: an integer,
+  `50%`, or `max`; default `RUSH_PARALLELISM`, else the core count, less one
+  on Windows), and each project pass runs with one thread and no incremental
+  cache, so projects no
   longer get a `.fallow/` directory (the root pass still writes one at the
   repository root). Every Fallow run has a deadline (`--pass-timeout`,
   default 600 s); a run past it is killed together with the processes it

@@ -640,6 +640,8 @@ function assertRequestsApplied(
 interface PassPlan {
   changedSince: string | undefined;
   base: BaseComparison | undefined;
+  /** A run narrowed with `--project` (and not `--base`): the root pass runs the dead-code analysis only. */
+  deadCodeOnly: boolean;
 }
 
 /**
@@ -651,9 +653,20 @@ function auditArgs(mergeBase: string, only: string): string[] {
   return ['audit', '--base', mergeBase, '--gate', 'new-only', '--only', only];
 }
 
+/**
+ * What a narrowed root pass asks fallow for. Duplication and health are monorepo-wide and attributed to no
+ * project, and health is most of a cold root pass's cost: its hotspots, targets and change coupling read the git
+ * history. A narrowed run reports on its projects, so it leaves both out, as an introduced-only run does. The
+ * dead-code section is the same either way.
+ */
+export const DEAD_CODE_ONLY_ARGS: readonly string[] = ['--only', 'dead-code'];
+
 function rootPassArgs(plan: PassPlan): string[] {
   if (plan.base) return auditArgs(plan.base.mergeBase, 'dead-code,architecture');
-  return plan.changedSince ? ['--changed-since', plan.changedSince] : [];
+  return [
+    ...(plan.deadCodeOnly ? DEAD_CODE_ONLY_ARGS : []),
+    ...(plan.changedSince ? ['--changed-since', plan.changedSince] : []),
+  ];
 }
 
 function rootPassKind(plan: PassPlan): ReportKind {
@@ -754,7 +767,8 @@ function checkRootPass(document: Record<string, unknown>, plan: PassPlan): Fallo
       'the root pass returned no dead-code section ("check"), so there is nothing to attribute',
     );
   }
-  return combined;
+  // A narrowed root pass asked for dead code only; it reports no duplication or health.
+  return plan.deadCodeOnly ? { ...combined, dupes: null, health: null } : combined;
 }
 
 /**
@@ -971,13 +985,19 @@ function passProjects(
   return selected.filter((project) => scanned.has(project.packageName));
 }
 
-function passPlan(exec: ProcessRunner, root: string, options: ScanOptions): PassPlan {
+function passPlan(
+  exec: ProcessRunner,
+  root: string,
+  options: ScanOptions,
+  narrowed: boolean,
+): PassPlan {
   if (options.base !== undefined && options.changedSince !== undefined) {
     throw new RangeError('--base and --changed-since cannot be combined');
   }
   return {
     changedSince: options.changedSince,
     base: options.base === undefined ? undefined : resolveBase(exec, root, options.base),
+    deadCodeOnly: narrowed && options.base === undefined,
   };
 }
 
@@ -1137,8 +1157,9 @@ function finishRollup(
  *
  *  Pass 1 — fallow at the repo root: monorepo-aware reachability. This is the
  *  only pass that can correctly judge exports ("is this imported anywhere?")
- *  and cross-package cycles. It always scans the whole repo — `--project`
- *  narrows reporting and the per-project pass, not this cost. It loads the
+ *  and cross-package cycles. It always scans the whole repo; `--project`
+ *  narrows reporting and the per-project pass, and leaves out duplication and
+ *  health, which it would not report on (DEAD_CODE_ONLY_ARGS). It loads the
  *  repository's own config plus test files as entry points, so code that
  *  only tests use is reachable (rootPassConfig.ts).
  *
@@ -1163,7 +1184,7 @@ export function scan(
   exec: ProcessRunner = runProcess,
 ): Rollup {
   const { narrowed, selected } = selectProjects(repo, options);
-  const plan = passPlan(exec, repo.rushJsonFolder, options);
+  const plan = passPlan(exec, repo.rushJsonFolder, options, narrowed);
   const scope = plan.base
     ? baseScope(repo, selected, changedFiles(exec, repo.rushJsonFolder, plan.base.mergeBase))
     : undefined;
@@ -1208,6 +1229,35 @@ export interface StalledRun {
   stallMs: number;
 }
 
+/** A step of a pooled scan, in the order the scan takes them. */
+export type ScanStep =
+  | 'git-scope'
+  | 'engine'
+  | 'config-path'
+  | 'resolved-config'
+  | 'root-pass'
+  | 'changed-files'
+  | 'project-pass'
+  | 'project-passes'
+  | 'list-files'
+  | 'rollup';
+
+/** How long one step of a pooled scan took. */
+export interface StepTiming {
+  step: ScanStep;
+  /** Wall time in milliseconds. For a fallow run the watch restarted, both tries. */
+  ms: number;
+  /** The project, for one `project-pass`. */
+  project?: string;
+  /** The stall watch killed the first try and this time includes the second. */
+  restarted?: boolean;
+  /** For `project-passes`: how many passes the pool ran, and at most how many at once. */
+  passes?: number;
+  concurrency?: number;
+  /** For `changed-files` and `project-passes`: the step ran while the root pass did. */
+  alongsideRootPass?: boolean;
+}
+
 /** Pooled project passes each get one thread (the pool supplies the
  * parallelism) and no incremental cache, which would otherwise write a
  * `.fallow/` directory into every project and gave no speedup. */
@@ -1229,6 +1279,10 @@ export interface PoolOptions {
   engine?: NativeEngine;
   /** Told which engine the scan resolved, before any pass runs. */
   onEngine?: (engine: NativeEngine) => void;
+  /** Told how long each step took, as it ends; a fallow run that fails is told too. */
+  onTiming?: (timing: StepTiming) => void;
+  /** Milliseconds from an arbitrary origin, for {@link onTiming}. Default: `performance.now`. */
+  clock?: () => number;
   exec?: AsyncProcessRunner;
   /** Runs `git rev-parse HEAD` for the rollup's gitSha. */
   gitExec?: ProcessRunner;
@@ -1291,15 +1345,41 @@ export async function scanPooled(
     all.map((project) => [project.packageName, containedProjectDir(repo.rushJsonFolder, project)]),
   );
   const gitExec = pool.gitExec ?? runProcess;
+  const clock = pool.clock ?? (() => performance.now());
+  // Each step tells onTiming how long it took when it ends, whether or not it throws.
+  const tell = (step: ScanStep, started: number, extra?: () => Partial<StepTiming>): void =>
+    pool.onTiming?.({ step, ms: clock() - started, ...extra?.() });
+  const timedSync = <T>(step: ScanStep, work: () => T, extra?: () => Partial<StepTiming>): T => {
+    const started = clock();
+    try {
+      return work();
+    } finally {
+      tell(step, started, extra);
+    }
+  };
+  const timed = async <T>(
+    step: ScanStep,
+    work: () => Promise<T>,
+    extra?: () => Partial<StepTiming>,
+  ): Promise<T> => {
+    const started = clock();
+    try {
+      return await work();
+    } finally {
+      tell(step, started, extra);
+    }
+  };
   // A --base fallow could not compare with refuses before the engine is
   // verified or any pass runs.
-  const plan = passPlan(gitExec, repo.rushJsonFolder, options);
-  const scope = plan.base
-    ? baseScope(repo, all, changedFiles(gitExec, repo.rushJsonFolder, plan.base.mergeBase))
-    : undefined;
-  const selected = passProjects(all, scope);
-  const projectDirs = selected.map((project) => dirs.get(project.packageName)!);
-  const engine = pool.engine ?? resolveNativeEngine();
+  const plan = timedSync('git-scope', () =>
+    passPlan(gitExec, repo.rushJsonFolder, options, narrowed),
+  );
+  // A scoped run (--base or --project) usually has few project passes, and none of them needs the root
+  // pass's result, so they run while it does, and so does --base's listing of the changed files,
+  // which picks them. A full or --changed-since run, hundreds of passes, waits for the root pass,
+  // so the root pass and the pool never hold memory at the same time.
+  const alongside = plan.base !== undefined || narrowed;
+  const engine = timedSync('engine', () => pool.engine ?? resolveNativeEngine());
   pool.onEngine?.(engine);
   const exec = pool.exec ?? runProcessAsync;
   const timeoutMs = pool.passTimeoutMs ?? DEFAULT_PASS_TIMEOUT_MS;
@@ -1307,58 +1387,126 @@ export async function scanPooled(
   const stallMs = pool.stallMs ?? DEFAULT_STALL_MS;
   const watch = stallMs > 0 ? { stallMs } : undefined;
   // A stalled run is killed and started once more; the second result stands.
-  const watched = async (args: string[], cwd: string): Promise<ProcessResult> => {
+  const watched = async (
+    args: string[],
+    cwd: string,
+    step: ScanStep,
+    project?: string,
+  ): Promise<ProcessResult> => {
     const argv = [...engine.prefixArgs, ...args];
-    const first = await exec(engine.command, argv, cwd, timeoutMs, watch);
-    if (first.stalledAfterMs === undefined) return first;
-    pool.onStall?.({ args, cwd, stallMs });
-    return exec(engine.command, argv, cwd, timeoutMs, watch);
+    let restarted = false;
+    return timed(
+      step,
+      async () => {
+        const first = await exec(engine.command, argv, cwd, timeoutMs, watch);
+        if (first.stalledAfterMs === undefined) return first;
+        restarted = true;
+        pool.onStall?.({ args, cwd, stallMs });
+        return exec(engine.command, argv, cwd, timeoutMs, watch);
+      },
+      () => ({
+        ...(project === undefined ? {} : { project }),
+        ...(restarted ? { restarted } : {}),
+      }),
+    );
   };
   const run = async (
     args: string[],
     cwd: string,
     kind: ReportKind | undefined,
+    step: ScanStep,
+    project?: string,
   ): Promise<Record<string, unknown>> =>
-    interpretFallowResult(await watched([...args, ...JSON_ARGS], cwd), args, cwd, kind);
+    interpretFallowResult(
+      await watched([...args, ...JSON_ARGS], cwd, step, project),
+      args,
+      cwd,
+      kind,
+    );
 
   const root = repo.rushJsonFolder;
-  const found = repoConfigPath(await watched([...CONFIG_PATH_ARGS], root), root);
+  const found = repoConfigPath(await watched([...CONFIG_PATH_ARGS], root, 'config-path'), root);
   const framework =
     found === undefined
       ? []
-      : resolvedFramework(await run([...RESOLVED_CONFIG_ARGS], root, undefined), root);
+      : resolvedFramework(
+          await run([...RESOLVED_CONFIG_ARGS], root, undefined, 'resolved-config'),
+          root,
+        );
   const config = writeRootPassConfig(root, found, framework);
-  const rootPass = checkRootPass(
-    await run([...rootPassArgs(plan), '--config', config], root, rootPassKind(plan)),
-    plan,
-  );
+  // The root pass starts here; an async function runs up to its first await, so fallow is
+  // spawned before the next line. The no-op handler keeps a failure that lands while the project
+  // passes run from counting as unhandled; the result is awaited below either way.
+  const rootRun = run(
+    [...rootPassArgs(plan), '--config', config],
+    root,
+    rootPassKind(plan),
+    'root-pass',
+  ).then((document) => checkRootPass(document, plan));
+  rootRun.catch(() => undefined);
+  const rootFirst = alongside ? undefined : await rootRun;
+  const marked = (): Partial<StepTiming> => (alongside ? { alongsideRootPass: true } : {});
 
-  const outputs = await runPool(selected, concurrency, async (project) => {
-    const index = selected.indexOf(project);
-    return checkProjectPass(
-      await run(
-        [...projectPassArgs(plan), ...POOLED_PROJECT_ARGS],
-        projectDirs[index]!,
-        projectPassKind(plan),
-      ),
-      plan,
-      project.packageName,
+  let scope: BaseScope | undefined;
+  let selected: RushRepo['projects'];
+  let outputs: FallowDeadCodeOutput[];
+  try {
+    scope = plan.base
+      ? timedSync(
+          'changed-files',
+          () => baseScope(repo, all, changedFiles(gitExec, root, plan.base!.mergeBase)),
+          marked,
+        )
+      : undefined;
+    const chosen = passProjects(all, scope);
+    selected = chosen;
+    const projectDirs = chosen.map((project) => dirs.get(project.packageName)!);
+    outputs = await timed(
+      'project-passes',
+      () =>
+        runPool(chosen, concurrency, async (project) => {
+          const index = chosen.indexOf(project);
+          return checkProjectPass(
+            await run(
+              [...projectPassArgs(plan), ...POOLED_PROJECT_ARGS],
+              projectDirs[index]!,
+              projectPassKind(plan),
+              'project-pass',
+              project.packageName,
+            ),
+            plan,
+            project.packageName,
+          );
+        }),
+      () => ({
+        passes: chosen.length,
+        concurrency: Math.min(concurrency, chosen.length),
+        ...marked(),
+      }),
     );
-  });
+  } catch (error) {
+    // The root pass is not left running behind a failed listing or project pass. Its own
+    // failure, the earlier step, is the one reported.
+    if (alongside) await rootRun;
+    throw error;
+  }
+  const rootPass = rootFirst ?? (await rootRun);
   const projectPasses = new Map<string, FallowDeadCodeOutput>();
   for (const [index, project] of selected.entries()) {
     projectPasses.set(project.packageName, outputs[index]!);
   }
   const rootFiles = outputs.some(projectPassNeedsRootFiles)
-    ? rootFileSet(await run(LIST_FILES_ARGS, root, undefined))
+    ? rootFileSet(await run(LIST_FILES_ARGS, root, undefined, 'list-files'))
     : undefined;
 
-  return finishRollup(repo, options, narrowed, {
-    gitSha: gitSha(gitExec, root),
-    plan,
-    scope,
-    rootPass,
-    projectPasses,
-    rootFiles,
-  });
+  return timedSync('rollup', () =>
+    finishRollup(repo, options, narrowed, {
+      gitSha: gitSha(gitExec, root),
+      plan,
+      scope,
+      rootPass,
+      projectPasses,
+      rootFiles,
+    }),
+  );
 }

@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Add --timings to rush fallow-report: on stderr, how long each step of the scan took (git scope, engine check, config, root pass, project passes with the slowest by name, file list, rollup, report write), also when the scan fails. The --help test now checks every option the CLI parses, read from its own option table.",
+      "type": "minor",
+      "packageName": "@butshouldwe/rush-fallow-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

@@ -1,7 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { baseScope, scan, type ProcessRunner } from './scan.js';
+import {
+  baseScope,
+  DEAD_CODE_ONLY_ARGS,
+  scan,
+  scanPooled,
+  type AsyncProcessRunner,
+  type ProcessRunner,
+  type StepTiming,
+} from './scan.js';
+import type { NativeEngine } from './engine.js';
 import { PROJECT_PASS_FILTER_ARGS } from './categories.js';
 import { FallowRushError } from './errors.js';
 import { fallowBin } from './fallowBin.js';
@@ -92,6 +101,11 @@ const fakeExec: ProcessRunner = (bin, args, cwd) => {
   };
 };
 
+/** A flag and the argument after it, as a run passed them. */
+function pair(args: string[], flag: string): string[] {
+  return args.slice(args.indexOf(flag), args.indexOf(flag) + 2);
+}
+
 describe('scan (orchestration via injected runner)', () => {
   it('full run: distinct-problem aggregates, real dupes/health shapes, null filter', () => {
     const rollup = scan(repoFixture(), {}, fakeExec);
@@ -104,15 +118,41 @@ describe('scan (orchestration via injected runner)', () => {
     expect(rollup.gitSha).toBe('c'.repeat(40));
   });
 
-  it('narrowed run records the filter, narrows counts, keeps monorepo-wide sections', () => {
+  it('narrowed run records the filter, narrows counts, computes no dupes or health', () => {
     const rollup = scan(repoFixture(), { projects: ['web-app'] }, fakeExec);
     expect(rollup.projectsFilter).toEqual(['web-app']);
     expect(rollup.projects.map((p) => p.project)).toEqual(['web-app']);
     expect(rollup.monorepo.totalFindings).toBe(1);
     expect(rollup.monorepo.byType).toEqual({ 'unused-dependency': 1 });
-    // monorepo-wide sections are not project-attributed and survive narrowing
-    expect(rollup.monorepo.dupes['clone-groups']).toBe(2);
-    expect(rollup.monorepo.health['files-analyzed']).toBe(9);
+    // Duplication and health are monorepo-wide and attributed to no project:
+    // a narrowed run does not compute them, even when fallow returns them.
+    expect(rollup.monorepo.dupes).toEqual({});
+    expect(rollup.monorepo.health).toEqual({});
+  });
+
+  it('a narrowed root pass asks fallow for dead code only; a full one for everything', () => {
+    const rootArgs = (filter: string[] | undefined, changedSince?: string): string[] => {
+      const seen: string[][] = [];
+      const applied = changedSince
+        ? { 'changed-since': { status: 'applied', affects: 'scope', requested: changedSince } }
+        : undefined;
+      const runner: ProcessRunner = (bin, args, cwd) => {
+        const result = fakeExec(bin, args, cwd);
+        if (bin === 'git' || noRepoConfig(args) || args[1] === 'list') return result;
+        if (args[1] !== 'dead-code') seen.push(args.slice(1));
+        if (!applied) return result;
+        const document = JSON.parse(result.stdout) as Record<string, unknown>;
+        return { ...result, stdout: JSON.stringify({ ...document, request_outcomes: applied }) };
+      };
+      scan(repoFixture(), { projects: filter, changedSince }, runner);
+      expect(seen).toHaveLength(1);
+      return seen[0]!;
+    };
+    expect(pair(rootArgs(['web-app']), '--only')).toEqual([...DEAD_CODE_ONLY_ARGS]);
+    expect(rootArgs(undefined)).not.toContain('--only');
+    const narrowedSince = rootArgs(['web-app'], 'HEAD');
+    expect(pair(narrowedSince, '--only')).toEqual(['--only', 'dead-code']);
+    expect(pair(narrowedSince, '--changed-since')).toEqual(['--changed-since', 'HEAD']);
   });
 
   it('narrowed to both cycle members still counts the cycle once in aggregates', () => {
@@ -698,6 +738,151 @@ describe('scan --base: introduced findings only', () => {
     expect(() =>
       scan(repoFixture(), { base: 'origin/main', changedSince: 'HEAD' }, baseExec(noCalls())),
     ).toThrow(RangeError);
+  });
+});
+
+const STUB_ENGINE: NativeEngine = { command: 'fallow', prefixArgs: [], verification: 'verified' };
+
+/** {@link baseExec} as the pooled scan's two runners. Fallow sits behind an async seam that logs
+ * when each pass starts and ends, holds the root pass `rootMs` and a project pass 5 ms, and throws
+ * from the passes `fail` names. */
+function pooledBase(
+  log: string[],
+  replace: Parameters<typeof baseExec>[1] = {},
+  { rootMs = 40, fail = [] as Array<'root' | 'project'> } = {},
+): { gitExec: ProcessRunner; exec: AsyncProcessRunner } {
+  const sync = baseExec(noCalls(), replace);
+  const exec: AsyncProcessRunner = async (_command, args, cwd) => {
+    // baseExec reads fallow's arguments after the launcher the serial scan puts first.
+    const result = sync(process.execPath, ['fallow', ...args], cwd);
+    if (noRepoConfig(args) || args[0] === 'list') return result;
+    const project = cwd.includes(`${path.sep}projects${path.sep}`);
+    const what = project ? `project ${path.basename(cwd)}` : 'root';
+    log.push(`${what} start`);
+    await new Promise((resolve) => setTimeout(resolve, project ? 5 : rootMs));
+    log.push(`${what} end`);
+    if (fail.includes(project ? 'project' : 'root'))
+      throw new Error(`${project ? 'project' : 'root'} failed`);
+    return result;
+  };
+  return { gitExec: sync, exec };
+}
+
+describe('scanPooled --base: the listing and the project passes run while the root pass does', () => {
+  it('starts every project pass before the root pass ends, and builds the serial rollup', async () => {
+    const log: string[] = [];
+    const timings: StepTiming[] = [];
+    const pooled = await scanPooled(
+      repoFixture(),
+      { base: 'origin/main' },
+      {
+        ...pooledBase(log),
+        concurrency: 8,
+        engine: STUB_ENGINE,
+        onTiming: (timing) => timings.push(timing),
+      },
+    );
+    const rootEnd = log.indexOf('root end');
+    expect(log[0]).toBe('root start');
+    expect(log.filter((event) => event.endsWith(' start')).length).toBeGreaterThan(1);
+    for (const [at, event] of log.entries()) {
+      if (event.startsWith('project ') && event.endsWith(' start'))
+        expect(at).toBeLessThan(rootEnd);
+    }
+    const serial = scan(repoFixture(), { base: 'origin/main' }, baseExec(noCalls()));
+    pooled.generatedAt = serial.generatedAt;
+    expect(JSON.stringify(pooled)).toBe(JSON.stringify(serial));
+    const marked = timings
+      .filter(({ alongsideRootPass }) => alongsideRootPass)
+      .map(({ step }) => step);
+    expect(marked).toEqual(['changed-files', 'project-passes']);
+  });
+
+  it('a listing git cannot produce runs no project pass and lets the root pass end before it fails', async () => {
+    const log: string[] = [];
+    const error = await scanPooled(
+      repoFixture(),
+      { base: 'origin/main' },
+      { ...pooledBase(log, { failing: 'untracked' }), engine: STUB_ENGINE },
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(FallowRushError);
+    expect((error as FallowRushError).message).toContain('no project pass could be chosen');
+    expect(log).toEqual(['root start', 'root end']);
+  });
+
+  it('a failed project pass waits for the root pass; when both fail, the root pass is the one reported', async () => {
+    const projectOnly: string[] = [];
+    await expect(
+      scanPooled(
+        repoFixture(),
+        { base: 'origin/main' },
+        {
+          ...pooledBase(projectOnly, {}, { fail: ['project'] }),
+          concurrency: 1,
+          engine: STUB_ENGINE,
+        },
+      ),
+    ).rejects.toThrow('project failed');
+    expect(projectOnly.at(-1)).toBe('root end');
+
+    const both: string[] = [];
+    await expect(
+      scanPooled(
+        repoFixture(),
+        { base: 'origin/main' },
+        {
+          ...pooledBase(both, {}, { fail: ['root', 'project'] }),
+          concurrency: 1,
+          engine: STUB_ENGINE,
+        },
+      ),
+    ).rejects.toThrow('root failed');
+  });
+
+  it('a narrowed run overlaps too; a full run starts its project passes after the root pass', async () => {
+    const order = async (options: { projects?: string[] }): Promise<string[]> => {
+      const log: string[] = [];
+      const timings: StepTiming[] = [];
+      const { exec } = pooledBase(log, {
+        root: { kind: 'combined', schema_version: 16, check: { total_issues: 0 } },
+      });
+      const narrowedExec: AsyncProcessRunner = async (command, args, cwd, timeoutMs) => {
+        const result = await exec(command, args, cwd, timeoutMs);
+        // A dead-code project pass, not an audit: answer as fallow's dead-code does.
+        return args[0] === 'dead-code'
+          ? {
+              ...result,
+              status: 0,
+              stdout: JSON.stringify({ kind: 'dead-code', schema_version: 13, total_issues: 0 }),
+            }
+          : result;
+      };
+      await scanPooled(repoFixture(), options, {
+        exec: narrowedExec,
+        gitExec: () => ({ status: 0, stdout: 'c'.repeat(40), stderr: '' }),
+        concurrency: 8,
+        engine: STUB_ENGINE,
+        onTiming: (timing) => timings.push(timing),
+      });
+      log.push(
+        `marked ${timings
+          .filter(({ alongsideRootPass }) => alongsideRootPass)
+          .map(({ step }) => step)
+          .join(',')}`,
+      );
+      return log;
+    };
+    const narrowed = await order({ projects: ['web-app'] });
+    expect(narrowed).toEqual([
+      'root start',
+      'project web-app start',
+      'project web-app end',
+      'root end',
+      'marked project-passes',
+    ]);
+    const full = await order({});
+    expect(full.slice(0, 2)).toEqual(['root start', 'root end']);
+    expect(full.at(-1)).toBe('marked ');
   });
 });
 
