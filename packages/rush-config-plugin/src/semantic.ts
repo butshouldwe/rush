@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { ReadContext, liveReads } from './read-context.js';
 import { pathToFileURL } from 'node:url';
-import { Predicate, Schema } from 'effect';
+import { decodeReturnedDiagnostics, isObject } from './input.js';
 import { resource, registryFile } from './registry.js';
 import { inspectDeclaredPath } from './paths.js';
 import { diagnostic, fail } from './json.js';
@@ -20,17 +20,8 @@ import {
 
 const loadedPackageFingerprints = new Map<string, string>();
 
-const returnedDiagnostics = Schema.Array(
-  Schema.Struct({
-    code: Schema.NonEmptyString,
-    message: Schema.NonEmptyString,
-    pointer: Schema.optional(Schema.String),
-    severity: Schema.optional(Schema.Literals(['error', 'warning'])),
-    nextAction: Schema.optional(Schema.NonEmptyString),
-  }),
-);
 function freeze(value: unknown): void {
-  if (Predicate.isObject(value) || Array.isArray(value)) {
+  if (isObject(value) || Array.isArray(value)) {
     for (const child of Object.values(value)) freeze(child);
     Object.freeze(value);
   }
@@ -139,7 +130,7 @@ export async function runSemanticValidators(
       loadedPackageFingerprints.set(location.boundary, fingerprint);
       // eslint-disable-next-line no-await-in-loop -- Import and invocation are one serial admitted-check step.
       const module: unknown = await import(pathToFileURL(location.file).href);
-      const fn: unknown = Predicate.isObject(module) ? module[admission.export] : undefined;
+      const fn: unknown = isObject(module) ? module[admission.export] : undefined;
       if (typeof fn !== 'function')
         return fail('VALIDATOR_EXPORT', 'Admitted export is not a function', location.file);
       const context: ValidatorContext = Object.freeze({
@@ -157,9 +148,7 @@ export async function runSemanticValidators(
       });
       // eslint-disable-next-line no-await-in-loop -- Do not fan out admitted code or its declared local inspections.
       const output: unknown = await fn(context);
-      const decoded = Schema.decodeUnknownSync(returnedDiagnostics)(output, {
-        onExcessProperty: 'error',
-      });
+      const decoded = decodeReturnedDiagnostics(output);
       let failed = false;
       for (const item of decoded) {
         const severity = item.severity ?? 'error';

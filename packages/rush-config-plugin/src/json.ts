@@ -1,5 +1,5 @@
 import { ReadContext, liveReads } from './read-context.js';
-import { Schema } from 'effect';
+import { isInputValidationError } from './input.js';
 import path from 'node:path';
 import { getNodeValue, parseTree, printParseErrorCode, type Node } from 'jsonc-parser';
 import { ConfigurationError, type Diagnostic } from './types.js';
@@ -100,14 +100,13 @@ export function contained(base: string, file: string, reads: ReadContext = liveR
 
 export function diagnostic(error: unknown): ConfigurationError {
   if (error instanceof ConfigurationError) return error;
+  const invalid = isInputValidationError(error);
   return new ConfigurationError([
     {
-      code: Schema.isSchemaError(error) ? 'INVALID_INPUT' : 'INTERNAL',
-      kind: Schema.isSchemaError(error) ? 'validation' : 'execution',
-      message: Schema.isSchemaError(error)
-        ? error.message
-        : 'Unexpected runtime or filesystem failure',
-      nextAction: Schema.isSchemaError(error)
+      code: invalid ? 'INVALID_INPUT' : 'INTERNAL',
+      kind: invalid ? 'validation' : 'execution',
+      message: invalid ? error.message : 'Unexpected runtime or filesystem failure',
+      nextAction: invalid
         ? 'Correct the request to match the public API schema'
         : 'Check the runtime and filesystem before retrying',
     },

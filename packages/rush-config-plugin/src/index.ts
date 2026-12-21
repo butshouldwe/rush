@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { applyEditsEffect as managedApplyEdits, editStatus } from './authoring.js';
 export type {
   ApplyResult,
   EditEffects,
@@ -8,17 +7,32 @@ export type {
   EditStatus,
   Observation,
 } from './authoring.js';
-import { previewEdits, type EditRequest, type EditPlan } from './edits.js';
-export type { EditRequest, EditPlan, EditTarget } from './edits.js';
-import { previewCandidates } from './candidates.js';
-import { Effect, Schema } from 'effect';
+import type { EditPlan } from './edits.js';
+export type { EditPlan, EditTarget } from './edits.js';
+import type { CandidateRequest } from './candidates.js';
+export type { CandidateRequest, CandidatePreview } from './candidates.js';
+import {
+  decodeClientOptions,
+  decodeQuery,
+  decodeSelection,
+  tryResult,
+  type ApplyOptions,
+  type Edit,
+  type EditRequest,
+  type JsonValue,
+  type Result,
+} from './input.js';
+export type { ApplyOptions, Edit, EditRequest, JsonValue, Result };
 import { diagnostic, fail } from './json.js';
 import { compareOrdinal } from './order.js';
 import { loadWorkspace, workspaceCache, type Workspace } from './workspace.js';
 import { resolve } from './resolve.js';
 import { rushEngine } from './rush-engine.js';
-import { builtInDomains, isBuiltInName, runRushPack, type PackResult } from './rush-pack.js';
+import { builtInDomains, isBuiltInName } from './built-in-domains.js';
+import type { PackResult } from './rush-pack.js';
 import { domainNamed, registryFile } from './registry.js';
+import { liveReads } from './read-context.js';
+export type { ObservedInput } from './read-context.js';
 import {
   ConfigurationError,
   type Diagnostic,
@@ -29,8 +43,6 @@ import {
   type RushLibModule,
   type ValidationResult,
 } from './types.js';
-export type { CandidateRequest, CandidatePreview } from './candidates.js';
-export type { ObservedInput } from './read-context.js';
 export { ConfigurationError } from './types.js';
 export type {
   Diagnostic,
@@ -55,23 +67,6 @@ export type {
   SemanticValidator,
   ValidatorCheck,
 } from './types.js';
-
-const querySchema = Schema.Struct({
-  project: Schema.NonEmptyString,
-  domain: Schema.NonEmptyString,
-  optional: Schema.optional(Schema.Boolean),
-});
-const selectionSchema = Schema.Struct({
-  allowEmpty: Schema.optional(Schema.Boolean),
-  requirePresent: Schema.optional(Schema.Boolean),
-  projects: Schema.optional(Schema.Array(Schema.NonEmptyString)),
-  domains: Schema.optional(Schema.Array(Schema.NonEmptyString)),
-});
-const optionsSchema = Schema.Struct({
-  root: Schema.NonEmptyString,
-  rushLib: Schema.optional(Schema.Unknown),
-});
-const decodeQuery = Schema.decodeUnknownSync(querySchema);
 
 export interface Selection {
   /** Permit a selection of no targets, or one in which every document is absent. */
@@ -156,253 +151,292 @@ export interface ClientOptions {
   rushLib?: RushLibModule;
 }
 
+let authoringPromise: Promise<typeof import('./authoring.js')> | undefined;
+const loadAuthoring = () => (authoringPromise ??= import('./authoring.js'));
+let editsPromise: Promise<typeof import('./edits.js')> | undefined;
+const loadEdits = () => (editsPromise ??= import('./edits.js'));
+let candidatesPromise: Promise<typeof import('./candidates.js')> | undefined;
+const loadCandidates = () => (candidatesPromise ??= import('./candidates.js'));
+let rushPackPromise: Promise<typeof import('./rush-pack.js')> | undefined;
+const loadRushPack = () => (rushPackPromise ??= import('./rush-pack.js'));
+
+async function unwrap<T>(promise: Promise<Result<T>>): Promise<T> {
+  const outcome = await promise;
+  if (outcome.ok) return outcome.value;
+  throw outcome.error;
+}
+
 /** A client is bound to one explicit repository; it does not change cwd or initialize Rush. */
 export function createClient(options: ClientOptions) {
-  const { root: suppliedRoot } = Schema.decodeUnknownSync(optionsSchema)(options, {
-    onExcessProperty: 'error',
-  });
+  const { root: suppliedRoot } = decodeClientOptions(options);
   const lexicalRoot = path.resolve(suppliedRoot);
   // Resolved per operation, like every other input: retargeting a symbolic link between a
   // preview and its apply changes the plan's root, which apply reports as stale.
   const repository = () => physicalRoot(lexicalRoot);
   // Only the caller's Rush: one loaded from the repository would run the repository's code.
   const engine = rushEngine(options.rushLib);
-  // get and explain resolve one project each, so a pass over every project would otherwise
-  // read every package.json once per project. See workspaceCache for what it rechecks.
+  // get and explain resolve one project each; workspaceCache reads rush.json and the registry
+  // once and lazily verifies only the queried project's package.json.
   const workspaces = workspaceCache();
-  const getEffect = (query: Query) =>
-    Effect.tryPromise({
-      try: () =>
-        resolve(
-          workspaces(repository(), (query as { project?: unknown } | undefined)?.project),
-          decodeQuery(query, { onExcessProperty: 'error' }),
-        ),
-      catch: diagnostic,
-    });
-  const explainEffect = (query: Query) =>
-    Effect.tryPromise({
-      try: async (): Promise<Explanation> => {
-        const decoded = decodeQuery(query, { onExcessProperty: 'error' });
-        const sources: string[] = [];
-        const evaluated: Explanation['evaluated'] = [];
-        try {
-          const resolved = await resolve(
-            workspaces(repository(), decoded.project),
-            decoded,
-            sources,
-            evaluated,
-          );
-          return {
-            project: decoded.project,
-            domain: decoded.domain,
-            valid: true,
-            result: resolved,
-            sources,
-            evaluated,
-            diagnostics: resolved.diagnostics ?? [],
-            ...(resolved.checks ? { checks: resolved.checks } : {}),
-          };
-        } catch (error) {
-          return {
-            project: decoded.project,
-            domain: decoded.domain,
-            valid: false,
-            result: null,
-            sources,
-            evaluated,
-            diagnostics: diagnostic(error).diagnostics,
-            ...(diagnostic(error).checks.length ? { checks: diagnostic(error).checks } : {}),
-          };
-        }
-      },
-      catch: diagnostic,
-    });
-  const discoverEffect = () =>
-    Effect.try({
-      try: () => {
-        const { projects, registry } = loadWorkspace(repository());
-        return {
-          projects: projects
-            .map((p) => ({ name: p.packageName, folder: p.projectFolder }))
-            .toSorted((a, b) => compareOrdinal(a.name, b.name)),
-          domains: registry.domains
-            .map((d) => ({
-              name: d.name,
-              projectFile: d.projectFile,
-              format: d.format ?? 'envelope',
-              ...(d.resolution ? { resolution: d.resolution } : {}),
-              required: d.required ?? false,
-              versions: Object.keys(d.versions).toSorted(),
-            }))
-            .toSorted((a, b) => compareOrdinal(a.name, b.name)),
-          builtIn: builtInDomains.map((d) => {
-            const found = engine;
-            return {
-              name: d.name,
-              scope: d.scope,
-              file: d.file,
-              description: d.description,
-              ...(found.available
-                ? { available: true, rushVersion: found.version }
-                : { available: false, reason: found.reason, nextAction: found.nextAction }),
-            };
-          }),
-        };
-      },
-      catch: diagnostic,
-    });
-  const validateEffect = (selection: Selection = {}) =>
-    Effect.tryPromise({
-      try: async (): Promise<ValidationResult> => {
-        const selected = Schema.decodeUnknownSync(selectionSchema)(selection, {
-          onExcessProperty: 'error',
-        });
-        // One workspace for the whole selection: every pair shares its metadata and validators.
-        const workspace = loadWorkspace(repository());
-        const projects = workspace.projects.map((p) => p.packageName).toSorted();
-        const domains = workspace.registry.domains.map((d) => d.name).toSorted();
-        for (const p of selected.projects ?? [])
-          if (!projects.includes(p)) fail('UNKNOWN_PROJECT', `Unknown exact project ${p}`);
-        for (const d of selected.domains ?? [])
-          if (!domains.includes(d) && !isBuiltInName(d))
-            fail('UNKNOWN_DOMAIN', `Unknown domain ${d}; use discover to list exact names`);
-        const wantedProjects = [...new Set(selected.projects ?? projects)].toSorted();
-        const wantedDomains = [
-          ...new Set((selected.domains ?? domains).filter((d) => !isBuiltInName(d))),
-        ].toSorted();
-        // The built-in domains run whenever a Rush engine is available, unless a domain filter
-        // leaves them out. A built-in named explicitly must run: without an engine, that fails.
-        // A repository-scope one checks repository files, so a project filter alone skips it.
-        const named = (selected.domains ?? []).filter(isBuiltInName);
-        const found = named.length || !selected.domains ? engine : undefined;
-        if (named.length && found && !found.available)
-          throw new ConfigurationError([
-            {
-              code: 'RUSH_ENGINE_UNAVAILABLE',
-              message: `${named.join(', ')} cannot run: ${found.reason}`,
-              nextAction: found.nextAction,
-            },
-          ]);
-        const builtIn = builtInDomains.filter((d) =>
-          !found?.available
-            ? false
-            : selected.domains
-              ? named.includes(d.name)
-              : d.scope === 'project' || !selected.projects,
+
+  const get = async (query: Query) => {
+    try {
+      const decoded = decodeQuery(query);
+      return await resolve(workspaces(repository(), decoded.project), decoded);
+    } catch (error) {
+      throw diagnostic(error);
+    }
+  };
+
+  const explain = async (query: Query): Promise<Explanation> => {
+    try {
+      const decoded = decodeQuery(query);
+      const sources: string[] = [];
+      const evaluated: Explanation['evaluated'] = [];
+      try {
+        const resolved = await resolve(
+          workspaces(repository(), decoded.project),
+          decoded,
+          sources,
+          evaluated,
         );
-        const selectsSomething =
-          (wantedProjects.length > 0 &&
-            (wantedDomains.length > 0 || builtIn.some((d) => d.scope === 'project'))) ||
-          builtIn.some((d) => d.scope === 'repository');
-        if (!selectsSomething && !selected.allowEmpty)
-          throw new ConfigurationError([
-            {
-              code: 'EMPTY_SELECTION',
-              message:
-                'Validation selected no project/domain pairs; set allowEmpty explicitly only when intended',
-              nextAction: workspace.registry.domains.length
-                ? 'Select a registered project and domain (discover lists them)'
-                : `Register a domain in ${registryFile}, or run through Rush (rush config-validate) so that the built-in rush: domains run`,
-            },
-          ]);
-        const result: ValidationResult = {
-          valid: true,
-          evaluated: [],
-          absent: [],
-          counts: { selected: 0, passed: 0, failed: 0, absent: 0 },
-          diagnostics: [],
-        };
-        const errors: Diagnostic[] = [];
-        const checks = [];
-        for (const project of wantedProjects)
-          for (const domain of wantedDomains) {
-            result.evaluated.push({ project, domain });
-            result.counts.selected += 1;
-            let reported: readonly Diagnostic[];
-            try {
-              // eslint-disable-next-line no-await-in-loop -- Bound workspace IO; keep target evaluation serial and ordered.
-              const value = await resolve(workspace, { project, domain, optional: true });
-              reported = value.diagnostics ?? [];
-              checks.push(...(value.checks ?? []));
-              if (value.absent && !selected.requirePresent) {
-                result.absent.push({ project, domain });
-                result.counts.absent += 1;
-                continue;
-              }
-              if (value.absent)
-                reported = [
-                  absentDocument(workspace, project, domainNamed(workspace.registry, domain)),
-                ];
-            } catch (error) {
-              reported = diagnostic(error).diagnostics.map((d) => ({ ...d, project, domain }));
-              checks.push(...diagnostic(error).checks);
-            }
-            errors.push(...reported);
-            if (failing(reported)) result.counts.failed += 1;
-            else result.counts.passed += 1;
-          }
-        if (builtIn.length && found?.available) {
-          const pack = await runRushPack(workspace.root, found, {
-            projects: wantedProjects,
-            domains: builtIn.map((d) => d.name),
-          });
-          countBuiltIns(result, pack);
-          errors.push(...pack.diagnostics);
-        }
-        // A run that read no document proves nothing: a projectFile typo in the registry, or a
-        // selection of projects that do not use the domain, would otherwise pass.
-        if (
-          result.counts.selected &&
-          !result.counts.passed &&
-          !result.counts.failed &&
-          !selected.allowEmpty
-        )
-          errors.push({
-            code: 'NOTHING_VALIDATED',
-            message: `Every selected document is absent (${result.counts.absent} of ${result.counts.selected}), so nothing was checked`,
-            nextAction:
-              "Check each domain's projectFile in the registry and the selected projects; pass allowEmpty / --allow-empty only when a run with nothing to check is intended",
-          });
         return {
-          ...result,
-          valid: !failing(errors),
-          diagnostics: errors,
-          ...(checks.length ? { checks } : {}),
+          project: decoded.project,
+          domain: decoded.domain,
+          valid: true,
+          result: resolved,
+          sources,
+          evaluated,
+          diagnostics: resolved.diagnostics ?? [],
+          ...(resolved.checks ? { checks: resolved.checks } : {}),
         };
-      },
-      catch: diagnostic,
-    });
-  const previewCandidatesEffect = (request: import('./candidates.js').CandidateRequest) =>
-    Effect.tryPromise({
-      try: () => previewCandidates(repository(), request),
-      catch: diagnostic,
-    });
-  const previewEditsEffect = (request: EditRequest) =>
-    Effect.tryPromise({ try: () => previewEdits(repository(), request), catch: diagnostic });
-  const applyEditsEffect = (plan: EditPlan) =>
-    Effect.try({ try: repository, catch: diagnostic }).pipe(
-      Effect.flatMap((root) => managedApplyEdits(root, plan)),
-    );
-  const editStatusEffect = (operationId: string) =>
-    Effect.tryPromise({ try: () => editStatus(repository(), operationId), catch: diagnostic });
+      } catch (error) {
+        const mapped = diagnostic(error);
+        return {
+          project: decoded.project,
+          domain: decoded.domain,
+          valid: false,
+          result: null,
+          sources,
+          evaluated,
+          diagnostics: mapped.diagnostics,
+          ...(mapped.checks.length ? { checks: mapped.checks } : {}),
+        };
+      }
+    } catch (error) {
+      throw diagnostic(error);
+    }
+  };
+
+  const discover = async () => {
+    try {
+      const { projects, registry } = loadWorkspace(repository());
+      return {
+        projects: projects
+          .map((p) => ({ name: p.packageName, folder: p.projectFolder }))
+          .toSorted((a, b) => compareOrdinal(a.name, b.name)),
+        domains: registry.domains
+          .map((d) => ({
+            name: d.name,
+            projectFile: d.projectFile,
+            format: d.format ?? 'envelope',
+            ...(d.resolution ? { resolution: d.resolution } : {}),
+            required: d.required ?? false,
+            versions: Object.keys(d.versions).toSorted(),
+          }))
+          .toSorted((a, b) => compareOrdinal(a.name, b.name)),
+        builtIn: builtInDomains.map((d) => {
+          const found = engine;
+          return {
+            name: d.name,
+            scope: d.scope,
+            file: d.file,
+            description: d.description,
+            ...(found.available
+              ? { available: true, rushVersion: found.version }
+              : { available: false, reason: found.reason, nextAction: found.nextAction }),
+          };
+        }),
+      };
+    } catch (error) {
+      throw diagnostic(error);
+    }
+  };
+
+  const validate = async (selection: Selection = {}): Promise<ValidationResult> => {
+    try {
+      const selected = decodeSelection(selection);
+      // When project filters are supplied, verify only the selected projects' package.json files
+      // instead of reading every workspace manifest upfront. Unfiltered runs verify all projects.
+      const scopedProjects = selected.projects ? new Set(selected.projects) : undefined;
+      const workspace = loadWorkspace(repository(), liveReads, scopedProjects);
+      const domains = workspace.registry.domains.map((d) => d.name).toSorted();
+      for (const p of selected.projects ?? [])
+        if (!workspace.byName.has(p)) fail('UNKNOWN_PROJECT', `Unknown exact project ${p}`);
+      for (const d of selected.domains ?? [])
+        if (!domains.includes(d) && !isBuiltInName(d))
+          fail('UNKNOWN_DOMAIN', `Unknown domain ${d}; use discover to list exact names`);
+      const wantedProjects = selected.projects
+        ? [...new Set(selected.projects)].toSorted()
+        : workspace.projects.map((p) => p.packageName).toSorted();
+      const wantedDomains = [
+        ...new Set((selected.domains ?? domains).filter((d) => !isBuiltInName(d))),
+      ].toSorted();
+      // The built-in domains run whenever a Rush engine is available, unless a domain filter
+      // leaves them out. A built-in named explicitly must run: without an engine, that fails.
+      // A repository-scope one checks repository files, so a project filter alone skips it.
+      const named = (selected.domains ?? []).filter(isBuiltInName);
+      const found = named.length || !selected.domains ? engine : undefined;
+      if (named.length && found && !found.available)
+        throw new ConfigurationError([
+          {
+            code: 'RUSH_ENGINE_UNAVAILABLE',
+            message: `${named.join(', ')} cannot run: ${found.reason}`,
+            nextAction: found.nextAction,
+          },
+        ]);
+      const builtIn = builtInDomains.filter((d) =>
+        !found?.available
+          ? false
+          : selected.domains
+            ? named.includes(d.name)
+            : d.scope === 'project' || !selected.projects,
+      );
+      const selectsSomething =
+        (wantedProjects.length > 0 &&
+          (wantedDomains.length > 0 || builtIn.some((d) => d.scope === 'project'))) ||
+        builtIn.some((d) => d.scope === 'repository');
+      if (!selectsSomething && !selected.allowEmpty)
+        throw new ConfigurationError([
+          {
+            code: 'EMPTY_SELECTION',
+            message:
+              'Validation selected no project/domain pairs; set allowEmpty explicitly only when intended',
+            nextAction: workspace.registry.domains.length
+              ? 'Select a registered project and domain (discover lists them)'
+              : `Register a domain in ${registryFile}, or run through Rush (rush config-validate) so that the built-in rush: domains run`,
+          },
+        ]);
+      const result: ValidationResult = {
+        valid: true,
+        evaluated: [],
+        absent: [],
+        counts: { selected: 0, passed: 0, failed: 0, absent: 0 },
+        diagnostics: [],
+      };
+      const errors: Diagnostic[] = [];
+      const checks = [];
+      for (const project of wantedProjects)
+        for (const domain of wantedDomains) {
+          result.evaluated.push({ project, domain });
+          result.counts.selected += 1;
+          let reported: readonly Diagnostic[];
+          try {
+            // eslint-disable-next-line no-await-in-loop -- Bound workspace IO; keep target evaluation serial and ordered.
+            const value = await resolve(workspace, { project, domain, optional: true });
+            reported = value.diagnostics ?? [];
+            checks.push(...(value.checks ?? []));
+            if (value.absent && !selected.requirePresent) {
+              result.absent.push({ project, domain });
+              result.counts.absent += 1;
+              continue;
+            }
+            if (value.absent)
+              reported = [
+                absentDocument(workspace, project, domainNamed(workspace.registry, domain)),
+              ];
+          } catch (error) {
+            const mapped = diagnostic(error);
+            reported = mapped.diagnostics.map((d) => ({ ...d, project, domain }));
+            checks.push(...mapped.checks);
+          }
+          errors.push(...reported);
+          if (failing(reported)) result.counts.failed += 1;
+          else result.counts.passed += 1;
+        }
+      if (builtIn.length && found?.available) {
+        const { runRushPack } = await loadRushPack();
+        const pack = await runRushPack(workspace.root, found, {
+          projects: wantedProjects,
+          domains: builtIn.map((d) => d.name),
+        });
+        countBuiltIns(result, pack);
+        errors.push(...pack.diagnostics);
+      }
+      // A run that read no document proves nothing: a projectFile typo in the registry, or a
+      // selection of projects that do not use the domain, would otherwise pass.
+      if (
+        result.counts.selected &&
+        !result.counts.passed &&
+        !result.counts.failed &&
+        !selected.allowEmpty
+      )
+        errors.push({
+          code: 'NOTHING_VALIDATED',
+          message: `Every selected document is absent (${result.counts.absent} of ${result.counts.selected}), so nothing was checked`,
+          nextAction:
+            "Check each domain's projectFile in the registry and the selected projects; pass allowEmpty / --allow-empty only when a run with nothing to check is intended",
+        });
+      return {
+        ...result,
+        valid: !failing(errors),
+        diagnostics: errors,
+        ...(checks.length ? { checks } : {}),
+      };
+    } catch (error) {
+      throw diagnostic(error);
+    }
+  };
+
+  const previewCandidatesResult = (request: CandidateRequest) =>
+    tryResult(async () => {
+      const { previewCandidates } = await loadCandidates();
+      return previewCandidates(repository(), request);
+    }, diagnostic);
+
+  const previewEditsResult = (request: EditRequest) =>
+    tryResult(async () => {
+      const { previewEdits } = await loadEdits();
+      return previewEdits(repository(), request);
+    }, diagnostic);
+
+  const applyEditsResult = (plan: EditPlan, applyOptions?: ApplyOptions) =>
+    tryResult(async () => {
+      const root = repository();
+      const { managedApplyEdits } = await loadAuthoring();
+      return managedApplyEdits(root, plan, applyOptions);
+    }, diagnostic);
+
+  const editStatusResult = (operationId: string) =>
+    tryResult(async () => {
+      const { editStatus } = await loadAuthoring();
+      return editStatus(repository(), operationId);
+    }, diagnostic);
+
+  const getResult = (query: Query) => tryResult(() => get(query), diagnostic);
+  const explainResult = (query: Query) => tryResult(() => explain(query), diagnostic);
+  const discoverResult = () => tryResult(() => discover(), diagnostic);
+  const validateResult = (selection: Selection = {}) =>
+    tryResult(() => validate(selection), diagnostic);
+
   return {
-    applyEditsEffect,
-    applyEdits: (plan: EditPlan) => Effect.runPromise(applyEditsEffect(plan)),
-    editStatusEffect,
-    editStatus: (operationId: string) => Effect.runPromise(editStatusEffect(operationId)),
-    previewEditsEffect,
-    previewEdits: (request: EditRequest) => Effect.runPromise(previewEditsEffect(request)),
-    previewCandidatesEffect,
-    previewCandidates: (request: import('./candidates.js').CandidateRequest) =>
-      Effect.runPromise(previewCandidatesEffect(request)),
-    getEffect,
-    explainEffect,
-    discoverEffect,
-    validateEffect,
-    get: (query: Query) => Effect.runPromise(getEffect(query)),
-    explain: (query: Query) => Effect.runPromise(explainEffect(query)),
-    discover: () => Effect.runPromise(discoverEffect()),
-    validate: (selection: Selection = {}) => Effect.runPromise(validateEffect(selection)),
+    applyEditsResult,
+    applyEdits: (plan: EditPlan, applyOptions?: ApplyOptions) =>
+      unwrap(applyEditsResult(plan, applyOptions)),
+    editStatusResult,
+    editStatus: (operationId: string) => unwrap(editStatusResult(operationId)),
+    previewEditsResult,
+    previewEdits: (request: EditRequest) => unwrap(previewEditsResult(request)),
+    previewCandidatesResult,
+    previewCandidates: (request: CandidateRequest) => unwrap(previewCandidatesResult(request)),
+    getResult,
+    explainResult,
+    discoverResult,
+    validateResult,
+    get,
+    explain,
+    discover,
+    validate,
   };
 }
 export type ConfigurationClient = ReturnType<typeof createClient>;

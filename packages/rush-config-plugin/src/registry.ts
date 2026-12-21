@@ -1,14 +1,13 @@
 import path from 'node:path';
-import { ReadContext, liveReads } from './read-context.js';
 import { createHash } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
-import { assertSchemaPosture, recordSchemaBases } from './schema-posture.js';
-import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js';
-import { Predicate } from 'effect';
-import { pathRuleSchema } from './paths.js';
-import { contained, fail, parseJson, readJson, readResourceText } from './json.js';
+import type { ValidateFunction } from 'ajv/dist/2020.js';
+import { ReadContext, liveReads } from './read-context.js';
+import { isObject } from './input.js';
+import { contained, fail, parseJson, pointer, readJson, readResourceText } from './json.js';
+import type { CompiledValidators, SchemaInput } from './schema-compiler.js';
 import {
   ConfigurationError,
+  type Diagnostic,
   type Domain,
   type Envelope,
   type Project,
@@ -16,109 +15,362 @@ import {
   type VersionContract,
 } from './types.js';
 
+export type { CompiledValidators };
+
 const numericVersion = '(?:0|[1-9][0-9]*)';
 const prereleaseIdentifier = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][A-Za-z0-9-]*)';
-const version = `^${numericVersion}\\.${numericVersion}\\.${numericVersion}(?:-${prereleaseIdentifier}(?:\\.${prereleaseIdentifier})*)?(?:\\+[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)?(?![\\s\\S])`;
-const text = { type: 'string', minLength: 1 };
-const contractSchema = {
-  type: 'object',
-  required: ['schema'],
-  additionalProperties: false,
-  properties: {
-    schema: text,
-    fragmentSchema: text,
-    resources: { type: 'array', items: text, uniqueItems: true },
-    merge: { type: 'object', additionalProperties: { enum: ['replace', 'merge', 'append'] } },
-    paths: { type: 'object', additionalProperties: pathRuleSchema },
-    projectOwned: { type: 'array', items: text, uniqueItems: true },
-    validators: { type: 'array', items: text, uniqueItems: true },
-  },
-};
-const registrySchema = {
-  type: 'object',
-  required: ['formatVersion', 'domains'],
-  additionalProperties: false,
-  properties: {
-    $schema: text,
-    formatVersion: { const: 1 },
-    packages: { type: 'object', additionalProperties: { type: 'string', pattern: version } },
-    validators: {
-      type: 'object',
-      additionalProperties: {
-        type: 'object',
-        required: ['module', 'export', 'scope', 'inputs'],
-        additionalProperties: false,
-        properties: {
-          module: { type: 'string', pattern: '^package:.+' },
-          export: text,
-          scope: { const: 'project' },
-          inputs: {
-            type: 'object',
-            additionalProperties: {
-              ...pathRuleSchema,
-              required: [...pathRuleSchema.required, 'path'],
-              properties: { ...pathRuleSchema.properties, path: text },
-            },
-          },
-        },
-      },
-    },
-    domains: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['name', 'projectFile', 'versions'],
-        additionalProperties: false,
-        properties: {
-          name: { type: 'string', pattern: '^[a-z][a-z0-9-]*$' },
-          projectFile: text,
-          required: { type: 'boolean' },
-          format: { enum: ['envelope', 'json', 'jsonc'] },
-          resolution: { enum: ['none', 'rig'] },
-          versions: {
-            type: 'object',
-            minProperties: 1,
-            patternProperties: { [version]: contractSchema },
-            additionalProperties: false,
-          },
-        },
-      },
-    },
-  },
-};
-const envelopeSchema = {
-  type: 'object',
-  required: ['formatVersion', 'domain', 'contractVersion'],
-  additionalProperties: false,
-  properties: {
-    $schema: text,
-    formatVersion: { const: 1 },
-    domain: text,
-    contractVersion: { type: 'string', pattern: version },
-    extends: text,
-    suppress: { type: 'array', items: text, uniqueItems: true },
-    values: { type: 'object' },
-  },
-};
-const meta = new Ajv2020({ allErrors: true, strict: true });
-const checkRegistry = meta.compile<Registry>(registrySchema);
-const checkEnvelope = meta.compile<Envelope>(envelopeSchema);
-const checkRush = meta.compile<{ projects: Project[] }>({
-  type: 'object',
-  required: ['projects'],
-  properties: {
-    projects: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['packageName', 'projectFolder'],
-        properties: { packageName: text, projectFolder: text },
-      },
-    },
-  },
-});
+const versionPattern = new RegExp(
+  `^${numericVersion}\\.${numericVersion}\\.${numericVersion}(?:-${prereleaseIdentifier}(?:\\.${prereleaseIdentifier})*)?(?:\\+[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)?(?![\\s\\S])`,
+);
+const domainNamePattern = /^[a-z][a-z0-9-]*$/;
+const packageModulePattern = /^package:.+/;
+const validBases = new Set(['project', 'repository', 'source']);
+const validSymlinks = new Set(['reject', 'within-roots']);
+const validFormats = new Set(['envelope', 'json', 'jsonc']);
+const validResolutions = new Set(['none', 'rig']);
+const validMergeModes = new Set(['replace', 'merge', 'append']);
+
+function pushInvalid(
+  errors: Diagnostic[],
+  file: string,
+  parts: readonly string[],
+  message: string,
+): void {
+  errors.push({ code: 'SCHEMA_INVALID', message, file, pointer: pointer(parts) });
+}
+
+function checkObjectShape(
+  value: unknown,
+  required: readonly string[],
+  allowed: readonly string[] | undefined,
+  parts: readonly string[],
+  errors: Diagnostic[],
+  file: string,
+): value is Record<string, unknown> {
+  if (!isObject(value)) {
+    pushInvalid(errors, file, parts, 'must be object');
+    return false;
+  }
+  for (const key of required) {
+    if (!Object.hasOwn(value, key))
+      pushInvalid(errors, file, parts, `Missing required property ${key}`);
+  }
+  if (allowed) {
+    const set = new Set(allowed);
+    for (const key of Object.keys(value)) {
+      if (!set.has(key)) pushInvalid(errors, file, parts, `Unknown property ${key}`);
+    }
+  }
+  return true;
+}
+
+function checkNonEmptyString(
+  value: unknown,
+  parts: readonly string[],
+  errors: Diagnostic[],
+  file: string,
+): void {
+  if (typeof value !== 'string') pushInvalid(errors, file, parts, 'must be string');
+  else if (value.length === 0)
+    pushInvalid(errors, file, parts, 'must NOT have fewer than 1 characters');
+}
+
+function checkUniqueStrings(
+  value: unknown,
+  parts: readonly string[],
+  errors: Diagnostic[],
+  file: string,
+): void {
+  if (!Array.isArray(value)) {
+    pushInvalid(errors, file, parts, 'must be array');
+    return;
+  }
+  const seen = new Set<string>();
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    if (typeof item !== 'string' || item.length === 0) {
+      checkNonEmptyString(item, [...parts, String(i)], errors, file);
+      continue;
+    }
+    if (seen.has(item)) pushInvalid(errors, file, parts, 'must NOT have duplicate items');
+    seen.add(item);
+  }
+}
+
+function checkPathRule(
+  value: unknown,
+  parts: readonly string[],
+  errors: Diagnostic[],
+  file: string,
+  requirePath: boolean,
+): void {
+  const keys = requirePath
+    ? ['base', 'allowedRoots', 'mustExist', 'symlinks', 'path']
+    : ['base', 'allowedRoots', 'mustExist', 'symlinks'];
+  if (!checkObjectShape(value, keys, keys, parts, errors, file)) return;
+  if ('base' in value && (typeof value.base !== 'string' || !validBases.has(value.base)))
+    pushInvalid(errors, file, [...parts, 'base'], 'must be equal to one of the allowed values');
+  if ('allowedRoots' in value) {
+    const rootsAt = [...parts, 'allowedRoots'];
+    if (!Array.isArray(value.allowedRoots)) {
+      pushInvalid(errors, file, rootsAt, 'must be array');
+    } else {
+      if (value.allowedRoots.length === 0)
+        pushInvalid(errors, file, rootsAt, 'must NOT have fewer than 1 items');
+      for (let i = 0; i < value.allowedRoots.length; i++) {
+        const rootAt = [...rootsAt, String(i)];
+        const item = value.allowedRoots[i];
+        if (!checkObjectShape(item, ['base', 'path'], ['base', 'path'], rootAt, errors, file))
+          continue;
+        if ('base' in item && (typeof item.base !== 'string' || !validBases.has(item.base)))
+          pushInvalid(
+            errors,
+            file,
+            [...rootAt, 'base'],
+            'must be equal to one of the allowed values',
+          );
+        if ('path' in item) checkNonEmptyString(item.path, [...rootAt, 'path'], errors, file);
+      }
+    }
+  }
+  if ('mustExist' in value && typeof value.mustExist !== 'boolean')
+    pushInvalid(errors, file, [...parts, 'mustExist'], 'must be boolean');
+  if (
+    'symlinks' in value &&
+    (typeof value.symlinks !== 'string' || !validSymlinks.has(value.symlinks))
+  )
+    pushInvalid(errors, file, [...parts, 'symlinks'], 'must be equal to one of the allowed values');
+  if (requirePath && 'path' in value)
+    checkNonEmptyString(value.path, [...parts, 'path'], errors, file);
+}
+
+function checkContract(
+  value: unknown,
+  parts: readonly string[],
+  errors: Diagnostic[],
+  file: string,
+): void {
+  const allowed = [
+    'schema',
+    'fragmentSchema',
+    'resources',
+    'merge',
+    'paths',
+    'projectOwned',
+    'validators',
+  ];
+  if (!checkObjectShape(value, ['schema'], allowed, parts, errors, file)) return;
+  if ('schema' in value) checkNonEmptyString(value.schema, [...parts, 'schema'], errors, file);
+  if ('fragmentSchema' in value)
+    checkNonEmptyString(value.fragmentSchema, [...parts, 'fragmentSchema'], errors, file);
+  if ('resources' in value)
+    checkUniqueStrings(value.resources, [...parts, 'resources'], errors, file);
+  if ('merge' in value) {
+    const mergeAt = [...parts, 'merge'];
+    if (!isObject(value.merge)) pushInvalid(errors, file, mergeAt, 'must be object');
+    else {
+      for (const [k, mode] of Object.entries(value.merge)) {
+        if (typeof mode !== 'string' || !validMergeModes.has(mode))
+          pushInvalid(errors, file, [...mergeAt, k], 'must be equal to one of the allowed values');
+      }
+    }
+  }
+  if ('paths' in value) {
+    const pathsAt = [...parts, 'paths'];
+    if (!isObject(value.paths)) pushInvalid(errors, file, pathsAt, 'must be object');
+    else {
+      for (const [k, rule] of Object.entries(value.paths))
+        checkPathRule(rule, [...pathsAt, k], errors, file, false);
+    }
+  }
+  if ('projectOwned' in value)
+    checkUniqueStrings(value.projectOwned, [...parts, 'projectOwned'], errors, file);
+  if ('validators' in value)
+    checkUniqueStrings(value.validators, [...parts, 'validators'], errors, file);
+}
+
+function validateRegistryJson(input: unknown, file: string): Registry {
+  const errors: Diagnostic[] = [];
+  const allowed = ['$schema', 'formatVersion', 'packages', 'validators', 'domains'];
+  if (checkObjectShape(input, ['formatVersion', 'domains'], allowed, [], errors, file)) {
+    if ('$schema' in input) checkNonEmptyString(input.$schema, ['$schema'], errors, file);
+    if ('formatVersion' in input && input.formatVersion !== 1)
+      pushInvalid(errors, file, ['formatVersion'], 'must be equal to constant');
+    if ('packages' in input) {
+      if (!isObject(input.packages)) pushInvalid(errors, file, ['packages'], 'must be object');
+      else {
+        for (const [pkg, ver] of Object.entries(input.packages)) {
+          if (typeof ver !== 'string' || !versionPattern.test(ver))
+            pushInvalid(errors, file, ['packages', pkg], 'must match pattern');
+        }
+      }
+    }
+    if ('validators' in input) {
+      if (!isObject(input.validators)) pushInvalid(errors, file, ['validators'], 'must be object');
+      else {
+        for (const [id, raw] of Object.entries(input.validators)) {
+          const at = ['validators', id];
+          const keys = ['module', 'export', 'scope', 'inputs'];
+          if (!checkObjectShape(raw, keys, keys, at, errors, file)) continue;
+          if (
+            'module' in raw &&
+            (typeof raw.module !== 'string' || !packageModulePattern.test(raw.module))
+          )
+            pushInvalid(errors, file, [...at, 'module'], 'must match pattern');
+          if ('export' in raw) checkNonEmptyString(raw.export, [...at, 'export'], errors, file);
+          if ('scope' in raw && raw.scope !== 'project')
+            pushInvalid(errors, file, [...at, 'scope'], 'must be equal to constant');
+          if ('inputs' in raw) {
+            const inputsAt = [...at, 'inputs'];
+            if (!isObject(raw.inputs)) pushInvalid(errors, file, inputsAt, 'must be object');
+            else {
+              for (const [name, rule] of Object.entries(raw.inputs))
+                checkPathRule(rule, [...inputsAt, name], errors, file, true);
+            }
+          }
+        }
+      }
+    }
+    if ('domains' in input) {
+      if (!Array.isArray(input.domains)) pushInvalid(errors, file, ['domains'], 'must be array');
+      else {
+        for (let i = 0; i < input.domains.length; i++) {
+          const at = ['domains', String(i)];
+          const domain = input.domains[i];
+          const domainAllowed = [
+            'name',
+            'projectFile',
+            'required',
+            'format',
+            'resolution',
+            'versions',
+          ];
+          if (
+            !checkObjectShape(
+              domain,
+              ['name', 'projectFile', 'versions'],
+              domainAllowed,
+              at,
+              errors,
+              file,
+            )
+          )
+            continue;
+          if (
+            'name' in domain &&
+            (typeof domain.name !== 'string' || !domainNamePattern.test(domain.name))
+          )
+            pushInvalid(errors, file, [...at, 'name'], 'must match pattern');
+          if ('projectFile' in domain)
+            checkNonEmptyString(domain.projectFile, [...at, 'projectFile'], errors, file);
+          if ('required' in domain && typeof domain.required !== 'boolean')
+            pushInvalid(errors, file, [...at, 'required'], 'must be boolean');
+          if (
+            'format' in domain &&
+            (typeof domain.format !== 'string' || !validFormats.has(domain.format))
+          )
+            pushInvalid(
+              errors,
+              file,
+              [...at, 'format'],
+              'must be equal to one of the allowed values',
+            );
+          if (
+            'resolution' in domain &&
+            (typeof domain.resolution !== 'string' || !validResolutions.has(domain.resolution))
+          )
+            pushInvalid(
+              errors,
+              file,
+              [...at, 'resolution'],
+              'must be equal to one of the allowed values',
+            );
+          if ('versions' in domain) {
+            const versionsAt = [...at, 'versions'];
+            if (!isObject(domain.versions)) pushInvalid(errors, file, versionsAt, 'must be object');
+            else {
+              const entries = Object.entries(domain.versions);
+              if (entries.length === 0)
+                pushInvalid(errors, file, versionsAt, 'must NOT have fewer than 1 properties');
+              for (const [ver, contract] of entries) {
+                if (!versionPattern.test(ver)) {
+                  pushInvalid(errors, file, versionsAt, `Unknown property ${ver}`);
+                  continue;
+                }
+                checkContract(contract, [...versionsAt, ver], errors, file);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (errors.length) throw new ConfigurationError(errors);
+  return input as unknown as Registry;
+}
+
+function validateEnvelopeJson(input: unknown, file: string): Envelope {
+  const errors: Diagnostic[] = [];
+  const allowed = [
+    '$schema',
+    'formatVersion',
+    'domain',
+    'contractVersion',
+    'extends',
+    'suppress',
+    'values',
+  ];
+  if (
+    checkObjectShape(
+      input,
+      ['formatVersion', 'domain', 'contractVersion'],
+      allowed,
+      [],
+      errors,
+      file,
+    )
+  ) {
+    if ('$schema' in input) checkNonEmptyString(input.$schema, ['$schema'], errors, file);
+    if ('formatVersion' in input && input.formatVersion !== 1)
+      pushInvalid(errors, file, ['formatVersion'], 'must be equal to constant');
+    if ('domain' in input) checkNonEmptyString(input.domain, ['domain'], errors, file);
+    if (
+      'contractVersion' in input &&
+      (typeof input.contractVersion !== 'string' || !versionPattern.test(input.contractVersion))
+    )
+      pushInvalid(errors, file, ['contractVersion'], 'must match pattern');
+    if ('extends' in input) checkNonEmptyString(input.extends, ['extends'], errors, file);
+    if ('suppress' in input) checkUniqueStrings(input.suppress, ['suppress'], errors, file);
+    if ('values' in input && !isObject(input.values))
+      pushInvalid(errors, file, ['values'], 'must be object');
+  }
+  if (errors.length) throw new ConfigurationError(errors);
+  return input as unknown as Envelope;
+}
+
+function validateRushJson(input: unknown, file: string): { projects: Project[] } {
+  const errors: Diagnostic[] = [];
+  if (checkObjectShape(input, ['projects'], undefined, [], errors, file) && 'projects' in input) {
+    if (!Array.isArray(input.projects)) pushInvalid(errors, file, ['projects'], 'must be array');
+    else {
+      for (let i = 0; i < input.projects.length; i++) {
+        const at = ['projects', String(i)];
+        const item = input.projects[i];
+        if (!checkObjectShape(item, ['packageName', 'projectFolder'], undefined, at, errors, file))
+          continue;
+        if ('packageName' in item)
+          checkNonEmptyString(item.packageName, [...at, 'packageName'], errors, file);
+        if ('projectFolder' in item)
+          checkNonEmptyString(item.projectFolder, [...at, 'projectFolder'], errors, file);
+      }
+    }
+  }
+  if (errors.length) throw new ConfigurationError(errors);
+  return input as unknown as { projects: Project[] };
+}
 
 export const registryFile = 'common/config/rush-plugins/rush-config-plugin.json';
+
 export function checked<T>(validator: ValidateFunction<T>, input: unknown, file: string): T {
   if (validator(input)) return input;
   throw new ConfigurationError(
@@ -132,12 +384,13 @@ export function checked<T>(validator: ValidateFunction<T>, input: unknown, file:
     }),
   );
 }
+
 export function readRegistry(root: string, reads: ReadContext = liveReads): Registry {
   // A repository that registers no domain still has the built-in ones, so absence is an empty
   // registry. The read is observed either way: creating the file later changes the result.
   if (!reads.exists(path.join(root, registryFile))) return { formatVersion: 1, domains: [] };
   const file = contained(root, registryFile, reads);
-  const registry = checked(checkRegistry, readJson(file, reads), file);
+  const registry = validateRegistryJson(readJson(file, reads), file);
   const names = new Set<string>();
   for (const domain of registry.domains) {
     if (names.has(domain.name)) fail('DUPLICATE_DOMAIN', `Duplicate domain ${domain.name}`, file);
@@ -156,27 +409,67 @@ export function readRegistry(root: string, reads: ReadContext = liveReads): Regi
   return registry;
 }
 
+export interface ReadProjectsOptions {
+  /**
+   * When omitted, every registered project's folder and `package.json` are resolved and checked
+   * upfront. When provided, only projects whose `packageName` is in `only` have their folders
+   * resolved and `package.json` files read.
+   */
+  readonly only?: ReadonlySet<string>;
+}
+
+/** Verifies one registered project's physical folder containment and `package.json` identity. */
+export function verifyProjectManifest(
+  root: string,
+  project: Project,
+  rushJsonFile: string,
+  reads: ReadContext = liveReads,
+): string {
+  const folder = contained(root, project.projectFolder, reads);
+  const pkg = readJson(contained(folder, 'package.json', reads), reads);
+  if (!isObject(pkg) || pkg.name !== project.packageName)
+    fail(
+      'PROJECT_NAME_MISMATCH',
+      `Package name does not match ${project.packageName}`,
+      rushJsonFile,
+    );
+  return folder;
+}
+
 /** Reads Rush's registered metadata without installing or shipping another Rush engine. */
-export function readProjects(root: string, reads: ReadContext = liveReads): Project[] {
+export function readProjects(
+  root: string,
+  reads: ReadContext = liveReads,
+  options?: ReadProjectsOptions,
+): Project[] {
   const file = contained(root, 'rush.json', reads);
-  const { projects } = checked(checkRush, readJson(file, reads), file);
+  const { projects } = validateRushJson(readJson(file, reads), file);
   const names = new Set<string>();
-  const folders = new Set<string>();
+  const lexicalFolders = new Set<string>();
+  const physicalFolders = new Set<string>();
+  const only = options?.only;
   for (const project of projects) {
     if (names.has(project.packageName))
       fail('DUPLICATE_PROJECT', `Duplicate project ${project.packageName}`, file);
     names.add(project.packageName);
-    const folder = contained(root, project.projectFolder, reads);
-    if (folders.has(folder)) fail('DUPLICATE_PROJECT', 'Project folders must be unique', file);
-    folders.add(folder);
-    const pkg = readJson(contained(folder, 'package.json', reads), reads);
-    if (!Predicate.isObject(pkg) || pkg.name !== project.packageName)
-      fail('PROJECT_NAME_MISMATCH', `Package name does not match ${project.packageName}`, file);
+    const resolved = path.resolve(root, project.projectFolder);
+    const relative = path.relative(root, resolved);
+    if (relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative))
+      fail('PATH_ESCAPE', 'Resource leaves its permitted root', resolved);
+    if (lexicalFolders.has(resolved))
+      fail('DUPLICATE_PROJECT', 'Project folders must be unique', file);
+    lexicalFolders.add(resolved);
+    if (only !== undefined && !only.has(project.packageName)) continue;
+    const folder = verifyProjectManifest(root, project, file, reads);
+    if (physicalFolders.has(folder))
+      fail('DUPLICATE_PROJECT', 'Project folders must be unique', file);
+    physicalFolders.add(folder);
   }
   return projects;
 }
+
 export function envelope(file: string, reads: ReadContext = liveReads): Envelope {
-  return checked(checkEnvelope, readJson(file, reads), file);
+  return validateEnvelopeJson(readJson(file, reads), file);
 }
 
 /** Whether a domain governs a tool's own file, read as it stands, rather than an envelope. */
@@ -226,13 +519,13 @@ export function readDocument(
 ): Envelope {
   if (!isNative(domain)) return envelope(file, reads);
   const values = parseJson(readResourceText(file, reads), file, domain.format === 'json');
-  if (!Predicate.isObject(values) || Array.isArray(values))
+  if (!isObject(values))
     return fail('NATIVE_NOT_OBJECT', `A ${domain.name} file must hold a JSON object`, file);
   return {
     formatVersion: 1,
     domain: domain.name,
     contractVersion: Object.keys(domain.versions)[0]!,
-    values: values as Record<string, unknown>,
+    values,
   };
 }
 
@@ -285,13 +578,13 @@ export function resource(
     return unavailable();
   }
   const pkg = readJson(pkgFile, reads);
-  if (!Predicate.isObject(pkg) || pkg.name !== name)
+  if (!isObject(pkg) || pkg.name !== name)
     return fail(
       'PACKAGE_IDENTITY_MISMATCH',
       `Installed package must identify itself as ${name}`,
       pkgFile,
     );
-  if (!Predicate.isObject(pkg) || pkg.version !== registry.packages[name])
+  if (pkg.version !== registry.packages[name])
     return fail(
       'PACKAGE_VERSION_MISMATCH',
       `Installed package ${name} does not match its admitted version`,
@@ -302,14 +595,7 @@ export function resource(
   if (!subpath) return fail('RESOURCE_REF_INVALID', 'Package resource must name a data file');
   return { file: contained(packageRoot, subpath, reads), boundary: packageRoot };
 }
-export interface CompiledValidators {
-  effective: ValidateFunction;
-  fragment?: ValidateFunction;
-}
-interface SchemaInput {
-  file: string;
-  data: unknown;
-}
+
 interface SchemaSource {
   file: string;
   source: string;
@@ -327,26 +613,30 @@ function schemaSource(
 }
 function parseResource({ file, source }: SchemaSource): SchemaInput {
   const data = parseJson(source, file);
-  if (!Predicate.isObject(data)) fail('SCHEMA_INVALID', 'Schema resource must be an object');
+  if (!isObject(data)) fail('SCHEMA_INVALID', 'Schema resource must be an object');
   return { file, data };
 }
 function parseSchema({ file, source }: SchemaSource): SchemaInput {
   const data = parseJson(source, file);
-  if (!Predicate.isObject(data) && typeof data !== 'boolean')
+  if (!isObject(data) && typeof data !== 'boolean')
     return fail('SCHEMA_INVALID', 'Expected a JSON Schema', file);
   return { file, data };
 }
+
+let compilerPromise: Promise<typeof import('./schema-compiler.js')> | undefined;
+const loadCompiler = () => (compilerPromise ??= import('./schema-compiler.js'));
+
 /**
  * Every schema file is read through `reads` on every call so observations do not depend on
- * the cache. Only a miss needs to parse and compile the schemas for this invocation.
+ * the cache. Only a miss needs to parse and compile the schemas (and load Ajv) for this invocation.
  */
-export function validators(
+export async function validators(
   root: string,
   registry: Registry,
   contract: VersionContract,
   reads: ReadContext = liveReads,
   cache?: Map<string, CompiledValidators>,
-): CompiledValidators {
+): Promise<CompiledValidators> {
   const read = (ref: string) => schemaSource(root, registry, ref, reads);
   const resources: SchemaSource[] = [];
   let effective: SchemaSource | undefined;
@@ -368,57 +658,15 @@ export function validators(
   );
   const cached = cache?.get(key);
   if (cached) return cached;
-  const compiled = compileValidators(
-    resources.map(parseResource),
-    parseSchema(effective),
-    fragment && parseSchema(fragment),
-  );
+  const parsedResources = resources.map(parseResource);
+  const parsedEffective = parseSchema(effective);
+  const parsedFragment = fragment && parseSchema(fragment);
+  const { compileValidators } = await loadCompiler();
+  const compiled = compileValidators(parsedResources, parsedEffective, parsedFragment);
   cache?.set(key, compiled);
   return compiled;
 }
-function compileValidators(
-  resources: readonly SchemaInput[],
-  effective: SchemaInput,
-  fragment: SchemaInput | undefined,
-): CompiledValidators {
-  const ajv = new Ajv2020({
-    allErrors: true,
-    strict: true,
-    strictRequired: false,
-    allowUnionTypes: true,
-    validateFormats: false,
-    ownProperties: true,
-  });
-  const bases = new WeakMap<object, string>();
-  for (const { file, data } of resources) {
-    const uri = pathToFileURL(file).href;
-    recordSchemaBases(data, uri, bases);
-    ajv.addSchema(data as object, uri);
-  }
-  function compile({ file, data }: SchemaInput): ValidateFunction {
-    try {
-      const uri = pathToFileURL(file).href;
-      recordSchemaBases(data, uri, bases);
-      if (!ajv.getSchema(uri)) ajv.addSchema(data as object | boolean, uri);
-      const compiled = ajv.getSchema(uri);
-      if (!compiled || '$async' in compiled)
-        return fail('SCHEMA_INVALID', 'Structural schemas must compile synchronously', file);
-      assertSchemaPosture(data, uri, ajv, bases, file);
-      return compiled;
-    } catch (error) {
-      if (error instanceof ConfigurationError) throw error;
-      return fail(
-        'SCHEMA_INVALID',
-        error instanceof Error ? error.message : 'Invalid schema',
-        file,
-      );
-    }
-  }
-  return {
-    effective: compile(effective),
-    ...(fragment ? { fragment: compile(fragment) } : {}),
-  };
-}
+
 export function domainNamed(registry: Registry, name: string): Domain {
   if (name.startsWith('rush:'))
     throw new ConfigurationError([

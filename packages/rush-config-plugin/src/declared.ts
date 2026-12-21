@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { ReadContext, liveReads } from './read-context.js';
 import { discoverSource, sourceParent } from './sources.js';
-import { Predicate } from 'effect';
+import { isObject } from './input.js';
 import { declaredLexicalPath, inspectDeclaredPath } from './paths.js';
 import { diagnostic, pointerParts } from './json.js';
 import { followsRig, readDocument, registryFile, type Resource } from './registry.js';
@@ -91,7 +91,7 @@ export function registerDeclaredScope(
     for (const { resource, values } of chain) {
       let value: unknown = values;
       for (const part of pointerParts(at)) {
-        if ((!Predicate.isObject(value) && !Array.isArray(value)) || !Object.hasOwn(value, part)) {
+        if ((!isObject(value) && !Array.isArray(value)) || !Object.hasOwn(value, part)) {
           value = undefined;
           break;
         }

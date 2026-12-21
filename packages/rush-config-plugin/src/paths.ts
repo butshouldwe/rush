@@ -1,6 +1,6 @@
 import { ReadContext, liveReads, type FileInfo } from './read-context.js';
 import path from 'node:path';
-import { Predicate } from 'effect';
+import { isObject } from './input.js';
 import { fail, pointerParts } from './json.js';
 import { compareOrdinal } from './order.js';
 import type { Origin, PathBase, PathRule, ResolvedPath } from './types.js';
@@ -32,7 +32,7 @@ function inside(root: string, candidate: string): boolean {
   return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
 }
 function isMissing(error: unknown): boolean {
-  return Predicate.isObject(error) && error.code === 'ENOENT';
+  return isObject(error) && error.code === 'ENOENT';
 }
 /** Resolve existing ancestors too: an absent output must not hide an escaping symlink. */
 function canonicalFuture(candidate: string, reads: ReadContext): string {
@@ -150,7 +150,7 @@ export function interpretPaths(
   for (const [at, rule] of Object.entries(rules).toSorted(([a], [b]) => compareOrdinal(a, b))) {
     let value: unknown = values;
     for (const part of pointerParts(at)) {
-      if ((!Predicate.isObject(value) && !Array.isArray(value)) || !Object.hasOwn(value, part)) {
+      if ((!isObject(value) && !Array.isArray(value)) || !Object.hasOwn(value, part)) {
         value = undefined;
         break;
       }

@@ -46,7 +46,6 @@
     "@rushstack/rig-package": "0.7.3",
     "@rushstack/rush-sdk": "5.182.1",
     "ajv": "8.20.0",
-    "effect": "4.0.6",
     "jsonc-parser": "3.3.1"
   },
   "devDependencies": {

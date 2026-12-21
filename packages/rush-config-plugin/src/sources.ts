@@ -1,9 +1,16 @@
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { RigConfig } from '@rushstack/rig-package';
+import type * as RigPackage from '@rushstack/rig-package';
 import { contained } from './json.js';
 import { resource, type Resource } from './registry.js';
 import type { Registry } from './types.js';
 import { ReadContext, liveReads } from './read-context.js';
+
+let rigModule: typeof RigPackage | undefined;
+const requireModule = createRequire(import.meta.url);
+function loadRigPackage(): typeof RigPackage {
+  return (rigModule ??= requireModule('@rushstack/rig-package') as typeof RigPackage);
+}
 
 /** Source selection is shared by value resolution and authoring relationship checks. */
 export function discoverSource(
@@ -20,6 +27,7 @@ export function discoverSource(
   if (present) start = { file: contained(folder, projectFile, reads), boundary: root };
   else if (followRig) {
     reads.observePath(path.join(folder, 'config/rig.json'));
+    const { RigConfig } = loadRigPackage();
     const rig = RigConfig.loadForProjectFolder({ projectFolderPath: folder, bypassCache: true });
     if (rig.rigFound) {
       reads.observePackageSearch(folder, rig.rigPackageName);

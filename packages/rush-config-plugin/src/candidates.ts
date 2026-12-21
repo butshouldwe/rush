@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { Schema } from 'effect';
+import { decodeCandidateRequest } from './input.js';
 import { ReadContext, type ObservedInput } from './read-context.js';
 import { contained, fail } from './json.js';
 import { compareOrdinal } from './order.js';
@@ -9,15 +9,6 @@ import { loadWorkspace, type Workspace } from './workspace.js';
 import { resolve } from './resolve.js';
 import type { ResolvedConfiguration, Query } from './types.js';
 
-const requestSchema = Schema.Struct({
-  documents: Schema.Array(
-    Schema.Struct({
-      project: Schema.NonEmptyString,
-      domain: Schema.NonEmptyString,
-      contents: Schema.String,
-    }),
-  ),
-});
 export interface CandidateRequest {
   documents: readonly { project: string; domain: string; contents: string }[];
 }
@@ -34,7 +25,7 @@ export async function previewCandidates(
   root: string,
   request: CandidateRequest,
 ): Promise<CandidatePreview> {
-  const decoded = Schema.decodeUnknownSync(requestSchema)(request, { onExcessProperty: 'error' });
+  const decoded = decodeCandidateRequest(request);
   if (!decoded.documents.length || decoded.documents.length > 128)
     return fail('CANDIDATE_LIMIT', 'Preview requires between 1 and 128 named documents');
   return evaluateCandidateTargets(
@@ -55,7 +46,7 @@ export async function evaluateCandidateTargets(
   queries: readonly Query[],
   shared?: Workspace,
 ): Promise<CandidatePreview> {
-  const decoded = Schema.decodeUnknownSync(requestSchema)(request, { onExcessProperty: 'error' });
+  const decoded = decodeCandidateRequest(request);
   if (decoded.documents.length > 128 || !queries.length || queries.length > 128)
     return fail('CANDIDATE_LIMIT', 'Preview requires between 1 and 128 named targets');
   const reads = new ReadContext(true);
