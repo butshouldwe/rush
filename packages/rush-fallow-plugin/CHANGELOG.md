@@ -1,6 +1,21 @@
 # Change Log - @butshouldwe/rush-fallow-plugin
 
-This log was last generated on Thu, 17 Dec 2026 13:33:59 GMT and should not be manually modified.
+This log was last generated on Mon, 21 Dec 2026 18:42:52 GMT and should not be manually modified.
+
+## 0.7.0
+Mon, 21 Dec 2026 18:42:52 GMT
+
+### Minor changes
+
+- A run narrowed with --project now asks the root pass for dead code only (`fallow --only dead-code`), as --base already did: duplication and health are monorepo-wide and attributed to no project, so a narrowed report left them unattributed, and health's git-history sections were most of a cold narrowed run's time. The root pass still covers the whole repo, so exports and cycles are judged against every importer. A narrowed report now has no duplication or health sections and says so; run without --project for them.
+- Add --timings to rush fallow-report: on stderr, how long each step of the scan took (git scope, engine check, config, root pass, project passes with the slowest by name, file list, rollup, report write), also when the scan fails. The --help test now checks every option the CLI parses, read from its own option table.
+
+### Patches
+
+- Declare --stall-timeout for rush fallow-report. The CLI has taken it since 0.6.0, but command-line.json did not declare it, so Rush refused `rush fallow-report --stall-timeout <s>` before the plugin ran and only the fallow-rush bin accepted it. A test now holds the options the CLI parses equal to the parameters command-line.json declares.
+- Refuse a scoped run (--project, --changed-since or --base) onto a report folder recorded for a different project scope before the scan, not after it. The refusal used to come only when the reports were written, so the whole scan ran first and its result was thrown away; the check still runs again under the report lock before anything is written.
+- Turn the root pass's test-files plugin on with one plain glob (`fileExists **/*`) instead of its brace-set entry patterns. On a large monorepo, fallow 3.57.0 spent most of the root pass evaluating those patterns as detection conditions; with the plain glob the root pass is about six times faster warm, with the same entry points and findings. `--base`, `--project` and `--changed-since` all run that root pass, so all of them get faster.
+- A scoped run (--base or --project) runs its project passes, and --base's listing of the changed files, while the root pass runs instead of after it; none of them needs the root pass's result. A full or --changed-since run keeps the old order, so its root pass and pool never hold memory at once. The reports are unchanged. --timings prints its steps in the scan's order and marks the ones that ran alongside the root pass, and --base's listing is its own step, "changed files".
 
 ## 0.6.2
 Thu, 17 Dec 2026 13:33:59 GMT
