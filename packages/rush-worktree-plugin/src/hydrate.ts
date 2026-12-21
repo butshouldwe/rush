@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { publishJsonFile } from './jsonFile.js';
@@ -292,6 +293,143 @@ function linkText(
   return rel;
 }
 
+export type HydrateCopyMode = 'auto' | 'clone' | 'js';
+
+export type CloneRunner = (
+  bin: string,
+  args: readonly string[],
+) => { status: number | null; error?: Error };
+
+export interface CopyInstallOptions {
+  /** `auto` (default): kernel `cp -cR` on macOS APFS, `cp --reflink=auto -a` on Linux, falling back
+   * to JS `copyTree` when unsupported. `clone`: try kernel/reflink clone first on any platform.
+   * `js`: force user-space `copyTree`. */
+  mode?: HydrateCopyMode;
+  platform?: NodeJS.Platform;
+  cloneRunner?: CloneRunner;
+}
+
+const defaultCloneRunner: CloneRunner = (bin, args) => {
+  const result = spawnSync(bin, [...args], { stdio: 'ignore' });
+  return { status: result.status, ...(result.error ? { error: result.error } : {}) };
+};
+
+let stagingSequence = 0;
+
+function classifyDirent(parent: string, entry: fs.Dirent): 'symlink' | 'dir' | 'file' | 'other' {
+  if (entry.isSymbolicLink()) return 'symlink';
+  if (entry.isDirectory()) return 'dir';
+  if (entry.isFile()) return 'file';
+  if (entry.isBlockDevice() || entry.isCharacterDevice() || entry.isFIFO() || entry.isSocket()) {
+    return 'other';
+  }
+  // Rare filesystems report UV_DIRENT_UNKNOWN; resolve with one lstat.
+  const st = fs.lstatSync(path.join(parent, entry.name));
+  if (st.isSymbolicLink()) return 'symlink';
+  if (st.isDirectory()) return 'dir';
+  if (st.isFile()) return 'file';
+  return 'other';
+}
+
+/**
+ * After `cp -cR` / `cp --reflink=auto -a` cloned a directory tree inside the kernel, walk only
+ * directory entries via `readdirSync(..., { withFileTypes: true })` (1 `getdents` per directory,
+ * zero `lstatSync` or `copyFileSync` calls) to record `CopyStats` and rewrite any symlink whose
+ * target crosses the template boundary at a different relative depth or via an absolute path.
+ */
+function inspectAndRebaseClonedTree(
+  sourceRoot: string,
+  destRoot: string,
+  map: Rerooter,
+  stats: CopyStats,
+): void {
+  stats.dirs += 1;
+  const stack: Array<[string, string]> = [[sourceRoot, destRoot]];
+  while (stack.length > 0) {
+    const [fromDir, toDir] = stack.pop()!;
+    for (const entry of fs.readdirSync(toDir, { withFileTypes: true })) {
+      const kind = classifyDirent(toDir, entry);
+      if (kind === 'dir') {
+        stats.dirs += 1;
+        stack.push([path.join(fromDir, entry.name), path.join(toDir, entry.name)]);
+      } else if (kind === 'file') {
+        stats.files += 1;
+      } else if (kind === 'symlink') {
+        const fromLink = path.join(fromDir, entry.name);
+        const toLink = path.join(toDir, entry.name);
+        const currentText = fs.readlinkSync(toLink);
+        const desiredText = linkText(fromLink, toLink, currentText, map, stats);
+        if (desiredText !== currentText) {
+          fs.unlinkSync(toLink);
+          fs.symlinkSync(desiredText, toLink);
+        }
+        stats.links += 1;
+      }
+    }
+  }
+}
+
+export function cloneCommandFor(
+  platform: NodeJS.Platform,
+  source: string,
+  staged: string,
+): { bin: string; args: string[] } | undefined {
+  if (platform === 'darwin') {
+    return { bin: '/bin/cp', args: ['-cR', source, staged] };
+  }
+  if (platform === 'linux') {
+    return { bin: 'cp', args: ['--reflink=auto', '-a', source, staged] };
+  }
+  return undefined;
+}
+
+function tryCloneDirectory(
+  source: string,
+  dest: string,
+  skip: string | undefined,
+  map: Rerooter,
+  stats: CopyStats,
+  created: string[] | undefined,
+  platform: NodeJS.Platform,
+  runner: CloneRunner,
+): boolean {
+  const command = cloneCommandFor(
+    platform,
+    source,
+    `${dest}.rush-hydrate-${process.pid}-${++stagingSequence}`,
+  );
+  if (!command) return false;
+  const staged = command.args[command.args.length - 1]!;
+  // Refuse a pre-existing destination before spending a clone.
+  if (fs.lstatSync(dest, { throwIfNoEntry: false }) !== undefined) {
+    fs.mkdirSync(dest);
+  }
+  let cloned = false;
+  try {
+    const res = runner(command.bin, command.args);
+    if (res.error || res.status !== 0) {
+      fs.rmSync(staged, { recursive: true, force: true });
+      return false;
+    }
+    cloned = true;
+    if (skip !== undefined && isInside(skip, source) && skip !== source) {
+      fs.rmSync(path.join(staged, path.relative(source, skip)), { recursive: true, force: true });
+    }
+    inspectAndRebaseClonedTree(source, staged, map, stats);
+    if (fs.lstatSync(dest, { throwIfNoEntry: false }) !== undefined) {
+      fs.mkdirSync(dest);
+    }
+    fs.renameSync(staged, dest);
+    created?.push(dest);
+    return true;
+  } catch (err) {
+    if (cloned) {
+      fs.rmSync(staged, { recursive: true, force: true });
+    }
+    throw err;
+  }
+}
+
 function copyTree(
   source: string,
   dest: string,
@@ -300,34 +438,47 @@ function copyTree(
   stats: CopyStats,
   created?: string[],
 ): void {
+  if (source === skip) return;
+  const rootStat = fs.lstatSync(source);
+  if (rootStat.isSymbolicLink()) {
+    fs.symlinkSync(linkText(source, dest, fs.readlinkSync(source), map, stats), dest);
+    stats.links += 1;
+    created?.push(dest);
+    return;
+  }
+  if (rootStat.isFile()) {
+    fs.copyFileSync(source, dest, fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL);
+    stats.files += 1;
+    created?.push(dest);
+    return;
+  }
+  if (!rootStat.isDirectory()) return;
+
+  fs.mkdirSync(dest);
+  stats.dirs += 1;
+  created?.push(dest);
+
   const stack: Array<[string, string]> = [[source, dest]];
   while (stack.length > 0) {
-    const [from, to] = stack.pop()!;
-    if (from === skip) continue;
-    const st = fs.lstatSync(from);
-    const trackRoot = created !== undefined && to === dest;
-    const directory = st.isDirectory();
-    if (st.isSymbolicLink()) {
-      fs.symlinkSync(linkText(from, to, fs.readlinkSync(from), map, stats), to);
-      stats.links += 1;
-    } else if (directory) {
-      fs.mkdirSync(to);
-      stats.dirs += 1;
-    } else if (st.isFile()) {
-      // A copy-on-write clone where the file system has one (APFS clonefile,
-      // btrfs and XFS reflinks), an ordinary copy elsewhere.
-      const exclusive = trackRoot ? fs.constants.COPYFILE_EXCL : 0;
-      fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE | exclusive);
-      stats.files += 1;
-    } else {
-      // sockets, FIFOs and devices are not install state
-      continue;
-    }
-    // Only exclusive creation proves ownership. Even reading the first directory can fail.
-    if (trackRoot) created.push(to);
-    if (directory) {
-      for (const name of fs.readdirSync(from))
-        stack.push([path.join(from, name), path.join(to, name)]);
+    const [fromDir, toDir] = stack.pop()!;
+    for (const entry of fs.readdirSync(fromDir, { withFileTypes: true })) {
+      const from = path.join(fromDir, entry.name);
+      if (from === skip) continue;
+      const to = path.join(toDir, entry.name);
+      const kind = classifyDirent(fromDir, entry);
+      if (kind === 'symlink') {
+        fs.symlinkSync(linkText(from, to, fs.readlinkSync(from), map, stats), to);
+        stats.links += 1;
+      } else if (kind === 'dir') {
+        fs.mkdirSync(to);
+        stats.dirs += 1;
+        stack.push([from, to]);
+      } else if (kind === 'file') {
+        // A copy-on-write clone where the file system has one (APFS clonefile,
+        // btrfs and XFS reflinks), an ordinary copy elsewhere.
+        fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE);
+        stats.files += 1;
+      }
     }
   }
 }
@@ -438,6 +589,7 @@ export function copyInstallState(
   template: string,
   worktree: string,
   startedAt: number,
+  options: CopyInstallOptions = {},
 ): CopiedState {
   const map = new Rerooter(template, worktree);
   const stats: CopyStats = { dirs: 0, files: 0, links: 0, rebased: 0 };
@@ -446,23 +598,42 @@ export function copyInstallState(
   const toTemp = tempFolderOf(worktree);
   const importers = workspaceImporters(fromTemp);
   if (importers === undefined) throw new Error('the template lists no projects');
+  const mode = options.mode ?? 'auto';
+  const platform = options.platform ?? process.platform;
+  const runner = options.cloneRunner ?? defaultCloneRunner;
+  // On macOS APFS (`darwin`), `/bin/cp -cR` clones an entire directory tree in one kernel
+  // `clonefile` operation; on Linux, `cp --reflink=auto -a` uses CoW reflinks where supported.
+  // Remember if the filesystem rejects kernel cloning once so we do not retry 350+ spawns.
+  let canClone = mode !== 'js' && (platform === 'darwin' || platform === 'linux');
+  const copyRoot = (source: string, dest: string, skip: string | undefined): void => {
+    const st = fs.lstatSync(source);
+    if (canClone && st.isDirectory()) {
+      if (tryCloneDirectory(source, dest, skip, map, stats, created, platform, runner)) {
+        return;
+      }
+      canClone = false;
+    }
+    copyTree(source, dest, skip, map, stats, created);
+  };
   try {
     fs.mkdirSync(toTemp, { recursive: true });
     const fromModules = path.join(fromTemp, 'node_modules');
     const toModules = path.join(toTemp, 'node_modules');
-    copyTree(fromModules, toModules, path.join(fromModules, HIDDEN_HOIST), map, stats, created);
+    copyRoot(fromModules, toModules, path.join(fromModules, HIDDEN_HOIST));
     for (const importer of importers) {
       const project = path.resolve(fromTemp, importer);
       // A listed folder outside the template is not a project to copy.
       if (!isInside(project, template) || project === template) continue;
       const source = path.join(project, 'node_modules');
-      if (!fs.existsSync(source)) continue;
+      if (fs.lstatSync(source, { throwIfNoEntry: false }) === undefined) continue;
       const destProject = map.absolute(project);
       // The project is not in the worktree's commit.
       if (!fs.existsSync(path.join(destProject, 'package.json'))) continue;
       const dest = path.join(destProject, 'node_modules');
-      if (fs.existsSync(dest)) throw new Error(`${dest} already exists`);
-      copyTree(source, dest, undefined, map, stats, created);
+      if (fs.lstatSync(dest, { throwIfNoEntry: false }) !== undefined) {
+        throw new Error(`${dest} already exists`);
+      }
+      copyRoot(source, dest, undefined);
     }
     rewriteModulesManifest(fromModules, toModules, map);
     writeInstallFlag(fromTemp, toTemp, map, new Date(startedAt - 2000), created);
@@ -615,7 +786,28 @@ export function restoreHiddenHoist(template: string, worktree: string): HiddenHo
   }
   fs.rmSync(to, { recursive: true, force: true });
   const stats: CopyStats = { dirs: 0, files: 0, links: 0, rebased: 0 };
-  copyTree(from, to, undefined, new Rerooter(template, worktree), stats);
+  const map = new Rerooter(template, worktree);
+  if (
+    (process.platform === 'darwin' || process.platform === 'linux') &&
+    fs.lstatSync(from, { throwIfNoEntry: false })?.isDirectory()
+  ) {
+    if (
+      !tryCloneDirectory(
+        from,
+        to,
+        undefined,
+        map,
+        stats,
+        undefined,
+        process.platform,
+        defaultCloneRunner,
+      )
+    ) {
+      copyTree(from, to, undefined, map, stats);
+    }
+  } else {
+    copyTree(from, to, undefined, map, stats);
+  }
   reRootShims(path.join(to, '.bin'), template, worktree);
   const manifestFile = path.join(toModules, MODULES_MANIFEST);
   const manifest = readJsonObject(manifestFile);

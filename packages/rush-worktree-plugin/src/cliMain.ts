@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Writable } from 'node:stream';
-import { formatListReport, listWorktrees } from './list.js';
+import { formatListReport, listWorktrees, listWorktreesAsync } from './list.js';
 import { formatRemoveReport, removeWorktree } from './remove.js';
 import { parseLayout, type Layout } from './pluginOptions.js';
 import { findRepoRoot } from './rushRepo.js';
@@ -190,7 +190,7 @@ export interface RunContext {
  * directory or writes to the environment.
  */
 export async function run(argv: string[], context: RunContext): Promise<number> {
-  return cliMain(argv, context);
+  return cliMainCore(argv, context, true);
 }
 
 /**
@@ -199,6 +199,16 @@ export async function run(argv: string[], context: RunContext): Promise<number> 
  * child process).
  */
 export function cliMain(argv: string[], context: RunContext): number {
+  return cliMainCore(argv, context, false);
+}
+
+function cliMainCore(argv: string[], context: RunContext, asyncList: true): Promise<number>;
+function cliMainCore(argv: string[], context: RunContext, asyncList: false): number;
+function cliMainCore(
+  argv: string[],
+  context: RunContext,
+  asyncList: boolean,
+): number | Promise<number> {
   const stdout = context.stdout ?? process.stdout;
   const stderr = context.stderr ?? process.stderr;
   let verb: 'create' | 'remove' | 'template' | 'list' = 'create';
@@ -444,6 +454,21 @@ export function cliMain(argv: string[], context: RunContext): number {
     );
   };
   if (verb === 'list') {
+    if (asyncList) {
+      return (async () => {
+        try {
+          const { checkout: sourceRoot } = findRepoRoot(from ?? context.invokedFolder);
+          const result = await listWorktreesAsync(sourceRoot, {
+            from,
+            offline: values.offline,
+            layout,
+          });
+          return finish(result.ok ? 0 : 1, result, () => formatListReport(result));
+        } catch (err) {
+          return fail(err);
+        }
+      })();
+    }
     try {
       // The checkout it was typed in, not the main one: list maps it to the
       // main checkout itself, and warns when the two options files differ.

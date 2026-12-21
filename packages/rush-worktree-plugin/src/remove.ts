@@ -7,6 +7,7 @@ import {
   parseBaseSpec,
   readRecordedBase,
   resolveBase,
+  type BaseResolution,
   type BaseSpec,
   type ResolvedBase,
 } from './base.js';
@@ -20,7 +21,7 @@ import {
   worktreesRootFor,
 } from './gitWorktree.js';
 import { loadPluginOptions, type Layout, type PluginOptions } from './pluginOptions.js';
-import { proveContained, type ProofTier } from './proof.js';
+import { proveContained, type ProofCache, type ProofTier } from './proof.js';
 import {
   deregisterBlocking,
   recycleWorktree,
@@ -274,6 +275,13 @@ export function deleteBranchAtomically(
   return { detail: `deleted branch ${branch}`, ok: true };
 }
 
+export interface RemoveSharedContext {
+  pluginOptions?: PluginOptions;
+  recordedBases?: ReadonlyMap<string, { ref?: string; oid?: string }>;
+  resolvedBases?: Map<string, BaseResolution>;
+  proofCache?: ProofCache;
+}
+
 export interface RemoveOptions {
   /** Branch whose worktree to remove. Required unless `name` is given. */
   branch?: string;
@@ -308,6 +316,8 @@ export interface RemoveOptions {
    * swept. A remote-tracking merge target is still fetched first unless
    * `offline` is set, as a removal would. */
   dryRun?: boolean;
+  /** Shared read-only caches supplied by `listWorktrees` across multiple worktrees. */
+  sharedContext?: RemoveSharedContext;
 }
 
 export interface RemoveResult {
@@ -393,7 +403,7 @@ export function removeWorktree(
   const from = mainRootOf(running);
   // Loaded only when needed, so an explicit --layout with --force never reads
   // the options file at all (as before).
-  let pluginOptions: PluginOptions | undefined;
+  let pluginOptions: PluginOptions | undefined = options.sharedContext?.pluginOptions;
   const loaded = (): PluginOptions => (pluginOptions ??= loadPluginOptions(from));
   const layout = options.layout ?? loaded().layout;
   // A detached worktree's name takes the branch's place in the layout path.
@@ -435,7 +445,11 @@ export function removeWorktree(
    * upstream remote's default branch, fetched first. */
   const resolveTarget = (branch: string): TargetCommit => {
     if (result.mergeTarget !== undefined) return { ok: true, oid: result.mergeTarget.oid };
-    const recorded = readRecordedBase(from, branch, exec);
+    const preloadedBases = options.sharedContext?.recordedBases;
+    const recorded =
+      preloadedBases !== undefined
+        ? preloadedBases.get(branch)?.ref
+        : readRecordedBase(from, branch, exec);
     const configured = loaded().base.ref;
     const raw = recorded ?? configured;
     const selectedBy: MergeTarget['selectedBy'] =
@@ -444,14 +458,16 @@ export function removeWorktree(
         : configured !== undefined
           ? 'options-file'
           : 'default';
-    const spec: BaseSpec = raw === undefined ? { kind: 'auto' } : parseBaseSpec(raw);
-    const resolution = resolveBase(
-      from,
-      spec,
-      basePolicyFrom(loaded().base, options.offline),
-      exec,
-      { subject: 'merge target' },
-    );
+    const cacheKey = `${raw ?? '<auto>'}\0${String(Boolean(options.offline))}`;
+    const baseCache = options.sharedContext?.resolvedBases;
+    let resolution = baseCache?.get(cacheKey);
+    if (!resolution) {
+      const spec: BaseSpec = raw === undefined ? { kind: 'auto' } : parseBaseSpec(raw);
+      resolution = resolveBase(from, spec, basePolicyFrom(loaded().base, options.offline), exec, {
+        subject: 'merge target',
+      });
+      baseCache?.set(cacheKey, resolution);
+    }
     if (!resolution.ok) {
       const origin =
         selectedBy === 'recorded-base'
@@ -479,7 +495,7 @@ export function removeWorktree(
   /** A detached worktree HEAD carries no branch to delete, but its commits
    * still need the same proof before the directory goes. */
   const proveDetached = (headOid: string, targetOid: string) => {
-    const proof = proveContained(from, headOid, targetOid, exec);
+    const proof = proveContained(from, headOid, targetOid, exec, options.sharedContext?.proofCache);
     if (!proof.ok) return { detail: proof.detail, ok: false };
     if (!proof.proven) {
       return {
@@ -625,7 +641,13 @@ export function removeWorktree(
       if (refused !== undefined) return refused;
     }
 
-    const proof = proveContained(from, branch.oid, target.oid, exec);
+    const proof = proveContained(
+      from,
+      branch.oid,
+      target.oid,
+      exec,
+      options.sharedContext?.proofCache,
+    );
     if (!proof.ok) return { detail: proof.detail, ok: false };
     if (!proof.proven) {
       return {

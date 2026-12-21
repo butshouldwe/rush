@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { runTreeBounded, TERM_GRACE_MS, type TreeRunResult } from './processTree.js';
 
 /** Usage/validation errors exit 2 (family contract); everything else is a
@@ -95,6 +95,46 @@ export function runProcess(
     stderr: result.stderr ?? '',
     error: result.error,
   };
+}
+
+export type AsyncProcessRunner = (
+  bin: string,
+  args: string[],
+  cwd: string,
+  options?: RunOptions,
+) => Promise<{ status: number | null; stdout: string; stderr: string; error?: Error }>;
+
+export function runProcessAsync(
+  bin: string,
+  args: string[],
+  cwd: string,
+  options: RunOptions = {},
+): ReturnType<AsyncProcessRunner> {
+  return new Promise((resolve) => {
+    execFile(
+      bin,
+      args,
+      {
+        cwd,
+        encoding: 'utf8',
+        maxBuffer: MAX_BUFFER,
+        ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+        ...(options.env === undefined ? {} : { env: { ...process.env, ...options.env } }),
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolve({ status: 0, stdout: stdout ?? '', stderr: stderr ?? '' });
+          return;
+        }
+        const coded = error as Error & { code?: number | string };
+        if (typeof coded.code === 'number') {
+          resolve({ status: coded.code, stdout: stdout ?? '', stderr: stderr ?? '' });
+          return;
+        }
+        resolve({ status: null, stdout: stdout ?? '', stderr: stderr ?? '', error });
+      },
+    );
+  });
 }
 
 export interface Stage {
