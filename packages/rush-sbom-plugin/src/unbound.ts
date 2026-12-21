@@ -165,8 +165,8 @@ export function explainMissing(
     const group = groupOf.get(entry);
     if (!group) unexplained.add(entry);
     const queue = [entry];
-    while (queue.length > 0) {
-      for (const edge of graph.get(queue.shift()!) ?? []) {
+    for (let cursor = 0; cursor < queue.length; cursor++) {
+      for (const edge of graph.get(queue[cursor]!) ?? []) {
         if (!missing.has(edge.to) || reached.has(edge.to)) continue;
         reached.add(edge.to);
         queue.push(edge.to);
@@ -245,13 +245,15 @@ export function explainExtra(context: UnboundContext, extra: ReadonlySet<string>
 
   const replicas = new Map<string, string[]>();
   for (const [key, folder] of [...replicaFolder].toSorted(([a], [b]) => compareOrdinal(a, b))) {
-    replicas.set(folder, [...(replicas.get(folder) ?? []), key]);
+    let keys = replicas.get(folder);
+    if (!keys) replicas.set(folder, (keys = []));
+    keys.push(key);
   }
   const reached = new Set(replicaFolder.keys());
   const replicaDependencies: Array<{ key: string; of: string }> = [];
   const queue = [...reached].toSorted(compareOrdinal);
-  while (queue.length > 0) {
-    const from = queue.shift()!;
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const from = queue[cursor]!;
     for (const to of dependenciesOf.get(from) ?? []) {
       if (!extra.has(to) || reached.has(to)) continue;
       reached.add(to);

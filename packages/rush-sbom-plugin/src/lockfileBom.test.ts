@@ -10,6 +10,7 @@ import {
 } from './lockfile.js';
 import {
   buildLockfileBom,
+  dependencyPathsByKey,
   integrityHashes,
   isExcludedByScenario,
   missingShippedProjects,
@@ -894,5 +895,15 @@ describe('missingShippedProjects (the acceptance gate)', () => {
     expect(
       missingShippedProjects(bom, '@example/web-app', ['@example/web-app', '@example/lib-s']),
     ).toEqual([]);
+  });
+});
+
+describe('dependencyPathsByKey and cursor BFS scaling (SB-1 / SB-2)', () => {
+  it('memoizes dependencyPathsByKey per WorkspaceLockfile and groups peer variants in order', () => {
+    const lockfile = readLockfile('pnpm-11.11.0');
+    const first = dependencyPathsByKey(lockfile);
+    const second = dependencyPathsByKey(lockfile);
+    expect(second).toBe(first);
+    expect(first.get('react@18.3.1')).toEqual(['react@18.3.1']);
   });
 });

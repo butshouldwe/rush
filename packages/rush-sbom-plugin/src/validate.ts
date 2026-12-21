@@ -124,9 +124,10 @@ export function ntiaMinimumElements(bom: unknown): NtiaReport {
       (record !== undefined && record === root && hasSupplierName(metadata?.supplier))
     );
   });
+  const suppliedSet = new Set(supplied);
   const unknownProvenance = components.filter(
     (component) =>
-      !supplied.includes(component) &&
+      !suppliedSet.has(component) &&
       (asRecord(component)?.properties as unknown[] | undefined)?.some((property) => {
         const record = asRecord(property);
         return record?.name === 'sbom-rush:supplier-source' && record.value === 'unknown';

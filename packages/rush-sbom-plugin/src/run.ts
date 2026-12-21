@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { findRushRepo } from './rushRepo.js';
 import { discoverScenarios, readExtractorMetadata, resolveTargetFolder } from './scenarios.js';
 import { generateSbom } from './generate.js';
+import type { WorkspaceLockfile } from './lockfile.js';
 import { stampBom } from './stamp.js';
 import { readSupplierConfig } from './supplier.js';
 import { validateCycloneDx, ntiaMinimumElements } from './validate.js';
@@ -119,6 +120,8 @@ export function runSbom(options: RunOptions): RunResult {
 
   const results: ScenarioResult[] = [];
   const pendingSboms = new Map<ScenarioResult, string>();
+  const lockfiles = new Map<string, WorkspaceLockfile>();
+  const version = toolVersion();
 
   const runJob = (
     key: string,
@@ -133,13 +136,10 @@ export function runSbom(options: RunOptions): RunResult {
       const meta = readExtractorMetadata(resolvedTarget);
       result.mainProject = meta.mainProjectName;
 
-      const outcome = generateSbom(
-        repo,
-        scenario,
-        resolvedTarget,
-        meta,
-        suppliers ? { suppliers } : {},
-      );
+      const outcome = generateSbom(repo, scenario, resolvedTarget, meta, {
+        ...(suppliers ? { suppliers } : {}),
+        lockfiles,
+      });
       result.generator = outcome.generator;
       result.notes = outcome.notes;
       const stamped = stampBom(outcome.bom, {
@@ -148,7 +148,7 @@ export function runSbom(options: RunOptions): RunResult {
         gitSha: sha,
         generator: outcome.generator,
         ...(outcome.subspace === undefined ? {} : { subspace: outcome.subspace }),
-        toolVersion: toolVersion(),
+        toolVersion: version,
       });
       const { valid, errors } = validateCycloneDx(stamped);
       result.valid = valid;
