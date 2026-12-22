@@ -20,20 +20,100 @@ import type {
 export const RUSH_PLUMBING = '(rush)';
 export const UNATTRIBUTED = '(repo)';
 
+interface ProjectPathIndex {
+  readonly byFolder: ReadonlyMap<string, string>;
+  readonly minSegments: number;
+  readonly maxSegments: number;
+  readonly rootProject?: string;
+}
+
+const projectIndexCache = new WeakMap<readonly RushProject[], ProjectPathIndex>();
+
+function normalizeFolder(folder: string): string {
+  const posix = normalizePath(folder)
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/+$/, '');
+  return posix === '.' ? '' : posix;
+}
+
+function segmentCount(posix: string): number {
+  if (posix === '') return 0;
+  let count = 1;
+  for (let i = 0; i < posix.length; i++) if (posix.charCodeAt(i) === 47) count += 1;
+  return count;
+}
+
+function getProjectPathIndex(projects: readonly RushProject[]): ProjectPathIndex {
+  const cached = projectIndexCache.get(projects);
+  if (cached) return cached;
+  // Sort descending by normalized folder length so nested projects resolve to their longest
+  // matching prefix first, keeping registration order on exact ties.
+  const entries = projects
+    .map((project, order) => ({
+      packageName: project.packageName,
+      folder: normalizeFolder(project.projectFolder),
+      order,
+    }))
+    .toSorted((a, b) => b.folder.length - a.folder.length || a.order - b.order);
+
+  const byFolder = new Map<string, string>();
+  let minSegments = Infinity;
+  let maxSegments = 0;
+  let rootProject: string | undefined;
+  for (const entry of entries) {
+    if (entry.folder === '') {
+      rootProject ??= entry.packageName;
+      continue;
+    }
+    if (!byFolder.has(entry.folder)) {
+      byFolder.set(entry.folder, entry.packageName);
+      const segs = segmentCount(entry.folder);
+      if (segs < minSegments) minSegments = segs;
+      if (segs > maxSegments) maxSegments = segs;
+    }
+  }
+  const index: ProjectPathIndex = {
+    byFolder,
+    minSegments: minSegments === Infinity ? 1 : minSegments,
+    maxSegments,
+    ...(rootProject !== undefined ? { rootProject } : {}),
+  };
+  projectIndexCache.set(projects, index);
+  return index;
+}
+
+function attributeWithIndex(filePath: string, index: ProjectPathIndex): string {
+  const normalized = normalizePath(filePath).replace(/^(?:\.\/)+/, '');
+  if (normalized === 'common' || normalized.startsWith('common/')) return RUSH_PLUMBING;
+  if (normalized === '' || index.byFolder.size === 0) return index.rootProject ?? UNATTRIBUTED;
+
+  const prefixEnds: number[] = [];
+  let cursor = 0;
+  while (prefixEnds.length < index.maxSegments && cursor <= normalized.length) {
+    const slash = normalized.indexOf('/', cursor);
+    if (slash === -1) {
+      prefixEnds.push(normalized.length);
+      break;
+    }
+    prefixEnds.push(slash);
+    cursor = slash + 1;
+  }
+
+  for (let segs = prefixEnds.length; segs >= index.minSegments; segs--) {
+    const match = index.byFolder.get(normalized.slice(0, prefixEnds[segs - 1]!));
+    if (match !== undefined) return match;
+  }
+  return index.rootProject ?? UNATTRIBUTED;
+}
+
 /**
- * Attribute a repo-relative path to a Rush project by folder prefix.
+ * Attribute a repo-relative path to a Rush project by longest folder prefix.
  * Anything under common/ is Rush plumbing (generated scripts, autoinstallers,
  * the temp workspace fallow discovers as "rush-common") — reported, never
  * attributed to a project.
  */
-export function attributePath(filePath: string, projects: RushProject[]): string {
-  const normalized = filePath.replaceAll('\\', '/');
-  if (normalized.startsWith('common/')) return RUSH_PLUMBING;
-  for (const project of projects) {
-    const folder = project.projectFolder.replaceAll('\\', '/');
-    if (normalized === folder || normalized.startsWith(`${folder}/`)) return project.packageName;
-  }
-  return UNATTRIBUTED;
+export function attributePath(filePath: string, projects: readonly RushProject[]): string {
+  return attributeWithIndex(filePath, getProjectPathIndex(projects));
 }
 
 function kebab(snake: string): string {
@@ -42,7 +122,7 @@ function kebab(snake: string): string {
 
 /** Normalize separators once at ingestion so stored paths are always posix. */
 function normalizePath(filePath: string): string {
-  return filePath.replaceAll('\\', '/');
+  return filePath.includes('\\') ? filePath.replaceAll('\\', '/') : filePath;
 }
 
 /** Check categories `findingsFromCheck` turns into attributed findings.
@@ -542,8 +622,9 @@ export function degradedAnalyses(
       message: diagnostic.message,
     });
   }
+  const folderByProject = new Map(projects.map((p) => [p.packageName, p.projectFolder]));
   for (const [projectName, output] of projectPasses) {
-    const folder = projects.find((p) => p.packageName === projectName)?.projectFolder ?? '.';
+    const folder = folderByProject.get(projectName) ?? '.';
     for (const diagnostic of diagnosticsOf(output)) {
       if (diagnostic.degrades_analysis !== true || NOT_IN_ROLLUP.has(diagnostic.kind)) continue;
       if (projectsWithoutDependencies.has(projectName) && nodeModulesMissing(diagnostic)) continue;
@@ -575,10 +656,11 @@ export function buildRollup(input: BuildRollupInput): Rollup {
   );
   const rootFindings = findingsFromCheck(rootCheck, input.projects, 'root-pass');
 
+  const projectByName = new Map(input.projects.map((p) => [p.packageName, p]));
   const projectAccounting = emptyAccounting();
   const projectFindings: Finding[] = [];
   for (const [projectName, output] of input.projectPasses) {
-    const project = input.projects.find((p) => p.packageName === projectName);
+    const project = projectByName.get(projectName);
     if (!project) {
       throw new Error(
         `project pass for "${projectName}", which is not a Rush project in this rollup`,
@@ -611,9 +693,20 @@ export function buildRollup(input: BuildRollupInput): Rollup {
       compareOrdinal(a.path, b.path),
   );
 
-  const rushPlumbing = all.filter((f) => f.project === RUSH_PLUMBING);
-  const unattributed = all.filter((f) => f.project === UNATTRIBUTED);
-  const attributed = all.filter((f) => f.project !== RUSH_PLUMBING && f.project !== UNATTRIBUTED);
+  const rushPlumbing: Finding[] = [];
+  const unattributed: Finding[] = [];
+  const attributed: Finding[] = [];
+  const findingsByProject = new Map<string, Finding[]>();
+  for (const finding of all) {
+    if (finding.project === RUSH_PLUMBING) rushPlumbing.push(finding);
+    else if (finding.project === UNATTRIBUTED) unattributed.push(finding);
+    else {
+      attributed.push(finding);
+      const bucket = findingsByProject.get(finding.project);
+      if (bucket) bucket.push(finding);
+      else findingsByProject.set(finding.project, [finding]);
+    }
+  }
 
   const { totalFindings, byType } = aggregateFindings(attributed);
   const unsupported = [...unsupportedCounts]
@@ -622,7 +715,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
 
   const projectRollups: ProjectRollup[] = input.projects
     .map((project) => {
-      const findings = attributed.filter((f) => f.project === project.packageName);
+      const findings = findingsByProject.get(project.packageName) ?? [];
       const counts: Record<string, number> = {};
       for (const finding of findings) counts[finding.type] = (counts[finding.type] ?? 0) + 1;
       return {

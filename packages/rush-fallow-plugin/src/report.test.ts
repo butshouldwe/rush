@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import { marked, type Token, type Tokens } from 'marked';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -86,45 +88,55 @@ describe('projectFileBase', () => {
     expect(() => projectFileBase('')).toThrow(/cannot be used as a report file name/);
   });
 
-  // Behavioral parity with @butshouldwe/rush-sbom-plugin's scenarioFileBase (run.ts):
-  // both sanitizers must reach the same accept/reject decision for the same
-  // input, even though the packages deliberately do not import each other
-  // (zero-workspace-imports contract). This reimplements scenarioFileBase's
-  // logic verbatim rather than importing it, so a future edit to either copy
-  // that breaks parity fails this test. Includes '/etc/passwd' as a reminder
-  // that the isAbsolute() check in both copies is defense-in-depth only: the
-  // preceding replaceAll of '/' and '\\' already strips whatever would make
-  // the result "absolute", so that branch is unreachable in both siblings —
-  // parity holds (both accept), it just isn't reached via a throw.
-  describe('parity with sbom-rush scenarioFileBase', () => {
-    function scenarioFileBase(name: string): string {
-      const base = name.replaceAll('/', '__').replaceAll('\\', '__');
-      if (base.length === 0 || base === '.' || base.includes('..') || path.isAbsolute(base)) {
-        throw new Error(`scenario name "${name}" cannot be used as an output file name`);
-      }
-      return base;
+  // Source-text parity pin with @butshouldwe/rush-sbom-plugin's scenarioFileBase
+  // (src/run.ts), per docs/family-conventions.md: evaluates the sibling's real
+  // TypeScript source without importing across workspace packages, and checks
+  // both accept/reject decisions and exact output bases (including `--<sha256-16>`
+  // suffixes when a name contains literal `__`, preventing `@a__b/c` vs `@a/b__c`
+  // collisions).
+  describe('parity with sbom-rush scenarioFileBase (source-text pin)', () => {
+    const sbomRunSource = fs.readFileSync(
+      new URL('../../rush-sbom-plugin/src/run.ts', import.meta.url),
+      'utf8',
+    );
+    const strippedRun = stripTypeScriptTypes(sbomRunSource, { mode: 'strip' });
+    const fnMatch = /export function scenarioFileBase\s*\([\s\S]*?\n\}/.exec(strippedRun);
+    if (!fnMatch) {
+      throw new Error('scenarioFileBase not found in rush-sbom-plugin/src/run.ts');
     }
-    const cases = [
+    const siblingScenarioFileBase = new Function(
+      'path',
+      'createHash',
+      `${fnMatch[0].replace(/^export /, '')}\nreturn scenarioFileBase;`,
+    )(path, createHash) as (name: string) => string;
+
+    const accepted = [
       '@scope/pkg',
       'a\\b',
       'plain-name',
-      '..\\..\\evil',
-      '..',
-      '',
-      '.',
-      'foo..bar',
       '/etc/passwd',
+      'pkg__name',
+      '@a__b/c',
+      '@a/b__c',
+      'main--@scope/app',
     ];
-    it.each(cases)('accept/reject decision matches for %j', (name) => {
-      const outcome = (fn: (n: string) => string): 'accept' | 'reject' => {
-        try {
-          fn(name);
-          return 'accept';
-        } catch {
-          return 'reject';
-        }
-      };
-      expect(outcome(projectFileBase)).toBe(outcome(scenarioFileBase));
+    const rejected = ['..\\..\\evil', '..', '', '.', 'foo..bar'];
+
+    it.each(accepted)('produces the exact same output base as scenarioFileBase for %j', (name) => {
+      expect(projectFileBase(name)).toBe(siblingScenarioFileBase(name));
+    });
+
+    it.each(rejected)('rejects %j identically to scenarioFileBase', (name) => {
+      expect(() => projectFileBase(name)).toThrow(/cannot be used as a report file name/);
+      expect(() => siblingScenarioFileBase(name)).toThrow(/cannot be used as an output file name/);
+    });
+
+    it('disambiguates @a__b/c and @a/b__c with distinct sha256-16 digests', () => {
+      const left = projectFileBase('@a__b/c');
+      const right = projectFileBase('@a/b__c');
+      expect(left).toMatch(/^@a__b__c--[0-9a-f]{16}$/);
+      expect(right).toMatch(/^@a__b__c--[0-9a-f]{16}$/);
+      expect(left).not.toBe(right);
     });
   });
 });
@@ -170,16 +182,29 @@ describe('writeReports', () => {
     expect(remaining).toEqual(['util-lib.json', 'util-lib.md']);
   });
 
+  it('writes distinct non-colliding report files for @a__b/c and @a/b__c', () => {
+    expect(() => assertNoReportCollisions(['@a__b/c', '@a/b__c'])).not.toThrow();
+    const dir = tmp();
+    const written = writeReports(
+      rollupWith([
+        { name: '@a__b/c', folder: 'a', findings: [] },
+        { name: '@a/b__c', folder: 'b', findings: [] },
+      ]),
+      dir,
+    );
+    expect(written).toHaveLength(6);
+  });
+
   it('rejects exact and case-insensitive report destination collisions', () => {
-    expect(() => assertNoReportCollisions(['@a__b/c', '@a/b__c'])).toThrow(/@a__b\/c.*@a\/b__c/);
+    expect(() => assertNoReportCollisions(['@a/b', '@a\\b'])).toThrow(/@a\/b.*@a\\b/);
     expect(() => assertNoReportCollisions(['Web', 'web'])).toThrow(/shared base "Web"/);
   });
 
   it('detects report destination collisions before any filesystem mutation', () => {
     const reportDir = path.join(tmp(), 'not-created');
     const rollup = rollupWith([
-      { name: '@a__b/c', folder: 'a', findings: [] },
-      { name: '@a/b__c', folder: 'b', findings: [] },
+      { name: '@myco/Web', folder: 'a', findings: [] },
+      { name: '@myco/web', folder: 'b', findings: [] },
     ]);
     expect(() => writeReports(rollup, reportDir)).toThrow(/file name collision/);
     expect(fs.existsSync(reportDir)).toBe(false);
