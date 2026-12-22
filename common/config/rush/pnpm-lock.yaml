@@ -119,6 +119,42 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
 
+  ../../packages/rush-manifest-lint-plugin:
+    devDependencies:
+      '@arethetypeswrong/cli':
+        specifier: 0.18.5
+        version: 0.18.5
+      '@codspeed/vitest-plugin':
+        specifier: 6.1.1
+        version: 6.1.1(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)(tinybench@2.9.0)(vite@8.4.2(@types/node@22.20.1))(vitest@4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1)))
+      '@rushstack/node-core-library':
+        specifier: 5.25.4
+        version: 5.25.4(@types/node@22.20.1)
+      '@rushstack/rush-sdk':
+        specifier: 5.182.1
+        version: 5.182.1(@types/node@22.20.1)
+      '@types/node':
+        specifier: 22.20.1
+        version: 22.20.1
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
+      oxlint:
+        specifier: 1.74.0
+        version: 1.74.0
+      publint:
+        specifier: 0.3.22
+        version: 0.3.22
+      tsdown:
+        specifier: 0.22.9
+        version: 0.22.9(@arethetypeswrong/core@0.18.5)(oxc-resolver@11.21.3)(publint@0.3.22)(typescript@7.0.2)
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 4.1.12
+        version: 4.1.12(@types/node@22.20.1)(vite@8.4.2(@types/node@22.20.1))
+
   ../../packages/rush-operation-priority-plugin:
     devDependencies:
       '@arethetypeswrong/cli':
@@ -239,6 +275,9 @@ importers:
       '@butshouldwe/rush-fallow-plugin':
         specifier: workspace:*
         version: link:../rush-fallow-plugin
+      '@butshouldwe/rush-manifest-lint-plugin':
+        specifier: workspace:*
+        version: link:../rush-manifest-lint-plugin
       '@butshouldwe/rush-oxfmt-plugin':
         specifier: workspace:*
         version: link:../rush-oxfmt-plugin

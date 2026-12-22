@@ -1,5 +1,5 @@
 name: codspeed
-# Speed of the oxfmt plugin's in-process work, reported by CodSpeed on pull requests and on main.
+# Speed of in-process plugin work, reported by CodSpeed on pull requests and on main.
 # Report only. A workflow of its own: no job depends on it and it is not a required check, so an
 # action setup, measurement or upload failure cannot block a merge. Keep it out of ci.yml's
 # `verify` and `integration` jobs.
@@ -41,5 +41,6 @@ jobs:
       - uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
         with:
           mode: simulation
-          working-directory: packages/rush-oxfmt-plugin
-          run: node node_modules/vitest/vitest.mjs bench --run --config vitest.bench.config.ts
+          run: |
+            (cd packages/rush-oxfmt-plugin && node node_modules/vitest/vitest.mjs bench --run --config vitest.bench.config.ts)
+            (cd packages/rush-manifest-lint-plugin && node node_modules/vitest/vitest.mjs bench --run --config vitest.bench.config.ts)

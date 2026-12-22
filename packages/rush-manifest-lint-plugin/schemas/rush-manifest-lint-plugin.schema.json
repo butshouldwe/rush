@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/butshouldwe/rush/schemas/rush-manifest-lint-plugin.schema.json",
+  "title": "rush-manifest-lint-plugin configuration",
+  "description": "Configuration for @butshouldwe/rush-manifest-lint-plugin (common/config/rush-plugins/rush-manifest-lint-plugin.json).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "baseRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "defaultScope": {
+      "type": "string",
+      "enum": ["all", "staged", "changed", "none"]
+    },
+    "partiallyStaged": {
+      "type": "string",
+      "enum": ["index", "refuse"]
+    },
+    "exclude": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workspaceProtocol": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "sections": { "$ref": "#/$defs/dependencySections" },
+                "allowedForms": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "workspace:*",
+                      "workspace:^",
+                      "workspace:^version",
+                      "workspace:~",
+                      "workspace:~version",
+                      "workspace:version"
+                    ]
+                  }
+                },
+                "exemptions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "package": { "type": "string", "minLength": 1 },
+                      "dependency": { "type": "string", "minLength": 1 },
+                      "section": { "$ref": "#/$defs/dependencySection" },
+                      "reason": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "noDuplicateKeys": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" }
+              }
+            }
+          ]
+        },
+        "forbiddenFields": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "fields": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["field"],
+                    "properties": {
+                      "field": { "type": "string", "minLength": 1 },
+                      "reason": { "type": "string", "minLength": 1 },
+                      "allowPackages": { "$ref": "#/$defs/stringList" }
+                    }
+                  }
+                ]
+              }
+            },
+            "scripts": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["script"],
+                    "properties": {
+                      "script": { "type": "string", "minLength": 1 },
+                      "reason": { "type": "string", "minLength": 1 },
+                      "allowPackages": { "$ref": "#/$defs/stringList" }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "bannedDependencies": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "packages": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "reason"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 },
+                  "reason": { "type": "string", "minLength": 1 },
+                  "replacement": { "type": "string", "minLength": 1 },
+                  "sections": { "$ref": "#/$defs/dependencySections" },
+                  "allowPackages": { "$ref": "#/$defs/stringList" }
+                }
+              }
+            }
+          }
+        },
+        "dependencyVersions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "constraints": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["dependency"],
+                "properties": {
+                  "dependency": { "type": "string", "minLength": 1 },
+                  "sections": { "$ref": "#/$defs/dependencySections" },
+                  "minVersion": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?(?:\\+[0-9A-Za-z.-]+)?$"
+                  },
+                  "exactVersion": { "type": "string", "minLength": 1 },
+                  "pinExact": { "type": "boolean" },
+                  "requireMatchingIn": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["section"],
+                    "properties": {
+                      "section": { "$ref": "#/$defs/dependencySection" },
+                      "mode": {
+                        "type": "string",
+                        "enum": ["present", "compatible", "same"]
+                      }
+                    }
+                  },
+                  "reason": { "type": "string", "minLength": 1 },
+                  "allowPackages": { "$ref": "#/$defs/stringList" }
+                }
+              }
+            }
+          }
+        },
+        "packageNaming": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "verifyRushJsonMatch": { "type": "boolean" },
+                "policies": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "projectFolders": { "$ref": "#/$defs/stringList" },
+                      "reviewCategories": { "$ref": "#/$defs/stringList" },
+                      "shouldPublish": { "type": "boolean" },
+                      "requiredScope": {
+                        "oneOf": [
+                          { "type": "string", "pattern": "^@[a-z0-9-~][a-z0-9-._~]*$" },
+                          { "type": "null" }
+                        ]
+                      },
+                      "forbiddenScopes": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": { "type": "string", "pattern": "^@[a-z0-9-~][a-z0-9-._~]*$" }
+                      },
+                      "pattern": { "type": "string", "minLength": 1 },
+                      "matchFolderBasename": { "type": "boolean" },
+                      "reason": { "type": "string", "minLength": 1 },
+                      "allowPackages": { "$ref": "#/$defs/stringList" }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "requiredScripts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "policies": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["scripts"],
+                "properties": {
+                  "projectFolders": { "$ref": "#/$defs/stringList" },
+                  "reviewCategories": { "$ref": "#/$defs/stringList" },
+                  "shouldPublish": { "type": "boolean" },
+                  "scripts": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "allowEmpty": { "type": "boolean" },
+                  "reason": { "type": "string", "minLength": 1 },
+                  "allowPackages": { "$ref": "#/$defs/stringList" }
+                }
+              }
+            }
+          }
+        },
+        "sortOrder": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "topLevelOrder": { "$ref": "#/$defs/stringList" },
+                "sortObjectKeys": { "$ref": "#/$defs/stringList" }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "dependencySection": {
+      "type": "string",
+      "enum": ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+    },
+    "dependencySections": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/dependencySection" }
+    },
+    "stringList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}
