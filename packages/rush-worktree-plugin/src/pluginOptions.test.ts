@@ -51,6 +51,49 @@ describe('loadPluginOptions', () => {
     expect(loadPluginOptions(tmp).share).toEqual({});
   });
 
+  it('resolves per-platform share maps for darwin, linux and win32, and validates every OS key', () => {
+    const doc = {
+      share: {
+        buildCache: {
+          darwin: '~/Library/Caches/repo-build-cache',
+          linux: '~/.cache/repo-build-cache',
+        },
+        pnpmStore: '~/pnpm-store',
+      },
+    };
+    writeOptions(JSON.stringify(doc));
+    expect(loadPluginOptions(tmp, { platform: 'darwin', homedir: '/Users/dev' }).share).toEqual({
+      buildCache: path.join('/Users/dev', '/Library/Caches/repo-build-cache'),
+      pnpmStore: path.join('/Users/dev', '/pnpm-store'),
+    });
+    expect(loadPluginOptions(tmp, { platform: 'linux', homedir: '/home/agent' }).share).toEqual({
+      buildCache: path.join('/home/agent', '/.cache/repo-build-cache'),
+      pnpmStore: path.join('/home/agent', '/pnpm-store'),
+    });
+    // Omitted platform leaves that share key unset instead of pointing at macOS ~/Library/Caches.
+    expect(loadPluginOptions(tmp, { platform: 'win32', homedir: '/Users/dev' }).share).toEqual({
+      pnpmStore: path.join('/Users/dev', '/pnpm-store'),
+    });
+
+    for (const [bad, message] of [
+      [{ buildCache: {} }, /buildCache: expected at least one platform key/],
+      [{ buildCache: { freebsd: '/cache' } }, /buildCache: unknown key "freebsd"/],
+      [
+        { buildCache: { darwin: '~/Library/Caches/ok', linux: '~other/bad' } },
+        /buildCache\.linux: only a leading "~\//,
+      ],
+      [{ buildCache: { darwin: '   ' } }, /buildCache\.darwin: expected a non-empty path/],
+      [{ buildCache: ['a'] }, /buildCache: expected a non-empty path string or a platform map/],
+    ] as const) {
+      expect(() => parsePluginOptions({ share: bad }, 'f', { platform: 'darwin' })).toThrow(
+        UsageError,
+      );
+      expect(() => parsePluginOptions({ share: bad }, 'f', { platform: 'darwin' })).toThrow(
+        message,
+      );
+    }
+  });
+
   it('reads the pre-create check as given, beside a post-create command', () => {
     writeOptions(
       JSON.stringify({

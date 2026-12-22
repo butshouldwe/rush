@@ -109,8 +109,8 @@ Optional. One plain-JSON file (no comments) at
 | `preCreate.timeoutSeconds` | `1`–`86400`: stop the check, with every process it started, after this long | `60` |
 | `postCreate.command` | the program, then each argument as its own string (1 to 64 strings), run in every worktree after the other stages ([A command after create](#a-command-after-create)); `--no-post-create` skips it for one create | unset: nothing runs |
 | `postCreate.timeoutSeconds` | `1`–`86400`: stop the command, with every process it started, after this long | `600` |
-| `share.pnpmStore` | the folder every worktree's `common/temp/pnpm-store` links to: an absolute path, one relative to the main checkout, or one starting with `~/` (the home folder) ([Sharing folders outside the checkout](#sharing-folders-outside-the-checkout)) | unset: the main checkout's `common/temp/pnpm-store` |
-| `share.buildCache` | the same, for `common/temp/build-cache` | unset: the main checkout's `common/temp/build-cache` |
+| `share.pnpmStore` | the folder every worktree's `common/temp/pnpm-store` links to: an absolute path, one relative to the main checkout, one starting with `~/` (the home folder), or a per-OS map `{ "darwin"?: string, "linux"?: string, "win32"?: string }` ([Sharing folders outside the checkout](#sharing-folders-outside-the-checkout)) | unset: the main checkout's `common/temp/pnpm-store` |
+| `share.buildCache` | the same, for `common/temp/build-cache` (including a `{ "darwin", "linux", "win32" }` map) | unset: the main checkout's `common/temp/build-cache` |
 
 A missing file means the defaults. A file that exists but doesn't parse, or
 holds an unknown key or value, stops the command with exit 2 before

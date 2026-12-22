@@ -92,8 +92,15 @@ export interface CommandOptions {
 export const SHARE_KEYS = ['pnpmStore', 'buildCache'] as const;
 export type ShareKey = (typeof SHARE_KEYS)[number];
 
-/** What share-store-and-cache links each folder to (see install.ts). A key
- * that is absent means the main checkout's own folder at the same place. */
+/** Operating systems a per-platform `share` target map may name. */
+export const SHARE_PLATFORMS = ['darwin', 'linux', 'win32'] as const;
+export type SharePlatform = (typeof SHARE_PLATFORMS)[number];
+export type PlatformShareTarget = Partial<Record<SharePlatform, string>>;
+export type ShareTargetInput = string | PlatformShareTarget;
+
+/** What share-store-and-cache links each folder to (see install.ts), resolved
+ * for the active platform. A key that is absent means the main checkout's own
+ * folder at the same place. */
 export type ShareOptions = Partial<Record<ShareKey, string>>;
 
 /** A command create runs in every worktree it makes or converges on, after
@@ -220,30 +227,63 @@ function parseCommandOptions(
   return parsed;
 }
 
-/** Each target is absolute, relative to the main checkout (install.ts
- * resolves it there), or starts with `~/`, which is expanded here to the
- * user's home folder, so a committed options file can name a per-user folder.
- * Any other leading `~` (`~user/…`) is refused rather than read as a folder
- * named `~user`. */
-function parseShareOptions(raw: unknown, where: string): ShareOptions {
+function parseSingleSharePath(value: unknown, where: string, homedir: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.includes('\0')) {
+    throw new UsageError(
+      `${where}: expected a non-empty path, absolute or relative to the main checkout`,
+    );
+  }
+  const home = value === '~' || value.startsWith('~/');
+  if (value.startsWith('~') && !home) {
+    throw new UsageError(
+      `${where}: only a leading "~/" (the home folder) is expanded, not "~user"`,
+    );
+  }
+  return home ? path.join(homedir, value.slice(1)) : value;
+}
+
+/** Each target is either a path string or a per-OS map `{ darwin?, linux?, win32? }`.
+ * Every supplied path is validated up front (so a broken inactive-OS path fails
+ * immediately), and `~/` expands to `homedir`. When a platform map omits the
+ * running OS, the key stays unset so the checkout falls back to its default. */
+function parseShareOptions(
+  raw: unknown,
+  where: string,
+  platform: NodeJS.Platform = process.platform,
+  homedir: string = os.homedir(),
+): ShareOptions {
   const share: ShareOptions = {};
   if (!isRecord(raw)) throw new UsageError(`${where}: expected an object`);
   rejectUnknownKeys(raw, SHARE_KEYS, where);
   for (const key of SHARE_KEYS) {
     const value = raw[key];
     if (value === undefined) continue;
-    if (typeof value !== 'string' || value.trim().length === 0 || value.includes('\0')) {
+    const keyWhere = `${where}.${key}`;
+    if (typeof value === 'string') {
+      share[key] = parseSingleSharePath(value, keyWhere, homedir);
+      continue;
+    }
+    if (!isRecord(value)) {
       throw new UsageError(
-        `${where}.${key}: expected a non-empty path, absolute or relative to the main checkout`,
+        `${keyWhere}: expected a non-empty path string or a platform map { ${SHARE_PLATFORMS.join(', ')} }`,
       );
     }
-    const home = value === '~' || value.startsWith('~/');
-    if (value.startsWith('~') && !home) {
+    rejectUnknownKeys(value, SHARE_PLATFORMS, keyWhere);
+    if (Object.keys(value).length === 0) {
       throw new UsageError(
-        `${where}.${key}: only a leading "~/" (the home folder) is expanded, not "~user"`,
+        `${keyWhere}: expected at least one platform key (${SHARE_PLATFORMS.join(', ')})`,
       );
     }
-    share[key] = home ? path.join(os.homedir(), value.slice(1)) : value;
+    const resolvedByOs: Partial<Record<SharePlatform, string>> = {};
+    for (const osKey of SHARE_PLATFORMS) {
+      const osPath = value[osKey];
+      if (osPath === undefined) continue;
+      resolvedByOs[osKey] = parseSingleSharePath(osPath, `${keyWhere}.${osKey}`, homedir);
+    }
+    if ((SHARE_PLATFORMS as readonly string[]).includes(platform)) {
+      const chosen = resolvedByOs[platform as SharePlatform];
+      if (chosen !== undefined) share[key] = chosen;
+    }
   }
   return share;
 }
@@ -341,9 +381,18 @@ function rejectUnknownKeys(
   }
 }
 
+export interface ParsePluginOptionsContext {
+  platform?: NodeJS.Platform;
+  homedir?: string;
+}
+
 /** Validate a parsed options document. Strict on purpose: an unknown key is
  * an error, so a misspelled opt-in can never silently mean "off" or "on". */
-export function parsePluginOptions(raw: unknown, where: string): PluginOptions {
+export function parsePluginOptions(
+  raw: unknown,
+  where: string,
+  context: ParsePluginOptionsContext = {},
+): PluginOptions {
   const options = defaultPluginOptions();
   if (!isRecord(raw)) throw new UsageError(`${where}: expected a JSON object`);
   rejectUnknownKeys(
@@ -361,7 +410,14 @@ export function parsePluginOptions(raw: unknown, where: string): PluginOptions {
     ],
     where,
   );
-  if (raw.share !== undefined) options.share = parseShareOptions(raw.share, `${where} → share`);
+  if (raw.share !== undefined) {
+    options.share = parseShareOptions(
+      raw.share,
+      `${where} → share`,
+      context.platform,
+      context.homedir,
+    );
+  }
   if (raw.preCreate !== undefined) {
     options.preCreate = parseCommandOptions(
       raw.preCreate,
@@ -422,7 +478,10 @@ export function parsePluginOptions(raw: unknown, where: string): PluginOptions {
  * A file that exists but cannot be read or parsed is a usage error: guessing
  * would either drop an opt-out or invent an opt-in. The file is plain JSON;
  * comments are not accepted. */
-export function loadPluginOptions(repoRoot: string): PluginOptions {
+export function loadPluginOptions(
+  repoRoot: string,
+  context: ParsePluginOptionsContext = {},
+): PluginOptions {
   const file = path.join(repoRoot, PLUGIN_OPTIONS_FILE);
   let text: string;
   try {
@@ -441,5 +500,5 @@ export function loadPluginOptions(repoRoot: string): PluginOptions {
       `${file}: not valid JSON (${err instanceof Error ? err.message : String(err)})`,
     );
   }
-  return { ...parsePluginOptions(parsed, file), source: file };
+  return { ...parsePluginOptions(parsed, file, context), source: file };
 }

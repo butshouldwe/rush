@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  cloneCommandFor,
   copyInstallState,
   existingInstallState,
   findTemplateReferences,
@@ -254,7 +255,7 @@ describe('copyInstallState', () => {
       return mkdir(dir, options);
     });
     try {
-      expect(() => copyInstallState(template, worktree, Date.now())).toThrow(
+      expect(() => copyInstallState(template, worktree, Date.now(), { mode: 'js' })).toThrow(
         expect.objectContaining({ code: 'EEXIST', path: dest }),
       );
     } finally {
@@ -275,12 +276,80 @@ describe('copyInstallState', () => {
       if (from === source) throw new Error('interrupted copy');
     });
     try {
-      expect(() => copyInstallState(template, worktree, Date.now())).toThrow(/interrupted copy/);
+      expect(() => copyInstallState(template, worktree, Date.now(), { mode: 'js' })).toThrow(
+        /interrupted copy/,
+      );
     } finally {
       spy.mockRestore();
     }
     expect(existingInstallState(worktree)).toBeUndefined();
     expect(fs.existsSync(path.join(worktree, project))).toBe(false);
+  });
+
+  it('uses /bin/cp -cR on darwin and falls back once to JS copyTree when clonefile is unsupported', () => {
+    expect(cloneCommandFor('darwin', '/src/nm', '/dst/nm.stg')).toEqual({
+      bin: '/bin/cp',
+      args: ['-cR', '/src/nm', '/dst/nm.stg'],
+    });
+    expect(cloneCommandFor('linux', '/src/nm', '/dst/nm.stg')).toEqual({
+      bin: 'cp',
+      args: ['--reflink=auto', '-a', '/src/nm', '/dst/nm.stg'],
+    });
+    expect(cloneCommandFor('win32', '/src/nm', '/dst/nm.stg')).toBeUndefined();
+
+    write(path.join(template, 'projects', 'b', 'package.json'), '{}');
+    write(path.join(worktree, 'projects', 'b', 'package.json'), '{}');
+    write(
+      path.join(template, 'common', 'temp', 'pnpm-workspace.yaml'),
+      'packages:\n  - ../../projects/a\n  - ../../projects/b\n',
+    );
+    fs.mkdirSync(path.join(template, 'projects', 'a', 'node_modules'), { recursive: true });
+    fs.mkdirSync(path.join(template, 'projects', 'b', 'node_modules'), { recursive: true });
+    fs.symlinkSync(
+      path.relative(
+        path.join(template, 'projects', 'a', 'node_modules'),
+        path.join(store, 'links'),
+      ),
+      path.join(template, 'projects', 'a', 'node_modules', 'dep'),
+    );
+
+    const calls: Array<{ bin: string; args: readonly string[] }> = [];
+    const copied = copyInstallState(template, worktree, Date.now(), {
+      mode: 'clone',
+      platform: 'darwin',
+      cloneRunner: (bin, args) => {
+        calls.push({ bin, args });
+        fs.cpSync(args[1]!, args[2]!, { recursive: true, verbatimSymlinks: true });
+        return { status: 0 };
+      },
+    });
+    expect(calls.map((c) => [c.bin, c.args[0]])).toEqual([
+      ['/bin/cp', '-cR'],
+      ['/bin/cp', '-cR'],
+      ['/bin/cp', '-cR'],
+    ]);
+    expect(fs.realpathSync(path.join(worktree, 'projects', 'a', 'node_modules', 'dep'))).toBe(
+      path.join(store, 'links'),
+    );
+    expect(copied.stats.rebased).toBe(1);
+
+    // Unsupported APFS clonefile (exit 1) falls back cleanly to JS copyTree without retrying 3x.
+    const worktreeFallback = path.join(tmp, '.worktrees', 'repo', 'feat', 'fallback');
+    write(path.join(worktreeFallback, 'projects', 'a', 'package.json'), '{}');
+    write(path.join(worktreeFallback, 'projects', 'b', 'package.json'), '{}');
+    let failedAttempts = 0;
+    copyInstallState(template, worktreeFallback, Date.now(), {
+      mode: 'clone',
+      platform: 'darwin',
+      cloneRunner: () => {
+        failedAttempts += 1;
+        return { status: 1 };
+      },
+    });
+    expect(failedAttempts).toBe(1);
+    expect(
+      fs.realpathSync(path.join(worktreeFallback, 'projects', 'a', 'node_modules', 'dep')),
+    ).toBe(path.join(store, 'links'));
   });
 
   it('records a project root symlink and re-roots its target', () => {

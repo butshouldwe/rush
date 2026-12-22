@@ -30,8 +30,13 @@ export {
 } from './base.js';
 export {
   proveContained,
+  proveContainedAsync,
+  createProofCache,
+  createAsyncProofCache,
   TREE_HISTORY_DEPTH,
+  type AsyncProofCache,
   type ContainmentProof,
+  type ProofCache,
   type ProofTier,
 } from './proof.js';
 export {
@@ -67,6 +72,7 @@ export {
   PLUGIN_OPTIONS_FILE,
   LAYOUTS,
   REFRESH_MODES,
+  SHARE_PLATFORMS,
   type Layout,
   type HydrateOptions,
   type RefreshMode,
@@ -74,7 +80,10 @@ export {
   type BaseOptions,
   type ClaudeBootstrapOptions,
   type InstallOptions,
+  type PlatformShareTarget,
   type ShareOptions,
+  type SharePlatform,
+  type ShareTargetInput,
 } from './pluginOptions.js';
 export { describeOptionsSource, type OptionsSource } from './optionsSource.js';
 export { findRepoRoot, type RepoRoot } from './rushRepo.js';
@@ -95,6 +104,8 @@ export {
 } from './installFailure.js';
 export {
   listWorktrees,
+  listWorktreesAsync,
+  DEFAULT_LIST_CONCURRENCY,
   formatListReport,
   parseWorktreeList,
   type ListOptions,

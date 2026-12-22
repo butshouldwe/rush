@@ -2,9 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { formatListReport, listWorktrees, parseWorktreeList } from './list.js';
+import { formatListReport, listWorktrees, listWorktreesAsync, parseWorktreeList } from './list.js';
 import { removeWorktree } from './remove.js';
-import { runProcess, type ProcessRunner } from './stages.js';
+import {
+  runProcess,
+  runProcessAsync,
+  type AsyncProcessRunner,
+  type ProcessRunner,
+} from './stages.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 import { createWorktree } from './worktree.js';
 
@@ -297,6 +302,52 @@ describe('listWorktrees (real git)', () => {
     expect(formatListReport(result).split('\n')[0]).toBe(
       `✗ cannot list the worktrees of ${repo}: fatal: not a git repository`,
     );
+  });
+
+  it('memoizes git log history and bulk-reads git config once across N worktrees (sync & bounded async)', async () => {
+    for (let i = 0; i < 8; i++) {
+      const wt = create(`feat/w-${i}`);
+      if (i % 2 === 1) commitIn(wt, `file-${i}.txt`);
+    }
+
+    let syncGitLogs = 0;
+    let syncGitConfigs = 0;
+    const countingSync: ProcessRunner = (bin, args, cwd, opts) => {
+      if (bin === 'git' && args[0] === 'log') syncGitLogs += 1;
+      if (bin === 'git' && args[0] === 'config') syncGitConfigs += 1;
+      return runProcess(bin, args, cwd, opts);
+    };
+    const syncResult = listWorktrees(repo, {}, countingSync);
+    expect(syncResult.ok).toBe(true);
+    expect(syncResult.worktrees).toHaveLength(8);
+    expect(syncGitLogs).toBe(1);
+    expect(syncGitConfigs).toBe(1);
+
+    let asyncGitLogs = 0;
+    let asyncGitConfigs = 0;
+    let activeCalls = 0;
+    let peakActiveCalls = 0;
+    const countingAsync: AsyncProcessRunner = async (bin, args, cwd, opts) => {
+      if (bin === 'git' && args[0] === 'log') asyncGitLogs += 1;
+      if (bin === 'git' && args[0] === 'config') asyncGitConfigs += 1;
+      activeCalls += 1;
+      if (activeCalls > peakActiveCalls) peakActiveCalls = activeCalls;
+      try {
+        return await runProcessAsync(bin, args, cwd, opts);
+      } finally {
+        activeCalls -= 1;
+      }
+    };
+    const asyncResult = await listWorktreesAsync(
+      repo,
+      { concurrency: 3 },
+      countingAsync,
+      countingSync,
+    );
+    expect(asyncResult).toEqual(syncResult);
+    expect(asyncGitLogs).toBe(1);
+    expect(asyncGitConfigs).toBe(1);
+    expect(peakActiveCalls).toBeLessThanOrEqual(3);
   });
 });
 
