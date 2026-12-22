@@ -37,7 +37,7 @@ jobs:
           restore-keys: rush-buildcache-${{ runner.os }}-
       - run: node common/scripts/install-run-rush.js install
       - name: Public npm release regression tests
-        run: node --test scripts/release-npm.test.mjs
+        run: node --test scripts/release-npm.test.mjs scripts/npm-new-package.test.mjs
       - name: Version bump script and workflow policy
         run: node --test scripts/version-bump.test.mjs
       # Rush validates every plugin's manifest and command-line.json on each command, so these

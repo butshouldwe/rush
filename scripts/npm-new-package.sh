@@ -20,13 +20,15 @@
 #      then deprecates the stub so nobody installs it by mistake.
 #   Rerunning is safe: it skips whatever is already done.
 # trust, per package:
-#   3. adds the trusted publisher: this repo, publish.yml, environment
-#      npm-release, staged publishing only;
+#   3. checks the trusted publisher in a terminal and adds it only if absent:
+#      this repo, publish.yml, environment npm-release, staged publishing only;
 #   4. sets publishing access to "require 2FA and disallow tokens".
+#   Rerun trust after a 2FA setup failure. It skips a matching publisher and
+#   stops without changes to a package if its publisher cannot be verified.
 # A new trusted publisher expires unless its first publish happens within 2
 # days, so run `trust` for a package only when its first real release is next.
-# npm asks for 2FA on each write. Tick "skip 2FA for 5 minutes" on the first
-# npm page and most of the rest go through without more prompts.
+# npm can ask for 2FA on reads and writes. Tick "skip 2FA for 5 minutes" on
+# the first npm page and most of the rest go through without more prompts.
 set -euo pipefail
 
 REG=https://registry.npmjs.org/
@@ -67,7 +69,7 @@ export NPM_CONFIG_USERCONFIG
 cd "$WORK"
 LOGGED_IN=0
 cleanup() {
-  if [ "$LOGGED_IN" = 1 ]; then npm logout --registry="$REG" >/dev/null 2>&1 || echo "WARNING: npm logout failed; run: npm logout --registry=$REG" >&2; fi
+  if [ "$LOGGED_IN" = 1 ]; then npm logout --registry="$REG" || echo "WARNING: npm logout failed; run: npm logout --registry=$REG" >&2; fi
   rm -rf -- "$WORK"
 }
 trap cleanup EXIT
@@ -75,8 +77,15 @@ trap cleanup EXIT
 # 200 = the name exists, 404 = absent; anything else stops the run.
 exists() {
   local code
-  code=$(curl -s -o "$(npath "$WORK/registry-body")" -w '%{http_code}' "${REG}${SCOPE}%2f$1") || true
-  case "$code" in 200) return 0 ;; 404) return 1 ;; *) echo "registry read for $1 returned HTTP $code; stopping" >&2; exit 1 ;; esac
+  if ! code=$(curl -sS -o "$(npath "$WORK/registry-body")" -w '%{http_code}' "${REG}${SCOPE}%2f$1"); then
+    echo "Registry read for $SCOPE/$1 failed. Check your connection and rerun $MODE." >&2
+    exit 1
+  fi
+  case "$code" in
+    200) return 0 ;;
+    404) return 1 ;;
+    *) echo "Registry read for $SCOPE/$1 returned HTTP $code. Check npm's status and rerun $MODE." >&2; exit 1 ;;
+  esac
 }
 
 # One field of the stub version, read anonymously from the public packument:
@@ -121,8 +130,7 @@ if [ "$MODE" = check ]; then
   for p in "${PACKAGES[@]}"; do
     dir=$(make_stub "$p")
     echo "== $SCOPE/$p"
-    out=$(npm publish "$dir" --dry-run --ignore-scripts --access=public --tag reserved --registry="$REG" 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
-    printf '%s\n' "$out" | grep -E 'name:|version:|total files|README|package.json' || true
+    npm publish "$dir" --dry-run --ignore-scripts --access=public --tag reserved --registry="$REG"
   done
   [ "$(npm config get userconfig)" = "$NPM_CONFIG_USERCONFIG" ] || { echo "npm is not using the throwaway config" >&2; exit 1; }
   echo "check: nothing was sent to npm."
@@ -132,7 +140,8 @@ fi
 [ "$(npm config get userconfig)" = "$NPM_CONFIG_USERCONFIG" ] || { echo "npm is not using the throwaway config; stopping before login" >&2; exit 1; }
 LOGGED_IN=1
 npm login --registry="$REG" --auth-type=web
-echo "Logged in as: $(npm whoami --registry="$REG")"
+echo "Logged in as:"
+npm whoami --registry="$REG"
 
 # npm deprecate exits 0 without changing anything for a version it cannot see
 # yet, and a new name can be readable before its first version is. Wait for
@@ -184,20 +193,41 @@ if [ "$MODE" = reserve ]; then
   exit 0
 fi
 
+trust_check_failed() {
+  echo "Cannot verify trusted publisher for $1. Check npm's output and the package's Trusted Publisher settings, then rerun trust in a terminal." >&2
+  exit 1
+}
+cp "$ROOT/scripts/npm-trust-list.cjs" ./npm-trust-list.cjs || trust_check_failed "$SCOPE/${PACKAGES[0]}"
+
 for p in "${PACKAGES[@]}"; do
   name="$SCOPE/$p"
   echo
   echo "== trust $name"
   if ! exists "$p"; then
-    echo "not readable on npm yet: run reserve first, or wait for npm to finish processing it" >&2; exit 1
+    echo "$name is not readable on npm yet: run reserve first, or wait for npm to finish processing it" >&2; exit 1
   fi
-  if npm trust list "$name" --registry="$REG" 2>/dev/null | grep -q "$WORKFLOW"; then
-    echo "trusted publisher already set"
-  else
-    npm trust github "$name" --repo "$REPO" --file "$WORKFLOW" --env "$ENVIRONMENT" --allow-stage-publish --yes --registry="$REG"
+  # npm needs stdin and stdout attached to the terminal for browser 2FA.
+  # Preload the reader in npm's Node process; record only the result, not stdout.
+  # The paths are relative to the private work dir, including under Git Bash.
+  : > trust-result || trust_check_failed "$name"
+  if ! NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=./npm-trust-list.cjs" \
+    NPM_TRUST_REPOSITORY="$REPO" NPM_TRUST_FILE="$WORKFLOW" NPM_TRUST_ENVIRONMENT="$ENVIRONMENT" \
+    npm trust list "$name" --registry="$REG" --no-json --no-color --loglevel=notice; then
+    trust_check_failed "$name"
   fi
-  npm access set mfa=publish "$name" --registry="$REG"
-  npm trust list "$name" --registry="$REG"
+  IFS= read -r state < trust-result || trust_check_failed "$name"
+  case "$state" in
+    match) echo "trusted publisher already set" ;;
+    absent) npm trust github "$name" --repo "$REPO" --file "$WORKFLOW" --env "$ENVIRONMENT" --allow-stage-publish --yes --registry="$REG" ;;
+    different)
+      echo "Trusted publisher for $name does not match $REPO/$WORKFLOW ($ENVIRONMENT, stage only). Review the package's Trusted Publisher settings before retrying; nothing was changed for this package." >&2
+      exit 1 ;;
+    *) trust_check_failed "$name" ;;
+  esac
+  if ! npm access set mfa=publish "$name" --registry="$REG"; then
+    echo "Could not set publishing 2FA for $name. Safe to rerun trust; a matching trusted publisher will be kept." >&2
+    exit 1
+  fi
   sleep 2
 done
 
