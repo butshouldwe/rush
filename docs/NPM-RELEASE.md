@@ -23,9 +23,9 @@ change files on main
      with the inspected bytes, and goes red if one waits more than 48 hours
 ```
 
-The eight packages, in release order: `rush-config-plugin`, `rush-fallow-plugin`,
+The nine packages, in release order: `rush-config-plugin`, `rush-fallow-plugin`,
 `rush-sbom-plugin`, `rush-worktree-plugin`, `rush-oxfmt-plugin`,
-`rush-operation-priority-plugin`, `rush-cache-key-plugin`, `rush-manifest-lint-plugin` (all under `@butshouldwe/`,
+`rush-operation-priority-plugin`, `rush-cache-key-plugin`, `rush-manifest-lint-plugin`, `rush-impact-plugin` (all under `@butshouldwe/`,
 directories under `packages/`).
 
 ## Each release

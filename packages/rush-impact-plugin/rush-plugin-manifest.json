@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush-plugin-manifest.schema.json",
+  "plugins": [
+    {
+      "pluginName": "rush-impact-plugin",
+      "description": "Adds `rush impact` to compute impacted Rush projects and deploy scenarios from git changes using Rush's in-memory workspace graph, longest-prefix path attribution, and rig.json inheritance.",
+      "entryPoint": "./dist/plugin.cjs",
+      "associatedCommands": ["impact"],
+      "commandLineJsonFilePath": "./command-line.json"
+    }
+  ]
+}
