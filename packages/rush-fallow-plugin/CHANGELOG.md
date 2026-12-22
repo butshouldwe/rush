@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-fallow-plugin
 
-This log was last generated on Mon, 21 Dec 2026 18:42:52 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 12:11:06 GMT and should not be manually modified.
+
+## 0.7.1
+Tue, 22 Dec 2026 12:11:06 GMT
+
+### Patches
+
+- Multiplex pooled stall watches onto one shared asynchronous process-table monitor (`FA-1`), index project prefixes by longest path match and scope `realpathSync` and `package.json` reads to scanned projects (`FA-2`), and sync `projectFileBase` with `rush-sbom-plugin`'s `scenarioFileBase` `--<sha256-16>` disambiguation pinned by source-text evaluation (`FA-3`).
 
 ## 0.7.0
 Mon, 21 Dec 2026 18:42:52 GMT

@@ -2,6 +2,18 @@
   "name": "@butshouldwe/rush-fallow-plugin",
   "entries": [
     {
+      "version": "0.7.1",
+      "tag": "@butshouldwe/rush-fallow-plugin_v0.7.1",
+      "date": "Tue, 22 Dec 2026 12:11:06 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Multiplex pooled stall watches onto one shared asynchronous process-table monitor (`FA-1`), index project prefixes by longest path match and scope `realpathSync` and `package.json` reads to scanned projects (`FA-2`), and sync `projectFileBase` with `rush-sbom-plugin`'s `scenarioFileBase` `--<sha256-16>` disambiguation pinned by source-text evaluation (`FA-3`)."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.7.0",
       "tag": "@butshouldwe/rush-fallow-plugin_v0.7.0",
       "date": "Mon, 21 Dec 2026 18:42:52 GMT",

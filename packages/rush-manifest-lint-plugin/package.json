@@ -1,6 +1,6 @@
 {
   "name": "@butshouldwe/rush-manifest-lint-plugin",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Rush plugin: fast in-process workspace package.json linting and canonical sorting. Adds `rush manifest-lint` and `rush manifest-format` across --all, --staged, --changed, and --project scopes.",
   "keywords": [
     "formatter",

@@ -1,0 +1,17 @@
+{
+  "name": "@butshouldwe/rush-manifest-lint-plugin",
+  "entries": [
+    {
+      "version": "0.1.0",
+      "tag": "@butshouldwe/rush-manifest-lint-plugin_v0.1.0",
+      "date": "Tue, 22 Dec 2026 12:11:06 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "First release: add `@butshouldwe/rush-manifest-lint-plugin`, an in-process Rush plugin providing `rush manifest-lint` and `rush manifest-format` across `--all`, `--staged`, `--changed` (`--base`, `--fetch`), and `--project` scopes with `--json` and non-clobbering `--json-file` output. Validates `workspaceProtocol`, single-pass `noDuplicateKeys`, `forbiddenFields`, `bannedDependencies`, `dependencyVersions`, `packageNaming`, `requiredScripts`, and `sortOrder`, while safely rewriting partially staged `package.json` index blobs without touching unstaged working-tree edits."
+          }
+        ]
+      }
+    }
+  ]
+}

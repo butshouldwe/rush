@@ -1,6 +1,6 @@
 {
   "name": "@butshouldwe/rush-hook-runner-plugin",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Rush plugin: run declarative git hook pipelines (`rush pre-commit`, `rush pre-push`, `rush hook-run`) inside a single Rush Node process with shared git file lists, glob predicates, parallel step groups, and in-process sibling plugin dispatch.",
   "keywords": [
     "git-hooks",
