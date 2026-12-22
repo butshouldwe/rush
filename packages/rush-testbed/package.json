@@ -12,6 +12,9 @@
   "devDependencies": {
     "@butshouldwe/rush-config-plugin": "workspace:*",
     "@butshouldwe/rush-fallow-plugin": "workspace:*",
+    "@butshouldwe/rush-hook-runner-plugin": "workspace:*",
+    "@butshouldwe/rush-impact-plugin": "workspace:*",
+    "@butshouldwe/rush-manifest-lint-plugin": "workspace:*",
     "@butshouldwe/rush-oxfmt-plugin": "workspace:*",
     "@butshouldwe/rush-sbom-plugin": "workspace:*",
     "@butshouldwe/rush-worktree-plugin": "workspace:*",

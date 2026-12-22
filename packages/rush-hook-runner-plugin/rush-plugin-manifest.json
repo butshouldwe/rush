@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush-plugin-manifest.schema.json",
+  "plugins": [
+    {
+      "pluginName": "rush-hook-runner-plugin",
+      "description": "Adds `rush hook-run`, `rush pre-commit`, and `rush pre-push` to execute declarative hook pipelines inside a single Rush Node process.",
+      "entryPoint": "./dist/plugin.cjs",
+      "associatedCommands": ["hook-run", "pre-commit", "pre-push"],
+      "commandLineJsonFilePath": "./command-line.json"
+    }
+  ]
+}

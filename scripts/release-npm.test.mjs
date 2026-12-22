@@ -34,6 +34,9 @@ const RELEASE_PACKAGES = [
   'packages/rush-oxfmt-plugin',
   'packages/rush-operation-priority-plugin',
   'packages/rush-cache-key-plugin',
+  'packages/rush-manifest-lint-plugin',
+  'packages/rush-impact-plugin',
+  'packages/rush-hook-runner-plugin',
 ];
 const fixtureHome = scratch();
 

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush-plugin-manifest.schema.json",
+  "plugins": [
+    {
+      "pluginName": "rush-manifest-lint-plugin",
+      "description": "Adds `rush manifest-lint` (declarative workspace package.json validation) and `rush manifest-format` (canonical package.json sorting and index-safe staged rewriting).",
+      "entryPoint": "./dist/plugin.cjs",
+      "associatedCommands": ["manifest-lint", "manifest-format"],
+      "commandLineJsonFilePath": "./command-line.json"
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/command-line.schema.json",
+  "commands": [
+    {
+      "commandKind": "globalPlugin",
+      "name": "impact",
+      "summary": "Compute impacted Rush projects and deploy scenarios from git changes",
+      "description": "Computes impacted Rush projects and optional deploy scenarios in-process from Rush's loaded workspace configuration and a single git diff. Supports longest-prefix nested project attribution, configurable repo-wide root triggers, rig.json inheritance edges, transitive closure modes, script/tag/category filters, non-clobbering --json-file envelopes, and clean --github-output matrices without stdout banner scraping. Exit codes: 0 success, 1 runtime or file write failure, 2 usage or configuration error.",
+      "safeForSimultaneousRushProcesses": true
+    }
+  ],
+  "parameters": [
+    {
+      "parameterKind": "flag",
+      "longName": "--staged",
+      "description": "Diff staged index changes (`git diff --cached`) instead of comparing the working tree against a base ref. Cannot be combined with --base, --fetch, or --committed-only.",
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--base",
+      "argumentName": "REF",
+      "description": "Base ref to compare against (via merge-base with HEAD). Defaults to \"baseRef\" in common/config/rush-plugins/rush-impact-plugin.json, then Rush's repositoryDefaultFullyQualifiedRemoteBranch, then origin/HEAD. Without --fetch the plugin never touches the network.",
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--fetch",
+      "description": "Fetch the base ref's remote-tracking branch before computing the merge base. If the fetch fails, the run warns on stderr and uses the local ref.",
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--committed-only",
+      "description": "Compare HEAD's committed tree against the merge base (`git diff <merge-base> HEAD`) instead of including unstaged working-tree edits and untracked files.",
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "choice",
+      "longName": "--closure",
+      "description": "Graph traversal mode from directly impacted projects. Defaults to \"defaultClosure\" in common/config/rush-plugins/rush-impact-plugin.json, else \"dependents\".",
+      "alternatives": [
+        {
+          "name": "direct",
+          "description": "Only directly touched projects (or all projects when a root trigger matches)."
+        },
+        {
+          "name": "dependents",
+          "description": "Directly touched projects plus all transitive downstream consumers and rig consumers."
+        },
+        {
+          "name": "dependencies",
+          "description": "Directly touched projects plus all transitive upstream dependencies and rig providers."
+        },
+        {
+          "name": "both",
+          "description": "Union of transitive dependents and transitive dependencies of the directly touched projects."
+        }
+      ],
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "stringList",
+      "longName": "--filter-script",
+      "argumentName": "SCRIPT",
+      "description": "Keep only impacted projects whose package.json defines a non-empty script for at least one listed SCRIPT name (repeatable).",
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "stringList",
+      "longName": "--filter-tag",
+      "argumentName": "TAG",
+      "description": "Keep only impacted projects whose rush.json tags include at least one listed TAG (repeatable).",
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "stringList",
+      "longName": "--filter-category",
+      "argumentName": "PREFIX",
+      "description": "Keep only impacted projects whose projectRelativeFolder equals or sits beneath at least one listed folder PREFIX (repeatable).",
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--deploy-scenarios",
+      "description": "Also evaluate common/config/rush/deploy.json and deploy-*.json scenarios and include impacted deploy scenarios and deploy matrices in the report.",
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--github-output",
+      "argumentName": "FILE",
+      "description": "Append clean GitHub Actions step outputs (projects, project_folders, project_count, has_impact, root_triggered, matrix, and deploy_scenarios/deploy_matrix/has_deploy_impact) to FILE. Relative paths resolve from the invoked folder.",
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--json",
+      "description": "Print the structured impact report as JSON on stdout.",
+      "associatedCommands": ["impact"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--json-file",
+      "argumentName": "FILE",
+      "description": "Write the structured result envelope { status, exitCode, data } atomically to a new FILE (never overwriting an existing path). Relative paths resolve from the invoked folder.",
+      "associatedCommands": ["impact"]
+    }
+  ]
+}

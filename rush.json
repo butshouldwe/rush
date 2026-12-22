@@ -55,6 +55,24 @@
       "shouldPublish": true
     },
     {
+      "packageName": "@butshouldwe/rush-manifest-lint-plugin",
+      "projectFolder": "packages/rush-manifest-lint-plugin",
+      "versionPolicyName": "plugins",
+      "shouldPublish": true
+    },
+    {
+      "packageName": "@butshouldwe/rush-impact-plugin",
+      "projectFolder": "packages/rush-impact-plugin",
+      "versionPolicyName": "plugins",
+      "shouldPublish": true
+    },
+    {
+      "packageName": "@butshouldwe/rush-hook-runner-plugin",
+      "projectFolder": "packages/rush-hook-runner-plugin",
+      "versionPolicyName": "plugins",
+      "shouldPublish": true
+    },
+    {
       // Private testbed. Never published. Its `fixture/` subfolder is a
       // SEPARATE, self-contained Rush workspace used only as integration-test
       // data — it is deliberately not a project of this outer repo, and the
