@@ -114,11 +114,30 @@ const porcelainBlocks = [
 ];
 const porcelainOutput = `${porcelainBlocks.join('\n')}\n`;
 
+// `git config --null --get-regexp` uses a newline between key and value and a NUL
+// after each record. Git lowercases variable names but preserves the branch subsection.
+const recordedBasesOutput = worktreeSpecs
+  .map(
+    ({ branch }) =>
+      `branch.${branch}.worktreebase\norigin/main\0branch.${branch}.worktreebaseoid\n${targetCommitOid}\0`,
+  )
+  .join('');
+
 const fakeGitExec: ProcessRunner = (bin, args, cwd) => {
   if (bin !== 'git') throw new Error(`unexpected binary: ${bin}`);
 
   if (args[0] === 'worktree' && args[1] === 'list') {
     return { status: 0, stdout: porcelainOutput, stderr: '' };
+  }
+  if (
+    args.length === 5 &&
+    args[0] === 'config' &&
+    args[1] === '--local' &&
+    args[2] === '--null' &&
+    args[3] === '--get-regexp' &&
+    args[4] === '^branch\\..*\\.worktreebase(oid)?$'
+  ) {
+    return { status: 0, stdout: recordedBasesOutput, stderr: '' };
   }
   if (args[0] === 'config' && args.includes('--get')) {
     const key = args[args.length - 1] ?? '';

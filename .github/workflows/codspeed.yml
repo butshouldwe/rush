@@ -14,10 +14,22 @@ concurrency:
 permissions: {}
 jobs:
   codspeed:
-    name: CodSpeed (report only)
+    name: CodSpeed (report only) / ${{ matrix.plugin }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # CodSpeed combines distinct shards in the same workflow into one report.
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin:
+          - packages/rush-config-plugin
+          - packages/rush-sbom-plugin
+          - packages/rush-fallow-plugin
+          - packages/rush-worktree-plugin
+          - packages/rush-oxfmt-plugin
+          - packages/rush-operation-priority-plugin
+          - packages/rush-cache-key-plugin
     permissions:
       contents: read
       id-token: write # CodSpeed's OIDC upload, this job only: no static token
@@ -40,18 +52,11 @@ jobs:
       # Simulation counts the benchmark process only. The benchmarks fake external git, oxfmt
       # and fallow children, and subprocess tracking stays off (the action's default).
       - uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
+        env:
+          BENCHMARK_DIR: ${{ matrix.plugin }}
         with:
           mode: simulation
           run: |
             set -eu
-            for dir in \
-              packages/rush-config-plugin \
-              packages/rush-sbom-plugin \
-              packages/rush-fallow-plugin \
-              packages/rush-worktree-plugin \
-              packages/rush-oxfmt-plugin \
-              packages/rush-operation-priority-plugin \
-              packages/rush-cache-key-plugin
-            do
-              (cd "$dir" && node node_modules/vitest/vitest.mjs bench --run --config vitest.bench.config.ts)
-            done
+            cd "$BENCHMARK_DIR"
+            node node_modules/vitest/vitest.mjs bench --run --config vitest.bench.config.ts

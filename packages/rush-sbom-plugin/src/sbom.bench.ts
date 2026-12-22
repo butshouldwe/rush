@@ -23,18 +23,20 @@ import { ntiaMinimumElements, validateCycloneDx } from './validate.js';
 // Speed of pnpm v9 lockfile parsing, closure graph traversal + deploy attestation + CycloneDX 1.6
 // schema & NTIA validation, and multi-scenario `runSbom` orchestration at large-monorepo scale:
 // - 400 workspace importers (2,200 workspace edges, 16-hop spine)
-// - 50,000 lockfile snapshots across 15,000 registry packages (~6.5 MiB YAML)
-// - 1,200 deployed package roots (800 closure roots + 400 hoist-replica roots)
-// - 10 deploy scenarios sharing one workspace lockfile
+// - 10,000 lockfile snapshots across 3,000 registry packages
+// - 600 deployed package roots (400 closure roots + 200 hoist-replica roots)
+// - 3 deploy scenarios sharing one workspace lockfile
+// CodSpeed runs each workload several times during simulation warmup. Bound the
+// registry and scenario fixtures without removing the shared workspace DAG.
 
-const LARGE_PACKAGE_COUNT = 15_000;
-const LARGE_SNAPSHOT_COUNT = 50_000;
-const CLOSURE_ROOT_COUNT = 800;
-const HOIST_REPLICA_COUNT = 400;
+const LARGE_PACKAGE_COUNT = 3_000;
+const LARGE_SNAPSHOT_COUNT = 10_000;
+const CLOSURE_ROOT_COUNT = 400;
+const HOIST_REPLICA_COUNT = 200;
 const DEPLOYED_ROOT_COUNT = CLOSURE_ROOT_COUNT + HOIST_REPLICA_COUNT;
-const SCENARIO_COUNT = 10;
-const SCENARIO_PACKAGE_COUNT = 2_000;
-const SCENARIO_SNAPSHOT_COUNT = 5_000;
+const SCENARIO_COUNT = 3;
+const SCENARIO_PACKAGE_COUNT = 1_000;
+const SCENARIO_SNAPSHOT_COUNT = 2_000;
 
 const topology = buildSyntheticMonorepo();
 
@@ -80,7 +82,7 @@ function buildSyntheticLockfileYaml(packageCount: number, snapshotCount: number)
       lines.push("        specifier: 'workspace:^1.0.0'");
       lines.push(`        version: 'link:${relLink}'`);
     }
-    // Main storefront app (spine[16]) anchors the 800-package closure via 16 direct roots (0..15).
+    // Main storefront app (spine[16]) anchors the closure via 16 direct roots (0..15).
     if (project.packageName === 'web-storefront') {
       for (let r = 0; r < 16; r++) {
         lines.push(`      '${pkgNameOf(r)}':`);
@@ -109,9 +111,9 @@ function buildSyntheticLockfileYaml(packageCount: number, snapshotCount: number)
 
   lines.push('', 'snapshots:');
   // Snapshot 0: patched package; Snapshots 1..packageCount: base snapshots (0..packageCount-2).
-  // Note: CLOSURE_ROOT_COUNT - 1 standard packages (0..798) + 1 patched package = 800 closure packages!
+  // The closure includes one patched package and CLOSURE_ROOT_COUNT - 1 standard packages.
   lines.push("  '@reg/patched-0@1.0.0(patch_hash=0123456789abcdef)': {}");
-  const stdClosureCount = CLOSURE_ROOT_COUNT - 1; // 799 standard + 1 patched = 800 closure packages
+  const stdClosureCount = CLOSURE_ROOT_COUNT - 1;
 
   for (let i = 0; i < packageCount - 1; i++) {
     const children: number[] = [];
@@ -190,7 +192,7 @@ const shippedProjectsWithPath: Array<WorkspaceProjectInfo & { path: string }> =
     path: topology.projects[shippedSorted[idx]!]!.projectFolder,
   }));
 
-// In-memory `attestDeploy` fixture: 800 closure packages + 400 hoist replicas = 1,200 deployed roots.
+// In-memory `attestDeploy` fixture: closure packages plus hoist replicas.
 const deployedSet = new Set<string>(['@reg/patched-0@1.0.0']);
 const rootsByKey = new Map<string, string[]>();
 const deployLinks: DeployLink[] = [];
@@ -220,7 +222,7 @@ for (let i = 0; i < stdClosureCount + HOIST_REPLICA_COUNT; i++) {
     });
   } else if (i >= stdClosureCount) {
     // Hoist-replica link inside `node_modules/.pnpm/node_modules/<name>` so `explainExtra`
-    // classifies all 400 extras as `hoist-replica`.
+    // classifies these extras as `hoist-replica`.
     deployLinks.push({
       kind: 'symlink',
       linkPath: `node_modules/.pnpm/node_modules/${name}`,
@@ -322,7 +324,7 @@ function setupMultiScenarioRepo(root: string): void {
   const scenarioYaml = buildSyntheticLockfileYaml(SCENARIO_PACKAGE_COUNT, SCENARIO_SNAPSHOT_COUNT);
   fs.writeFileSync(path.join(root, 'common', 'temp', 'pnpm-lock.yaml'), scenarioYaml);
 
-  // Create 10 leaf-app deploy scenarios (`web-app-01` .. `web-app-10`) and materialize their deploy outputs.
+  // Create leaf-app deploy scenarios and materialize their deploy outputs.
   const leafApps = topology.projects
     .filter((p) => p.packageName.startsWith('web-app-'))
     .slice(0, SCENARIO_COUNT);

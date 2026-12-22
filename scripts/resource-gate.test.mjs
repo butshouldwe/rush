@@ -99,6 +99,20 @@ test('every published plugin has a vitest.bench.config.ts, bench script, src/*.b
     path.join(ROOT, '.github/workflows/codspeed.yml'),
     'utf8',
   );
+  const pluginMatrix = codspeedWorkflow.match(
+    /^    strategy:\n      fail-fast: false\n      matrix:\n        plugin:\n((?:          - packages\/[^\n]+\n)+)/m,
+  );
+  assert.ok(pluginMatrix, 'CodSpeed must run a fail-independent matrix of plugin folders');
+  const pluginFolders = Array.from(
+    pluginMatrix[1].matchAll(/^          - (.+)$/gm),
+    ([, folder]) => folder,
+  );
+  assert.deepEqual(
+    pluginFolders.toSorted(),
+    published.map(({ folder }) => folder).toSorted(),
+  );
+  assert.match(codspeedWorkflow, /^          BENCHMARK_DIR: \$\{\{ matrix\.plugin \}\}$/m);
+  assert.match(codspeedWorkflow, /^            cd "\$BENCHMARK_DIR"$/m);
   const ciWorkflow = fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
   assert.match(
     ciWorkflow,
@@ -127,11 +141,6 @@ test('every published plugin has a vitest.bench.config.ts, bench script, src/*.b
     const srcFiles = fs.readdirSync(path.join(pkgDir, 'src'));
     const benchFiles = srcFiles.filter((f) => f.endsWith('.bench.ts'));
     assert.ok(benchFiles.length >= 1, `${name}: expected at least one src/*.bench.ts file`);
-
-    assert.ok(
-      codspeedWorkflow.includes(folder),
-      `.github/workflows/codspeed.yml does not invoke ${folder}`,
-    );
   }
 
   // Verify the shared 400-project topology invariants match the specification.
