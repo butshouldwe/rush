@@ -4,10 +4,12 @@ The shared test bed for the plugin family: a deliberately small, deliberately
 flawed synthetic Rush monorepo plus a spawn-based integration harness. The
 fixture registers four plugins (`@butshouldwe/rush-config-plugin`,
 `@butshouldwe/rush-sbom-plugin`, `@butshouldwe/rush-fallow-plugin` and
-`@butshouldwe/rush-worktree-plugin`); the `@butshouldwe/rush-oxfmt-plugin`
-suite builds its own scratch repo, and `@butshouldwe/rush-operation-priority-plugin`
-has no suite yet. The testbed **invokes** the plugins through Rush's real
-plugin machinery; it never imports them.
+`@butshouldwe/rush-worktree-plugin`). The oxfmt, manifest-lint, impact, and
+hook-runner suites install packed plugins in separate scratch repos. The
+hook-runner suite dispatches manifest-lint as an installed sibling. The
+operation-priority and cache-key plugins have no suites yet. The testbed
+**invokes** the plugins through Rush's real plugin machinery; it never
+imports them.
 
 ## The fixture (`fixture/`)
 

@@ -1,18 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import {
-  expectOk,
-  fixturePnpmVersion,
-  fixtureRushVersion,
-  gitStatusTestbed,
-  packPlugin,
-  readJson,
-  run,
-  rushBin,
-  tmpDir,
-  type RunResult,
-} from './lib.js';
+import { fixtureRushVersion, gitStatusTestbed, packPlugin, readJson, rushBin } from './lib.js';
+import { createPluginRepo, git, rush, write } from './packedPluginRepo.js';
 
 /**
  * rush-manifest-lint-plugin end to end: the packed tarball, installed through a
@@ -29,156 +19,24 @@ beforeAll(() => {
   tarball = packPlugin('rush-manifest-lint-plugin');
 }, 600_000);
 
-function write(root: string, file: string, content: string): void {
-  fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-  fs.writeFileSync(path.join(root, file), content);
-}
-
-function git(root: string, ...args: string[]): RunResult {
-  const result = run(
-    'git',
-    [
-      '-c',
-      'user.name=test',
-      '-c',
-      'user.email=t@example.com',
-      '-c',
-      'commit.gpgsign=false',
-      ...args,
-    ],
-    root,
-  );
-  expectOk(result, `git ${args.join(' ')}`);
-  return result;
-}
-
-function rush(root: string, args: string[]): RunResult {
-  return run(rushBin, ['--quiet', ...args], root);
-}
-
-function createRepo(rushVersion: string): string {
-  const root = path.join(tmpDir, `manifest-lint-rush-${rushVersion}`);
-  fs.rmSync(root, { recursive: true, force: true });
-
-  write(
-    root,
-    'rush.json',
-    JSON.stringify(
-      {
-        $schema: 'https://developer.microsoft.com/json-schemas/rush/v5/rush.schema.json',
-        rushVersion,
-        pnpmVersion: fixturePnpmVersion(),
-        nodeSupportedVersionRange: '>=22.0.0 <27.0.0',
-        projects: [
-          { packageName: '@fixture/lib-core', projectFolder: 'projects/lib-core' },
-          { packageName: 'web-app', projectFolder: 'projects/web-app' },
-        ],
-      },
-      null,
-      2,
-    ) + '\n',
-  );
-  write(
-    root,
-    'projects/lib-core/package.json',
-    JSON.stringify({ name: '@fixture/lib-core', version: '1.0.0', private: true }, null, 2) + '\n',
-  );
-  write(
-    root,
-    'projects/web-app/package.json',
-    JSON.stringify(
-      {
-        name: 'web-app',
-        version: '1.0.0',
-        private: true,
-        dependencies: { '@fixture/lib-core': 'workspace:*' },
-      },
-      null,
-      2,
-    ) + '\n',
-  );
-  write(root, 'common/config/rush/pnpm-config.json', '{ "useWorkspaces": true }\n');
-  write(root, 'common/config/rush/.npmrc', 'registry=https://registry.npmjs.org/\n');
-  write(
-    root,
-    'common/config/rush/rush-plugins.json',
-    JSON.stringify(
-      {
-        plugins: [
-          {
-            packageName: '@butshouldwe/rush-manifest-lint-plugin',
-            pluginName: 'rush-manifest-lint-plugin',
-            autoinstallerName: 'rush-plugins',
-          },
-        ],
-      },
-      null,
-      2,
-    ) + '\n',
-  );
-  write(
-    root,
-    OPTIONS_FILE,
-    JSON.stringify(
-      {
-        baseRef: 'main',
-        rules: {
-          forbiddenFields: { fields: ['packageManager'] },
-        },
-      },
-      null,
-      2,
-    ) + '\n',
-  );
-  write(
-    root,
-    'common/autoinstallers/rush-plugins/package.json',
-    JSON.stringify(
-      {
-        name: 'rush-plugins',
-        version: '0.0.0',
-        private: true,
-        dependencies: { '@butshouldwe/rush-manifest-lint-plugin': `file:${tarball}` },
-      },
-      null,
-      2,
-    ) + '\n',
-  );
-  write(root, 'common/autoinstallers/rush-plugins/pnpm-workspace.yaml', 'packages: []\n');
-  write(
-    root,
-    '.gitignore',
-    [
-      'common/temp/',
-      'common/scripts/',
-      'common/config/rush/pnpm-lock.yaml',
-      'common/config/rush/repo-state.json',
-      'common/autoinstallers/*/node_modules/',
-      'common/autoinstallers/*/.rush/',
-      'common/autoinstallers/*/rush-plugins/',
-      'common/autoinstallers/*/.npmrc',
-      'common/autoinstallers/*/pnpm-lock.yaml',
-      'projects/*/.rush/',
-      '',
-    ].join('\n'),
-  );
-
-  git(root, 'init', '-q', '-b', 'main');
-  expectOk(
-    rush(root, ['update-autoinstaller', '--name', 'rush-plugins']),
-    'rush update-autoinstaller',
-  );
-  expectOk(rush(root, ['update']), 'rush update');
-  git(root, 'add', '-A');
-  git(root, 'commit', '-q', '-m', 'init');
-  return root;
-}
-
 describe(`rush-manifest-lint-plugin on Rush ${RUSH_VERSION}`, () => {
   let root: string;
 
   beforeAll(() => {
-    root = createRepo(RUSH_VERSION);
+    root = createPluginRepo(
+      'manifest-lint',
+      { 'rush-manifest-lint-plugin': tarball },
+      (fixture) => {
+        write(
+          fixture,
+          OPTIONS_FILE,
+          JSON.stringify({
+            baseRef: 'main',
+            rules: { forbiddenFields: { fields: ['packageManager'] } },
+          }) + '\n',
+        );
+      },
+    );
   }, 900_000);
 
   it('exits 0 on clean manifests and writes non-clobbering --json-file envelopes', () => {
