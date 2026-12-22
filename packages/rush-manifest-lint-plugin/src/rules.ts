@@ -357,7 +357,7 @@ function effectiveMinimumSemVer(
   spec: ParsedDependencySpec,
   depName: string,
   internalProjectsByName: ReadonlyMap<string, WorkspaceProject>,
-  repoRoot: string | undefined,
+  resolveVersion: (project: WorkspaceProject) => string | undefined,
 ):
   | { status: 'semver'; min: SemVer; exact: SemVer | undefined }
   | { status: 'exempt-protocol' }
@@ -378,7 +378,7 @@ function effectiveMinimumSemVer(
       }
       const targetName = spec.targetPackage ?? depName;
       const internal = internalProjectsByName.get(targetName);
-      const internalVersion = internal ? resolveProjectVersion(internal, repoRoot) : undefined;
+      const internalVersion = internal ? resolveVersion(internal) : undefined;
       if (internalVersion) {
         const parsed = parseSemVer(internalVersion, true);
         if (parsed) {
@@ -396,7 +396,7 @@ function effectiveMinimumSemVer(
         spec.inner,
         spec.aliasPackage,
         internalProjectsByName,
-        repoRoot,
+        resolveVersion,
       );
     case 'semver': {
       const min = minVersionOfRange(spec.range);
@@ -417,6 +417,8 @@ export function lintManifestDocument(
   compiled: CompiledRules,
   internalProjectsByName: ReadonlyMap<string, WorkspaceProject>,
   repoRoot?: string,
+  resolveVersion = (sibling: WorkspaceProject): string | undefined =>
+    resolveProjectVersion(sibling, repoRoot),
 ): { violations: ManifestViolation[]; hasParseError: boolean } {
   const { packageName, manifestPath } = project;
   if (!parsed.ok) {
@@ -629,7 +631,7 @@ export function lintManifestDocument(
             entry.spec,
             entry.depName,
             internalProjectsByName,
-            repoRoot,
+            resolveVersion,
           );
           if (evalMin.status === 'invalid') {
             violations.push({
@@ -692,7 +694,7 @@ export function lintManifestDocument(
                 counterpart.spec,
                 counterpart.depName,
                 internalProjectsByName,
-                repoRoot,
+                resolveVersion,
               );
               if (
                 targetEval.status === 'semver' &&

@@ -125,7 +125,7 @@ export function loadWorkspaceInventory(rushConfiguration: RushConfigurationLike)
 
 interface TargetEntry {
   project: WorkspaceProject;
-  /** Present only when `--staged` sees unstaged working-tree edits on top of the staged index blob. */
+  /** Every staged target carries the authoritative index blob. */
   indexEntry?: IndexEntry;
 }
 
@@ -220,35 +220,24 @@ function resolveTargets(
       if (matched.length === 0) {
         return { targets: [], inventory };
       }
-      const unstaged = git.unstagedPaths(matched.map((e) => e.path));
-      const targets: TargetEntry[] = matched.map((entry) => {
-        const project = inventory.byManifestPath.get(entry.path)!;
-        return unstaged.has(entry.path) ? { project, indexEntry: entry } : { project };
-      });
+      const targets: TargetEntry[] = matched.map((entry) => ({
+        project: inventory.byManifestPath.get(entry.path)!,
+        indexEntry: entry,
+      }));
       targets.sort((a, b) => compareOrdinal(a.project.manifestPath, b.project.manifestPath));
       return { targets, inventory };
     }
 
-    // `rush.json` or plugin options file is staged: validate/check all workspace manifests, using
-    // staged index blobs for any partially staged manifests so unstaged edits never leak in!
+    // Escalation changes which paths are selected, not where their bytes come from.
     const inventory = loadWorkspaceInventory(rushConfiguration);
-    const stagedByPath = new Map(entries.map((e) => [e.path, e]));
-    const stagedWorkspacePaths = [...stagedByPath.keys()].filter(
-      (p) => inventory.byManifestPath.has(p) && !excluded(p),
+    const indexEntries = git.indexEntries(
+      inventory.ordered.map((p) => p.manifestPath).filter((file) => !excluded(file)),
     );
-    const unstaged =
-      stagedWorkspacePaths.length > 0 ? git.unstagedPaths(stagedWorkspacePaths) : new Set<string>();
-
-    const targets: TargetEntry[] = [];
-    for (const project of inventory.ordered) {
-      if (excluded(project.manifestPath)) continue;
-      const stagedEntry = stagedByPath.get(project.manifestPath);
-      if (stagedEntry && unstaged.has(project.manifestPath)) {
-        targets.push({ project, indexEntry: stagedEntry });
-      } else if (isFile(repoRoot, project.manifestPath)) {
-        targets.push({ project });
-      }
-    }
+    const targets: TargetEntry[] = indexEntries.map((entry) => ({
+      project: inventory.byManifestPath.get(entry.path)!,
+      indexEntry: entry,
+    }));
+    targets.sort((a, b) => compareOrdinal(a.project.manifestPath, b.project.manifestPath));
     return { targets, inventory, escalatedReason };
   }
 
@@ -306,6 +295,32 @@ function readTargetSource(repoRoot: string, target: TargetEntry, git: Git): stri
     return git.readBlob(target.indexEntry.oid).toString('utf8');
   }
   return fs.readFileSync(path.join(repoRoot, target.project.manifestPath), 'utf8');
+}
+
+function worktreeMatchesIndex(file: string, raw: string): boolean {
+  try {
+    return fs.lstatSync(file).isFile() && fs.readFileSync(file).equals(Buffer.from(raw));
+  } catch {
+    return false;
+  }
+}
+
+/** Share manifest reads with dependency-version rules, including out-of-scope siblings. */
+function stagedManifestReader(git: Git, targets: readonly TargetEntry[]) {
+  const entries = new Map(
+    targets.map((target) => [target.project.manifestPath, target.indexEntry]),
+  );
+  const documents = new Map<string, ReturnType<typeof parseJsonDocument> | undefined>();
+  return (file: string): ReturnType<typeof parseJsonDocument> | undefined => {
+    if (!documents.has(file)) {
+      const entry = entries.has(file) ? entries.get(file) : git.indexEntries([file])[0];
+      documents.set(
+        file,
+        entry ? parseJsonDocument(git.readBlob(entry.oid).toString('utf8')) : undefined,
+      );
+    }
+    return documents.get(file);
+  };
 }
 
 /** Write `content` atomically via temp + rename in the same directory, preserving file mode. */
@@ -396,10 +411,21 @@ export function runManifestLint(request: BaseRunRequest): ExitCode {
     const compiled = compileManifestRules(options);
     const violations: ManifestViolation[] = [];
     let parseErrorCount = 0;
+    const readStaged =
+      request.scope === 'staged' ? stagedManifestReader(git, resolved.targets) : undefined;
+    const resolveStagedVersion =
+      readStaged &&
+      ((sibling: WorkspaceProject): string | undefined => {
+        const doc = readStaged(sibling.manifestPath);
+        const version =
+          doc?.ok && doc.root.kind === 'object' ? doc.root.jsValue['version'] : undefined;
+        return typeof version === 'string' ? version : undefined;
+      });
 
     for (const target of resolved.targets) {
-      const raw = readTargetSource(repoRoot, target, git);
-      const parsed = parseJsonDocument(raw);
+      const parsed = readStaged
+        ? readStaged(target.project.manifestPath)!
+        : parseJsonDocument(readTargetSource(repoRoot, target, git));
       // Populate the project's own version from the already-parsed AST when available.
       if (parsed.ok && parsed.root.kind === 'object' && target.project.version === undefined) {
         const ver = parsed.root.jsValue['version'];
@@ -411,6 +437,7 @@ export function runManifestLint(request: BaseRunRequest): ExitCode {
         compiled,
         inventory.byName,
         repoRoot,
+        resolveStagedVersion,
       );
       if (outcome.hasParseError) parseErrorCount++;
       violations.push(...outcome.violations);
@@ -513,7 +540,10 @@ export function runManifestFormat(request: FormatRunRequest): ExitCode {
     const sortConfig = compileSortConfig(options.rules?.sortOrder);
     const changedFiles: FormatFileEntry[] = [];
     const failures: FormatFailure[] = [];
-    const pathsToStage: string[] = [];
+    const unstaged =
+      request.scope === 'staged'
+        ? git.unstagedPaths(resolved.targets.map((target) => target.project.manifestPath))
+        : new Set<string>();
 
     for (const target of resolved.targets) {
       const { project, indexEntry } = target;
@@ -552,23 +582,27 @@ export function runManifestFormat(request: FormatRunRequest): ExitCode {
 
       const formatted = formatManifestAst(parsed.root, sortConfig);
       if (formatted === raw) continue;
+      const file = path.join(repoRoot, project.manifestPath);
+      const indexOnly =
+        indexEntry !== undefined &&
+        (unstaged.has(project.manifestPath) || !worktreeMatchesIndex(file, raw));
 
       if (checkOnly) {
         changedFiles.push({
           packageName: project.packageName,
           manifestPath: project.manifestPath,
-          target: indexEntry ? 'index-only' : request.scope === 'staged' ? 'staged' : 'worktree',
+          target: indexOnly ? 'index-only' : indexEntry ? 'staged' : 'worktree',
         });
         continue;
       }
 
-      if (indexEntry) {
+      if (indexOnly) {
         if (partiallyStagedPolicy === 'refuse') {
           failures.push({
             packageName: project.packageName,
             manifestPath: project.manifestPath,
             reason: 'partially-staged-refused',
-            message: `${project.manifestPath} has unstaged edits alongside staged changes (partiallyStaged is "refuse"). Stage or stash unstaged edits first.`,
+            message: `${project.manifestPath} has unstaged edits (partiallyStaged is "refuse"). Stage or stash unstaged edits first.`,
           });
           continue;
         }
@@ -579,9 +613,10 @@ export function runManifestFormat(request: FormatRunRequest): ExitCode {
           target: 'index-only',
         });
       } else {
-        writeFileAtomicPreservingMode(path.join(repoRoot, project.manifestPath), formatted);
-        if (request.scope === 'staged') {
-          pathsToStage.push(project.manifestPath);
+        writeFileAtomicPreservingMode(file, formatted);
+        if (indexEntry) {
+          // Stage the formatted index bytes, not a new read of the working-tree file.
+          git.replaceIndexBlob(indexEntry, Buffer.from(formatted), { prefixFromCwd: true });
           changedFiles.push({
             packageName: project.packageName,
             manifestPath: project.manifestPath,
@@ -595,10 +630,6 @@ export function runManifestFormat(request: FormatRunRequest): ExitCode {
           });
         }
       }
-    }
-
-    if (!checkOnly && pathsToStage.length > 0) {
-      git.add(pathsToStage);
     }
 
     const report: FormatReport = {

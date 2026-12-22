@@ -31,6 +31,8 @@ export interface FetchOutcome extends TrackedBranch {
  * lives inside a subdirectory of a larger git repository.
  */
 export class Git {
+  private indexPathPrefix?: string;
+
   constructor(
     private readonly exec: ProcessRunner,
     readonly cwd: string,
@@ -82,6 +84,25 @@ export class Git {
       '--no-ext-diff',
     ]);
     return parseRawDiffWithTouched(raw);
+  }
+
+  /** Stage-zero regular files only. Paths and records are NUL-delimited by Git. */
+  indexEntries(paths: readonly string[]): IndexEntry[] {
+    const entries: IndexEntry[] = [];
+    const wanted = new Set(paths);
+    for (const chunk of chunkArgs(paths)) {
+      for (const record of splitNul(
+        this.run(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...chunk]),
+      )) {
+        const tab = record.indexOf('\t');
+        const file = record.slice(tab + 1);
+        const [mode, oid, stage] = record.slice(0, tab).split(' ');
+        if (stage === '0' && mode && oid && REGULAR_FILE_MODES.has(mode) && wanted.has(file)) {
+          entries.push({ path: file, mode, oid });
+        }
+      }
+    }
+    return entries;
   }
 
   /** Those of `paths` whose working-tree content differs from the index. */
@@ -234,11 +255,16 @@ export class Git {
     return this.run(['cat-file', 'blob', oid]);
   }
 
-  replaceIndexBlob(entry: IndexEntry, content: Buffer): void {
+  replaceIndexBlob(entry: IndexEntry, content: Buffer, { prefixFromCwd = false } = {}): void {
+    const prefix = prefixFromCwd
+      ? (this.indexPathPrefix ??= this.run(['rev-parse', '--show-prefix'])
+          .toString('utf8')
+          .replace(/\r?\n$/, ''))
+      : '';
     const oid = this.run(['hash-object', '-w', '--stdin', '--no-filters'], content)
       .toString('utf8')
       .trim();
-    this.run(['update-index', '--cacheinfo', `${entry.mode},${oid},${entry.path}`]);
+    this.run(['update-index', '--cacheinfo', `${entry.mode},${oid},${prefix}${entry.path}`]);
   }
 
   add(paths: readonly string[]): void {

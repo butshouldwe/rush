@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ResultEnvelope } from './jsonFile.js';
 import { OPTIONS_FILE } from './options.js';
-import { runManifestFormat, runManifestLint } from './run.js';
+import { defaultRunner, runManifestFormat, runManifestLint } from './run.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 import {
   ExitCode,
@@ -204,6 +204,120 @@ describe('runManifestLint and runManifestFormat', () => {
     expect(io.errLines.join('\n')).toContain('packages/app-b/package.json');
   });
 
+  it('stages formatted index bytes even if a worktree edit arrives before the index write', () => {
+    const repo = TestGitRepo.init();
+    repos.push(repo);
+    const manifest = 'packages/app-b/package.json';
+    repo.write(manifest, '{"version":"1.0.0","name":"@scope/app-b","private":true}\n');
+    repo.git('add', manifest);
+    const edit = '{"name":"@scope/app-b","version":"9.0.0","private":true}\n';
+    let edited = false;
+    const code = runManifestFormat({
+      rushConfiguration: repo.rushConfig(),
+      scope: 'staged',
+      io: captureIo(),
+      exec: (bin, args, options) => {
+        if (args.includes('add') || args[0] === 'update-index') {
+          repo.write(manifest, edit);
+          edited = true;
+        }
+        return defaultRunner(bin, args, options);
+      },
+    });
+    expect(code).toBe(ExitCode.Ok);
+    expect(edited).toBe(true);
+    expect(repo.read(manifest)).toBe(edit);
+    expect(JSON.parse(repo.stagedText(manifest))).toMatchObject({ version: '1.0.0' });
+  });
+
+  describe.each([['rush.json'], [OPTIONS_FILE]])('staged escalation via %s', (trigger) => {
+    const manifest = 'packages/app-b/package.json';
+    let repo: TestGitRepo;
+
+    function stageTrigger(): void {
+      if (trigger === 'rush.json') repo.write(trigger, `${repo.read(trigger)}\n`);
+      else repo.write(trigger, '{}\n');
+      repo.git('add', trigger);
+    }
+
+    function commitNoncanonicalManifest(): string {
+      const index = '{"version":"1.0.0","name":"@scope/app-b","private":true}\n';
+      repo.write(manifest, index);
+      repo.git('add', manifest);
+      repo.git('commit', '-qm', 'keep a noncanonical manifest in the baseline');
+      return index;
+    }
+
+    beforeEach(() => {
+      repo = TestGitRepo.init();
+      repos.push(repo);
+    });
+
+    it('lints tracked manifests from the index even when only the trigger is staged', () => {
+      stageTrigger();
+      repo.write(manifest, '{ unfinished working tree edit');
+      const io = captureIo();
+      expect(
+        runManifestLint({ rushConfiguration: repo.rushConfig(), scope: 'staged', json: true, io }),
+      ).toBe(ExitCode.Ok);
+      expect(JSON.parse(io.outLines.join('\n'))).toMatchObject({ checkedCount: 2 });
+    });
+
+    it('R1: formats the index without staging or overwriting an unstaged-only edit', () => {
+      commitNoncanonicalManifest();
+      stageTrigger();
+      const worktree = '{"version":"1.0.1","name":"@scope/app-b","private":true}\n';
+      repo.write(manifest, worktree);
+      expect(
+        runManifestFormat({
+          rushConfiguration: repo.rushConfig(),
+          scope: 'staged',
+          io: captureIo(),
+        }),
+      ).toBe(ExitCode.Ok);
+      expect(repo.stagedText(manifest)).toBe(
+        '{\n  "name": "@scope/app-b",\n  "version": "1.0.0",\n  "private": true\n}\n',
+      );
+      expect(repo.read(manifest)).toBe(worktree);
+    });
+
+    it('R1: honors the refuse policy for an unstaged-only edit', () => {
+      const index = commitNoncanonicalManifest();
+      stageTrigger();
+      const worktree = '{"version":"1.0.1","name":"@scope/app-b","private":true}\n';
+      repo.write(manifest, worktree);
+      const io = captureIo();
+      expect(
+        runManifestFormat({
+          rushConfiguration: repo.rushConfig(),
+          scope: 'staged',
+          options: { partiallyStaged: 'refuse' },
+          io,
+        }),
+      ).toBe(ExitCode.ParseError);
+      expect(io.errLines.join('\n')).toContain('partiallyStaged is "refuse"');
+      expect(repo.stagedText(manifest)).toBe(index);
+      expect(repo.read(manifest)).toBe(worktree);
+    });
+
+    it('R1: never adds an untracked workspace manifest to the index', () => {
+      repo.git('rm', '-q', manifest);
+      repo.git('commit', '-qm', 'leave a workspace manifest untracked');
+      stageTrigger();
+      const worktree = '{"version":"1.0.1","name":"@scope/app-b","private":true}\n';
+      repo.write(manifest, worktree);
+      expect(
+        runManifestFormat({
+          rushConfiguration: repo.rushConfig(),
+          scope: 'staged',
+          io: captureIo(),
+        }),
+      ).toBe(ExitCode.Ok);
+      expect(repo.git('ls-files', '--', manifest)).toBe('');
+      expect(repo.read(manifest)).toBe(worktree);
+    });
+  });
+
   it('validates the staged index blob on --staged when a manifest has unstaged broken edits on disk', () => {
     const repo = TestGitRepo.init();
     repos.push(repo);
@@ -249,6 +363,34 @@ describe('runManifestLint and runManifestFormat', () => {
     });
     // Must pass because the staged index blob uses workspace:*!
     expect(code).toBe(ExitCode.Ok);
+  });
+
+  it('uses the indexed version of an untouched workspace dependency for --staged rules', () => {
+    const repo = TestGitRepo.init();
+    repos.push(repo);
+    repo.write(
+      'packages/app-b/package.json',
+      '{"name":"@scope/app-b","dependencies":{"@scope/lib-a":"workspace:*"}}\n',
+    );
+    repo.git('add', 'packages/app-b/package.json');
+    repo.write('packages/lib-a/package.json', '{"name":"@scope/lib-a","version":"2.0.0"}\n');
+
+    const io = captureIo();
+    expect(
+      runManifestLint({
+        rushConfiguration: repo.rushConfig(),
+        scope: 'staged',
+        options: {
+          rules: {
+            dependencyVersions: {
+              constraints: [{ dependency: '@scope/lib-a', minVersion: '2.0.0' }],
+            },
+          },
+        },
+        io,
+      }),
+    ).toBe(ExitCode.Violation);
+    expect(io.errLines.join('\n')).toContain('minimum');
   });
 
   it('re-stages fully staged manifests and formats partially staged manifests in the index only (leaving unstaged edits untouched)', () => {

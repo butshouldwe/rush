@@ -220,7 +220,7 @@ const nonManifestStagedDiff = Buffer.from(
 
 const fakeStagedOneManifest: ProcessRunner = (_bin, args) => {
   if (args.includes('--cached')) return ok(oneStagedDiff);
-  if (args.includes('--name-only')) return ok('');
+  if (args[0] === 'cat-file' && args[2] === OID_NEW) return ok(projects[0]!.rawManifest);
   throw new Error(`unexpected git call: ${args.join(' ')}`);
 };
 
