@@ -829,15 +829,11 @@ test('rush-fallow-plugin: narrowed --project scan manifest reads, ProcessRunner 
 
   assert.equal(metrics.narrowedProjects, 1);
   assert.equal(metrics.gitSpawns, 1);
-  // Current v0.7.0 baseline:
-  // - Narrowed `--project @acme/pkg-000` with no repo config spawns fallow 3 times (`config --path`,
-  //   `dead-code` root pass, `dead-code` project pass; 4 times when a repo fallow config exists),
-  //   and `projectsWithoutDependencies(repo)` reads all 400 `package.json` manifests.
-  // Point-release tightening (v0.7.1, FA-2):
-  // - Scoping `projectsWithoutDependencies` to `selected` projects will tighten single-project
-  //   `manifestReads` from `400` -> `1`.
+  // A single-project scan reads only the selected project's `package.json`.
+  // With no repo config, fallow runs three times: `config --path`, root `dead-code`,
+  // and project `dead-code`.
   assert.equal(metrics.fallowSpawns, 3);
-  assert.equal(metrics.manifestReads, 400);
+  assert.equal(metrics.manifestReads, 1);
   assert.equal(metrics.fullTotalFindings, 25_000);
   assert.ok(
     metrics.maxRssKiB < 260 * 1024,
