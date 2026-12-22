@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "",
+      "type": "none",
+      "packageName": "@butshouldwe/rush-cache-key-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-cache-key-plugin",
+  "email": "chief@butshouldwe.com"
+}

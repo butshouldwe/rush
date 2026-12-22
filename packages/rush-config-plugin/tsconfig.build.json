@@ -1,4 +1,4 @@
 {
   "extends": "./tsconfig.json",
-  "exclude": ["src/plugin.ts"]
+  "exclude": ["src/plugin.ts", "src/**/*.bench.ts", "src/testing/**"]
 }

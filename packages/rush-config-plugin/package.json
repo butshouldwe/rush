@@ -40,7 +40,8 @@
     "_phase:typecheck": "tsc -p tsconfig.json --noEmit",
     "_phase:lint": "oxlint src tests",
     "_phase:test": "vitest run",
-    "_phase:publish-check": "publint --pack npm --strict"
+    "_phase:publish-check": "publint --pack npm --strict",
+    "bench": "vitest bench --run --config vitest.bench.config.ts"
   },
   "dependencies": {
     "@rushstack/rig-package": "0.7.3",
@@ -49,6 +50,7 @@
     "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
+    "@codspeed/vitest-plugin": "6.1.1",
     "@rushstack/node-core-library": "5.25.4",
     "@types/node": "22.20.1",
     "oxlint": "1.77.0",

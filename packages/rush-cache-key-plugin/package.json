@@ -48,6 +48,7 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
+    "@codspeed/vitest-plugin": "6.1.1",
     "@types/node": "22.20.1",
     "oxlint": "1.74.0",
     "publint": "0.3.22",

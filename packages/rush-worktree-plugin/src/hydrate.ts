@@ -243,7 +243,7 @@ export function inspectInstallState(root: string): InstallStateInspection {
 }
 
 /** Maps paths inside the template to the same place in the worktree. */
-class Rerooter {
+export class Rerooter {
   public constructor(
     public readonly from: string,
     public readonly to: string,
@@ -487,7 +487,7 @@ function copyTree(
  * were not copied: pnpm links only the hoisted names its manifest lacks, so
  * a manifest that still lists them leaves the hidden folder empty. Returns
  * true when an entry was dropped. */
-function dropPrivateHoisting(manifest: Record<string, unknown>): boolean {
+export function dropPrivateHoisting(manifest: Record<string, unknown>): boolean {
   const hoisted = manifest.hoistedDependencies;
   if (hoisted === null || typeof hoisted !== 'object' || Array.isArray(hoisted)) return false;
   let changed = false;
@@ -509,7 +509,11 @@ function dropPrivateHoisting(manifest: Record<string, unknown>): boolean {
 
 /** Re-roots the store paths in pnpm's modules manifest and drops its hidden
  * hoisting entries. Returns true when the file changed. */
-function rewriteModulesManifest(fromModules: string, toModules: string, map: Rerooter): boolean {
+export function rewriteModulesManifest(
+  fromModules: string,
+  toModules: string,
+  map: Rerooter,
+): boolean {
   const file = path.join(toModules, MODULES_MANIFEST);
   const manifest = readJsonObject(file);
   let changed = dropPrivateHoisting(manifest);
