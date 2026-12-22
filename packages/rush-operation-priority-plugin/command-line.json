@@ -1,0 +1,81 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/command-line.schema.json",
+  "commands": [
+    {
+      "commandKind": "globalPlugin",
+      "name": "operation-priority",
+      "summary": "Validate, explain, or generate rush-operation-priority-plugin configuration",
+      "description": "Diagnostics and telemetry generator for @butshouldwe/rush-operation-priority-plugin. Pass --validate to verify configured phases, packages, and scripts against the workspace; --from-telemetry <dir> to aggregate Rush operation telemetry JSON files (p50 non-cached durations) into a ready-to-apply rush-operation-priority-plugin.json config; or --explain to inspect computed critical-path lengths, concurrency slot weights, and top bottleneck chains. Exit codes: 0 success, 1 --json-file could not be written, 2 usage, configuration, or validation error.",
+      "safeForSimultaneousRushProcesses": true
+    }
+  ],
+  "parameters": [
+    {
+      "parameterKind": "flag",
+      "longName": "--validate",
+      "description": "Check common/config/rush-plugins/rush-operation-priority-plugin.json against rush.json projects, command-line.json phases, and package.json phase scripts.",
+      "associatedCommands": ["operation-priority"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--from-telemetry",
+      "argumentName": "DIR",
+      "description": "Aggregate Rush operation telemetry JSON files in DIR (p50 non-cached durations in whole seconds) into a ready-to-apply rush-operation-priority-plugin.json configuration.",
+      "associatedCommands": ["operation-priority"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--min-seconds",
+      "argumentName": "SECONDS",
+      "description": "Minimum rounded p50 duration in whole seconds to include in --from-telemetry output (default: 2).",
+      "associatedCommands": ["operation-priority"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--explain",
+      "description": "Compute critical-path lengths, slot weights, and top bottleneck chains across the workspace operation graph.",
+      "associatedCommands": ["operation-priority"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--command",
+      "argumentName": "NAME",
+      "description": "Phased command name from common/config/rush/command-line.json to analyze with --explain (for example build or test).",
+      "associatedCommands": ["operation-priority"]
+    },
+    {
+      "parameterKind": "stringList",
+      "longName": "--phase",
+      "argumentName": "PHASE",
+      "description": "Filter --explain or --from-telemetry to the named phase(s) (for example _phase:test or test).",
+      "associatedCommands": ["operation-priority"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--parallelism",
+      "argumentName": "COUNT",
+      "description": "Parallelism slot budget (positive integer) for --explain, used to evaluate minParallelism gating and slotWeights clamping.",
+      "associatedCommands": ["operation-priority"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--top",
+      "argumentName": "COUNT",
+      "description": "Maximum number of top bottleneck chains and operations to include in --explain (default: 10).",
+      "associatedCommands": ["operation-priority"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--json",
+      "description": "Print the command result as JSON on stdout.",
+      "associatedCommands": ["operation-priority"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--json-file",
+      "argumentName": "FILE",
+      "description": "Also write the run result to FILE, a new file, as one JSON document: {status, exitCode, data}, where data is what --json prints. Prints \"Result: FILE\" unless --json is also set. An existing path is refused.",
+      "associatedCommands": ["operation-priority"]
+    }
+  ]
+}

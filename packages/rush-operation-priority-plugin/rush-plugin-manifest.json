@@ -3,8 +3,9 @@
   "plugins": [
     {
       "pluginName": "rush-operation-priority-plugin",
-      "description": "Starts the longest operations of a phased command first, using expected durations from common/config/rush-plugins/rush-operation-priority-plugin.json, and keeps each operation's concurrency weight as configured.",
-      "entryPoint": "dist/index.cjs"
+      "description": "Starts the longest operations of a phased command first, budgets concurrency slots from common/config/rush-plugins/rush-operation-priority-plugin.json, and adds the `rush operation-priority` diagnostics command.",
+      "entryPoint": "dist/index.cjs",
+      "commandLineJsonFilePath": "./command-line.json"
     }
   ]
 }

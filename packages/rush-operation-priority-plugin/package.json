@@ -1,7 +1,7 @@
 {
   "name": "@butshouldwe/rush-operation-priority-plugin",
   "version": "0.1.2",
-  "description": "Rush plugin that starts the longest operations first, from a table of expected durations, without changing how many run at once.",
+  "description": "Rush plugin that starts the longest operations first, budgets concurrency slots with slotWeights, and provides rush operation-priority diagnostics.",
   "keywords": [
     "monorepo",
     "rush",
@@ -21,6 +21,8 @@
   "files": [
     "dist",
     "rush-plugin-manifest.json",
+    "command-line.json",
+    "schemas",
     "LICENSE",
     "README.md",
     "CHANGELOG.md"
@@ -42,10 +44,13 @@
     "_phase:typecheck": "tsc --noEmit",
     "_phase:lint": "oxlint .",
     "_phase:test": "vitest run",
-    "_phase:publish-check": "publint --pack npm --strict && attw --pack . --profile node16"
+    "_phase:publish-check": "publint --pack npm --strict && attw --pack . --profile node16",
+    "bench": "vitest bench --run --config vitest.bench.config.ts"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
+    "@codspeed/vitest-plugin": "6.1.1",
+    "@rushstack/node-core-library": "5.25.4",
     "@types/node": "22.20.1",
     "oxlint": "1.74.0",
     "publint": "0.3.22",
