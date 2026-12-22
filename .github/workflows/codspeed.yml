@@ -30,6 +30,7 @@ jobs:
           - packages/rush-oxfmt-plugin
           - packages/rush-operation-priority-plugin
           - packages/rush-cache-key-plugin
+          - packages/rush-manifest-lint-plugin
     permissions:
       contents: read
       id-token: write # CodSpeed's OIDC upload, this job only: no static token

@@ -1,0 +1,78 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/command-line.schema.json",
+  "commands": [
+    {
+      "commandKind": "globalPlugin",
+      "name": "manifest-lint",
+      "summary": "Validate workspace package.json manifests against declarative rules",
+      "description": "Validates workspace package.json manifests in-process against common/config/rush-plugins/rush-manifest-lint-plugin.json (workspace protocol, duplicate JSON keys, forbidden fields and lifecycle scripts, banned dependencies, semver constraints, package naming, required scripts, and optional key sort order). With --staged or --changed, exits immediately when no workspace package.json, rush.json, or plugin options file changed. Exit codes: 0 clean, 1 lint violations (or --json-file publish failure), 2 usage or configuration error, 3 invalid JSON syntax in a manifest.",
+      "safeForSimultaneousRushProcesses": true
+    },
+    {
+      "commandKind": "globalPlugin",
+      "name": "manifest-format",
+      "summary": "Sort and format workspace package.json manifests canonically",
+      "description": "Canonically orders top-level package.json keys and alphabetically sorts dependency blocks in-process. With --check, reports unformatted manifests without writing. With --staged, re-stages fully staged manifests and rewrites partially staged manifests in the git index only (or refuses them when partiallyStaged is \"refuse\"), leaving unstaged working-tree edits untouched. Refuses to overwrite any manifest containing duplicate JSON keys. Exit codes: 0 clean or formatted, 1 unformatted (--check) or --json-file publish failure, 2 usage or configuration error, 3 invalid JSON syntax, duplicate keys, or refused partial staging.",
+      "safeForSimultaneousRushProcesses": true
+    }
+  ],
+  "parameters": [
+    {
+      "parameterKind": "flag",
+      "longName": "--all",
+      "description": "Every workspace project package.json registered in rush.json. Cannot be combined with --staged, --changed, --base, --fetch, or --project.",
+      "associatedCommands": ["manifest-lint", "manifest-format"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--staged",
+      "description": "Only staged workspace package.json files (validating/formatting the staged index blob when partially staged, unless rush.json or the plugin options file is also staged, which escalates to all workspace manifests). Cannot be combined with --all, --changed, --base, --fetch, or --project.",
+      "associatedCommands": ["manifest-lint", "manifest-format"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--changed",
+      "description": "Only workspace package.json files changed between the working tree and the merge base of HEAD and --base (escalating to all workspace manifests when rush.json or the plugin options file changed). Cannot be combined with --all, --staged, or --project.",
+      "associatedCommands": ["manifest-lint", "manifest-format"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--base",
+      "argumentName": "REF",
+      "description": "Base ref for --changed (implies --changed). Defaults to baseRef in common/config/rush-plugins/rush-manifest-lint-plugin.json, then origin/HEAD. Without --fetch the plugin never touches the network.",
+      "associatedCommands": ["manifest-lint", "manifest-format"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--fetch",
+      "description": "Fetch the base ref's branch from its remote before computing the merge base (implies --changed). The base must be a remote-tracking ref such as origin/main. If the fetch fails, warns and checks against the local ref.",
+      "associatedCommands": ["manifest-lint", "manifest-format"]
+    },
+    {
+      "parameterKind": "stringList",
+      "longName": "--project",
+      "argumentName": "PACKAGE",
+      "description": "One or more workspace package names from rush.json (repeatable). Cannot be combined with --all, --staged, --changed, --base, or --fetch.",
+      "associatedCommands": ["manifest-lint", "manifest-format"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--check",
+      "description": "Verify canonical package.json key order and formatting without modifying disk or index.",
+      "associatedCommands": ["manifest-format"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--json",
+      "description": "Write the structured JSON report to stdout.",
+      "associatedCommands": ["manifest-lint", "manifest-format"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--json-file",
+      "argumentName": "FILE",
+      "description": "Write { status, exitCode, data } atomically to a new file (resolved from the current working directory; an existing path is refused with exit 2 before running).",
+      "associatedCommands": ["manifest-lint", "manifest-format"]
+    }
+  ]
+}
