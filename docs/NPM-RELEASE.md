@@ -25,8 +25,9 @@ change files on main
 
 The ten packages, in release order: `rush-config-plugin`, `rush-fallow-plugin`,
 `rush-sbom-plugin`, `rush-worktree-plugin`, `rush-oxfmt-plugin`,
-`rush-operation-priority-plugin`, `rush-cache-key-plugin`, `rush-manifest-lint-plugin`, `rush-impact-plugin`, `rush-hook-runner-plugin` (all under `@butshouldwe/`,
-directories under `packages/`).
+`rush-operation-priority-plugin`, `rush-cache-key-plugin`,
+`rush-manifest-lint-plugin`, `rush-impact-plugin`, `rush-hook-runner-plugin`
+(all under `@butshouldwe/`, directories under `packages/`).
 
 ## Each release
 

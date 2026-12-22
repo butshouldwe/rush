@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { fixtureRushVersion, gitStatusTestbed, packPlugin, readJson, rushBin } from './lib.js';
+import {
+  fixtureRushVersion,
+  gitStatusTestbed,
+  packPlugin,
+  readJson,
+  repoRoot,
+  rushBin,
+} from './lib.js';
 import { createPluginRepo, git, rush, write } from './packedPluginRepo.js';
 
 /**
@@ -38,6 +45,20 @@ describe(`rush-manifest-lint-plugin on Rush ${RUSH_VERSION}`, () => {
       },
     );
   }, 900_000);
+
+  it('resolves the README schema path from the installed plugin options directory', () => {
+    const readme = fs.readFileSync(
+      path.join(repoRoot, 'packages/rush-manifest-lint-plugin/README.md'),
+      'utf8',
+    );
+    const schemaPath = readme.match(
+      /^\s*"\$schema": "([^"\n]*\/node_modules\/[^"\n]+schema\.json)"/m,
+    )?.[1];
+    expect(schemaPath).toBeDefined();
+    const resolved = path.resolve(root, path.dirname(OPTIONS_FILE), schemaPath!);
+    const schema = readJson(resolved);
+    expect(schema).toMatchObject({ type: 'object', properties: { rules: expect.any(Object) } });
+  });
 
   it('exits 0 on clean manifests and writes non-clobbering --json-file envelopes', () => {
     const jsonFile = path.join(root, 'common', 'temp', 'manifest-lint-result.json');

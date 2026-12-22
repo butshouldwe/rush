@@ -4,8 +4,8 @@ In-process Rush plugin for declarative workspace `package.json` validation (`rus
 
 - **Zero runtime dependencies**: self-contained tarball (`dist/plugin.cjs` + `dist/index.mjs` + `schemas/rush-manifest-lint-plugin.schema.json`).
 - **Single-pass manifest reads**: each targeted `package.json` is read at most once by an RFC 8259 character-code AST parser that preserves exact source key order and detects duplicate JSON keys at any depth simultaneously.
-- **Sub-millisecond `--staged` / `--changed` fast exit**: when neither `rush.json` nor `common/config/rush-plugins/rush-manifest-lint-plugin.json` changed and zero workspace `package.json` files were touched, the plugin exits `0` immediately without triggering Rush's lazy project `package.json` loader.
-- **Partially staged `package.json` safety**: `rush manifest-lint --staged` validates the staged index blob (`git cat-file blob`), and `rush manifest-format --staged` rewrites partially staged manifests in the git index only (`git hash-object -w` + `git update-index --cacheinfo`), leaving unstaged working-tree edits untouched (or refusing them with exit `3` when `"partiallyStaged": "refuse"`).
+- **`--staged` / `--changed` fast exit**: when neither `rush.json` nor `common/config/rush-plugins/rush-manifest-lint-plugin.json` changed and zero workspace `package.json` files were touched, the plugin exits `0` without triggering Rush's lazy project `package.json` loader.
+- **Index-only inputs with `--staged`**: `rush manifest-lint --staged` reads the Git index, even when a configuration change selects all tracked manifests. `rush manifest-format --staged` stages only the formatted index content, skips untracked manifests, and leaves files with unstaged edits untouched (or refuses to format their index entries with exit `3` when `"partiallyStaged": "refuse"`).
 
 ## Install
 
@@ -61,11 +61,11 @@ rush manifest-format --project @scope/pkg-a
 
 ## Configuration (`common/config/rush-plugins/rush-manifest-lint-plugin.json`)
 
-The configuration file is optional (`{}` defaults enable `workspaceProtocol`, `noDuplicateKeys`, and `packageNaming.verifyRushJsonMatch`). Point `$schema` at `./node_modules/@butshouldwe/rush-manifest-lint-plugin/schema.json` (or the repository schema path) for editor validation:
+The configuration file is optional (`{}` defaults enable `workspaceProtocol`, `noDuplicateKeys`, and `packageNaming.verifyRushJsonMatch`). Point `$schema` at `../../autoinstallers/rush-plugins/node_modules/@butshouldwe/rush-manifest-lint-plugin/schemas/rush-manifest-lint-plugin.schema.json` (or the repository schema path) for editor validation:
 
 ```json
 {
-  "$schema": "./node_modules/@butshouldwe/rush-manifest-lint-plugin/schema.json",
+  "$schema": "../../autoinstallers/rush-plugins/node_modules/@butshouldwe/rush-manifest-lint-plugin/schemas/rush-manifest-lint-plugin.schema.json",
   "baseRef": "origin/main",
   "defaultScope": "all",
   "partiallyStaged": "index",
@@ -173,15 +173,7 @@ The configuration file is optional (`{}` defaults enable `workspaceProtocol`, `n
 
 ## Performance
 
-Measured by automated benchmark harness on Linux `6.12.120+` (`x64`, 8-core Intel Xeon, Node.js `v22.24.0`, 2026-12-21) across a 400-project Rush workspace (~2,200 internal `workspace:*` dependency edges) via `vitest bench --run --config vitest.bench.config.ts` (`src/manifestLint.bench.ts`, in-process with fake git stdout) and a 50-iteration warmed real-git / real-disk harness:
-
-| Workload | In-Process (`vitest bench` mean) | Real `git` / Disk (`p50` / `mean`) |
-|---|---:|---:|
-| `manifest-lint --staged` (0 staged manifests fast-exit) | `0.0018 ms` (`540,883 ops/s`) | `5.63 ms` / `6.07 ms` (1 `git diff --cached` spawn, 0 file reads) |
-| `manifest-lint --staged` (1 staged workspace `package.json`) | `0.3029 ms` (`3,301 ops/s`) | `8.80 ms` / `10.58 ms` |
-| Single-pass AST + duplicate-key parse (400 manifests) | `4.1979 ms` (`238.21 ops/s`) | — |
-| `manifest-format --all --check` (400 manifests) | `9.1546 ms` (`109.23 ops/s`) | `10.38 ms` / `11.23 ms` |
-| `manifest-lint --all` (all 8 rules + `sortOrder`, 400 manifests) | `13.1155 ms` (`76.25 ops/s`) | `9.68 ms` / `10.13 ms` |
+Run `vitest bench --run --config vitest.bench.config.ts` from this package to measure staged lint, full-workspace lint and formatting, and JSON parsing. `src/manifestLint.bench.ts` uses a synthetic workspace and substitutes Git output for the staged cases.
 
 ## License
 
