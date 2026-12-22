@@ -5,7 +5,10 @@ import {
   type BuildCacheConfigurationLike,
   type CacheKey,
   type ExecutionRecordLike,
+  type InputsSnapshotLike,
   type OperationLike,
+  type ProjectConfigurationLike,
+  type ProjectLike,
   type TelemetryDataLike,
 } from './cacheKeys.js';
 import { readOptions, type CacheKeyOptions } from './options.js';
@@ -15,9 +18,13 @@ export type {
   AnnotateResult,
   BuildCacheConfigurationLike,
   CacheKey,
+  CollectOptions,
   CollectResult,
   ExecutionRecordLike,
+  InputsSnapshotLike,
   OperationLike,
+  ProjectConfigurationLike,
+  ProjectLike,
   TelemetryDataLike,
 } from './cacheKeys.js';
 export { readOptions } from './options.js';
@@ -48,6 +55,7 @@ interface AsyncHook<A extends unknown[]> {
 }
 interface ConfigureIterationOptions {
   readonly startedOperations?: unknown;
+  readonly inputsSnapshot?: InputsSnapshotLike | undefined;
 }
 // Optional: a Rush release that moves either hook turns the plugin off with a warning.
 interface OperationGraph {
@@ -65,10 +73,21 @@ interface OperationGraph {
 interface OperationGraphContext {
   /** Set when the build cache is configured for the repository. */
   readonly buildCacheConfiguration?: BuildCacheConfigurationLike | undefined;
+  /** Loaded `rush-project.json` configurations for selected projects. */
+  readonly projectConfigurations?: ReadonlyMap<ProjectLike, ProjectConfigurationLike> | undefined;
 }
+interface CreateOperationsContext {
+  /** The phases the command runs: `rush build` selects `_phase:build`, `rush test` adds `_phase:test`. */
+  readonly phaseSelection?: ReadonlySet<{ readonly name: string }>;
+}
+type CreateOperationsHook = AsyncHook<[Set<unknown>, CreateOperationsContext | undefined]>;
 interface PhasedCommand {
   readonly hooks: {
     readonly onGraphCreatedAsync?: AsyncHook<[OperationGraph, OperationGraphContext | undefined]>;
+    // The same hook under two names: `createOperations` up to Rush 5.177.2, then
+    // `createOperationsAsync`. Rush calls it after runAnyPhasedCommand, with the selected phases.
+    readonly createOperationsAsync?: CreateOperationsHook;
+    readonly createOperations?: CreateOperationsHook;
   };
 }
 export interface RushSessionLike {
@@ -79,27 +98,63 @@ export interface RushConfigurationLike {
   readonly rushConfigurationJson?: { readonly rushVersion?: string } | undefined;
 }
 
-/** Reads the options and the Rush version once, in apply(): `undefined` when on, else why off. */
-function whyOff(rawOptions: unknown, rushVersion: string): string | undefined {
+type Decision =
+  | {
+      readonly off: string;
+      readonly phases?: undefined;
+      /**
+       * Set when the options are valid, `phases` scopes the plugin to specific phases, and only
+       * the Rush version is not listed: the plugin is off on purpose, so it says so only in
+       * commands that run one of these phases (matching `rush-operation-priority-plugin`). Unset
+       * when all phases are in scope or for an options/setup problem, which every phased command
+       * reports.
+       */
+      readonly onlyForPhases?: ReadonlySet<string>;
+    }
+  | { readonly off?: undefined; readonly phases: ReadonlySet<string> | undefined };
+
+/** Reads the options and the Rush version once, in apply(): either the phase scope, or why off. */
+function decide(rawOptions: unknown, rushVersion: string): Decision {
   const read = readOptions(rawOptions);
-  if (!read.ok) return `${OPTIONS_FILE} is not valid: ${read.problems.join('; ')}.`;
-  const { supportedRushVersions = [] } = read.options;
+  if (!read.ok) return { off: `${OPTIONS_FILE} is not valid: ${read.problems.join('; ')}.` };
+  const { supportedRushVersions = [], phases } = read.options;
   if (supportedRushVersions.length === 0) {
-    return `no supportedRushVersions. List the Rush versions it is verified for in ${OPTIONS_FILE}.`;
+    return {
+      off: `no supportedRushVersions. List the Rush versions it is verified for in ${OPTIONS_FILE}.`,
+    };
   }
+  const phaseSet = phases === undefined ? undefined : new Set(phases);
   if (!supportedRushVersions.includes(rushVersion)) {
-    return (
-      `verified for Rush ${supportedRushVersions.join(', ')}, this repo runs ${rushVersion}. ` +
-      `Run this plugin's contract tests against the new version, then add it to ` +
-      `supportedRushVersions in ${OPTIONS_FILE}.`
-    );
+    const deliberate = rushVersion !== UNKNOWN_VERSION;
+    return {
+      off:
+        `verified for Rush ${supportedRushVersions.join(', ')}, this repo runs ${rushVersion}. ` +
+        `Run this plugin's contract tests against the new version, then add it to ` +
+        `supportedRushVersions in ${OPTIONS_FILE}.`,
+      onlyForPhases: deliberate ? phaseSet : undefined,
+    };
   }
-  return undefined;
+  return { phases: phaseSet };
 }
 
 /**
- * Rush plugin: adds each operation's state hash, and its build cache entry ID when the build cache
- * is on, to the operation results of the telemetry entry Rush writes for a phased command.
+ * Whether the command runs a phase in `phases`. A context without a phase selection counts as
+ * yes, so a Rush release that changed the hook says the plugin is off rather than hiding it.
+ */
+function runsAnyPhase(
+  context: CreateOperationsContext | undefined,
+  phases: ReadonlySet<string>,
+): boolean {
+  const selection = context?.phaseSelection;
+  if (!selection) return true;
+  for (const phase of selection) if (phases.has(phase.name)) return true;
+  return false;
+}
+
+/**
+ * Rush plugin: adds each operation's state hash, and its build cache entry ID and cacheability
+ * posture (`cacheable` / `cacheDisabled`) when the build cache is on, to the operation results of
+ * the telemetry entry Rush writes for a phased command.
  *
  * It never fails a command. Rush fails an iteration when a `configureIteration` or `beforeLog` tap
  * throws, so every tap body runs inside a guard that turns an error into one warning per command.
@@ -117,15 +172,34 @@ export default class RushCacheKeyPlugin {
     const { terminal } = rushSession.getLogger(this.pluginName);
     // rushVersion in rush.json is the version the checked-in installer runs.
     const rushVersion = rushConfiguration.rushConfigurationJson?.rushVersion ?? UNKNOWN_VERSION;
-    const off = whyOff(this.#rawOptions, rushVersion);
-    if (off !== undefined) {
+    const decision = decide(this.#rawOptions, rushVersion);
+    if (decision.off !== undefined) {
       // Rush loads this plugin for every command, but only phased commands write operation
       // results, so only they say why it is off. `rush install` and `rush list` stay quiet.
-      rushSession.hooks.runAnyPhasedCommand.tapPromise(HOOK_NAME, async () => {
-        terminal.writeWarningLine(`${LOG_PREFIX} Off: ${off}`);
+      const warning = `${LOG_PREFIX} Off: ${decision.off}`;
+      const { onlyForPhases } = decision;
+      rushSession.hooks.runAnyPhasedCommand.tapPromise(HOOK_NAME, async (command) => {
+        const createOperations =
+          command.hooks.createOperationsAsync ?? command.hooks.createOperations;
+        if (!onlyForPhases || !createOperations) {
+          terminal.writeWarningLine(warning);
+          return;
+        }
+        // Off on purpose and scoped to `phases`: only a command that runs one of those phases says
+        // so, once, and other phased commands stay quiet. In watch mode Rush 5.177.2 and older call
+        // this hook again for each change, so the warning is not repeated.
+        let warned = false;
+        createOperations.tapPromise(HOOK_NAME, async (operations, context) => {
+          if (!warned && runsAnyPhase(context, onlyForPhases)) {
+            warned = true;
+            terminal.writeWarningLine(warning);
+          }
+          return operations;
+        });
       });
       return;
     }
+    const { phases } = decision;
 
     rushSession.hooks.runAnyPhasedCommand.tapPromise(HOOK_NAME, async (command) => {
       // At most one warning per command: in watch mode a problem would repeat on every iteration.
@@ -165,7 +239,9 @@ export default class RushCacheKeyPlugin {
               return;
             }
             const buildCache = context?.buildCacheConfiguration;
+            const projectConfigurations = context?.projectConfigurations;
             let keys = new Map<string, CacheKey>();
+            let skippedByPhase = new Set<string>();
 
             // Rush has read every record's state hash by now, so reading it again costs nothing.
             // Every record is here, blocked ones included, which afterExecuteOperationAsync misses.
@@ -174,9 +250,21 @@ export default class RushCacheKeyPlugin {
               (records, _lastStates, options) => {
                 safely('Reading state hashes', () => {
                   // A new iteration has new records; extending one adds records to it.
-                  if (!options?.startedOperations) keys = new Map();
-                  const result = collectCacheKeys(records, buildCache, keys);
-                  if (result.hashFailures > 0 || result.idFailures > 0) {
+                  if (!options?.startedOperations) {
+                    keys = new Map();
+                    skippedByPhase = new Set();
+                  }
+                  const result = collectCacheKeys(records, buildCache, keys, {
+                    phases,
+                    projectConfigurations,
+                    inputsSnapshot: options?.inputsSnapshot,
+                    skippedByPhase,
+                  });
+                  if (
+                    result.hashFailures > 0 ||
+                    result.idFailures > 0 ||
+                    (result.statusFailures ?? 0) > 0
+                  ) {
                     warnOnce(
                       `Could not read the state hash of ${result.hashFailures} and the cache ` +
                         `entry ID of ${result.idFailures} operation(s): ${result.firstError}. ` +
@@ -190,7 +278,7 @@ export default class RushCacheKeyPlugin {
             // Rush writes the entry after these taps return, so the keys land in its records.
             beforeLog.tap({ name: HOOK_NAME, stage: STAGE }, (data) => {
               safely('Adding cache keys to telemetry', () => {
-                const { missing } = annotateOperationResults(data, keys);
+                const { missing } = annotateOperationResults(data, keys, skippedByPhase);
                 if (missing > 0) {
                   warnOnce(
                     `${missing} operation(s) in Rush ${rushVersion}'s telemetry entry were not ` +

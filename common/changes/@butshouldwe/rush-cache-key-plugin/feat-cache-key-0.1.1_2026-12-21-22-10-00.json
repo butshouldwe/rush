@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Record `cacheable` and `cacheDisabled` booleans alongside `stateHash` and `cacheEntryId` when the build cache is enabled (following Rush's `runner.cacheable` and `RushProjectConfiguration.getCacheDisabledReason` over `inputsSnapshot`), so telemetry queries can separate real cache misses from operations whose caching was disabled by configuration; and add optional `phases` scoping with phase-scoped `Off:` diagnostic parity with `rush-operation-priority-plugin`.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-cache-key-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-cache-key-plugin",
+  "email": "chief@butshouldwe.com"
+}

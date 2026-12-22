@@ -7,13 +7,20 @@ import {
   type CacheKey,
   type ExecutionRecordLike,
   type OperationLike,
+  type ProjectConfigurationLike,
+  type ProjectLike,
 } from './cacheKeys.js';
 
-function operation(packageName: string, phase = 'build'): OperationLike {
+function operation(
+  packageName: string,
+  phase = 'build',
+  extra: Partial<OperationLike> = {},
+): OperationLike {
   return {
     name: `${packageName} (${phase})`,
     associatedProject: { packageName },
     associatedPhase: { name: `_phase:${phase}` },
+    ...extra,
   };
 }
 
@@ -36,7 +43,7 @@ function buildCache(enabled = true): BuildCacheConfigurationLike & { calls: unkn
 }
 
 describe('collectCacheKeys', () => {
-  it("records each operation's state hash and the build cache entry ID, by operation name", () => {
+  it("records each operation's state hash, cache entry ID, and cacheability posture by operation name", () => {
     const cache = buildCache();
     const keys = new Map<string, CacheKey>();
     const result = collectCacheKeys(
@@ -52,8 +59,15 @@ describe('collectCacheKeys', () => {
       '@scope/a (build)': {
         stateHash: 'aaa',
         cacheEntryId: '@scope/a-_phase:build-salted(aaa)',
+        cacheable: true,
+        cacheDisabled: false,
       },
-      'b (test)': { stateHash: 'bbb', cacheEntryId: 'b-_phase:test-salted(bbb)' },
+      'b (test)': {
+        stateHash: 'bbb',
+        cacheEntryId: 'b-_phase:test-salted(bbb)',
+        cacheable: true,
+        cacheDisabled: false,
+      },
     });
     // The arguments Rush's build cache passes: package name, full phase name, state hash.
     expect(cache.calls[0]).toEqual({
@@ -63,7 +77,119 @@ describe('collectCacheKeys', () => {
     });
   });
 
-  it('records no cache entry ID when the build cache is off or not configured', () => {
+  it('distinguishes cacheable operations, configuration-disabled operations, and non-cacheable no-ops (CK-1)', () => {
+    const cache = buildCache();
+    const projCacheable: ProjectLike = { packageName: 'cacheable-pkg' };
+    const projDisabledPhase: ProjectLike = { packageName: 'chromatic-pkg' };
+    const projMissingConfig: ProjectLike = { packageName: 'unconfigured-pkg' };
+    const projNoOp: ProjectLike = { packageName: 'noop-pkg' };
+
+    const projectConfigurations = new Map<ProjectLike, ProjectConfigurationLike>([
+      [
+        projCacheable,
+        {
+          getCacheDisabledReason: () => undefined,
+        },
+      ],
+      [
+        projDisabledPhase,
+        {
+          getCacheDisabledReason: (tracked, phaseName) =>
+            phaseName === '_phase:chromatic' || [...tracked].includes('dist/leaked.js')
+              ? 'Caching has been disabled for this command.'
+              : undefined,
+        },
+      ],
+      [
+        projNoOp,
+        {
+          getCacheDisabledReason: (_tracked, _phase, isNoOp) => (isNoOp ? undefined : 'disabled'),
+        },
+      ],
+    ]);
+
+    const keys = new Map<string, CacheKey>();
+    collectCacheKeys(
+      new Map([
+        [operation('cacheable-pkg', 'build', { associatedProject: projCacheable }), hashed('h1')],
+        [
+          operation('chromatic-pkg', 'chromatic', { associatedProject: projDisabledPhase }),
+          hashed('h2'),
+        ],
+        [
+          operation('unconfigured-pkg', 'lint', { associatedProject: projMissingConfig }),
+          hashed('h3'),
+        ],
+        [
+          operation('noop-pkg', 'build', {
+            associatedProject: projNoOp,
+            isNoOp: true,
+            runner: { cacheable: false, isNoOp: true },
+          }),
+          hashed('h4'),
+        ],
+      ]),
+      cache,
+      keys,
+      {
+        projectConfigurations,
+        inputsSnapshot: {
+          getTrackedFileHashesForOperation: () => new Map([['src/index.ts', 'abc']]),
+        },
+      },
+    );
+
+    expect(Object.fromEntries(keys)).toEqual({
+      'cacheable-pkg (build)': {
+        stateHash: 'h1',
+        cacheEntryId: 'cacheable-pkg-_phase:build-salted(h1)',
+        cacheable: true,
+        cacheDisabled: false,
+      },
+      'chromatic-pkg (chromatic)': {
+        stateHash: 'h2',
+        cacheEntryId: 'chromatic-pkg-_phase:chromatic-salted(h2)',
+        cacheable: false,
+        cacheDisabled: true,
+      },
+      'unconfigured-pkg (lint)': {
+        stateHash: 'h3',
+        cacheEntryId: 'unconfigured-pkg-_phase:lint-salted(h3)',
+        cacheable: false,
+        cacheDisabled: true,
+      },
+      'noop-pkg (build)': {
+        stateHash: 'h4',
+        cacheEntryId: 'noop-pkg-_phase:build-salted(h4)',
+        cacheable: false,
+        cacheDisabled: false,
+      },
+    });
+  });
+
+  it('falls back to operation.settings.disableBuildCacheForOperation when projectConfigurations is absent', () => {
+    const keys = new Map<string, CacheKey>();
+    collectCacheKeys(
+      new Map([
+        [
+          operation('a', 'chromatic', {
+            settings: { disableBuildCacheForOperation: true },
+          }),
+          hashed('aaa'),
+        ],
+      ]),
+      buildCache(),
+      keys,
+    );
+    expect(keys.get('a (chromatic)')).toEqual({
+      stateHash: 'aaa',
+      cacheEntryId: 'a-_phase:chromatic-salted(aaa)',
+      cacheable: false,
+      cacheDisabled: true,
+    });
+  });
+
+  it('records no cache entry ID or cacheability fields when the build cache is off or not configured', () => {
     for (const cache of [buildCache(false), undefined]) {
       const keys = new Map<string, CacheKey>();
       collectCacheKeys(new Map([[operation('a'), hashed('aaa')]]), cache, keys);
@@ -75,6 +201,22 @@ describe('collectCacheKeys', () => {
     const keys = new Map<string, CacheKey>();
     collectCacheKeys(new Map([[operation('a'), hashed('aaa', true)]]), buildCache(), keys);
     expect(keys.size).toBe(0);
+  });
+
+  it('skips phases outside options.phases and records their names in skippedByPhase', () => {
+    const keys = new Map<string, CacheKey>();
+    const skipped = new Set<string>();
+    collectCacheKeys(
+      new Map([
+        [operation('a', 'build'), hashed('aaa')],
+        [operation('a', 'test'), hashed('bbb')],
+      ]),
+      buildCache(),
+      keys,
+      { phases: new Set(['_phase:test']), skippedByPhase: skipped },
+    );
+    expect([...keys.keys()]).toEqual(['a (test)']);
+    expect([...skipped]).toEqual(['a (build)']);
   });
 
   it('counts a record whose state hash throws, keeps going, and never throws', () => {
@@ -98,7 +240,7 @@ describe('collectCacheKeys', () => {
     expect([...keys.keys()]).toEqual(['c (build)']);
   });
 
-  it('keeps the state hash when the cache entry ID throws', () => {
+  it('keeps the state hash and cacheability posture when the cache entry ID throws', () => {
     const keys = new Map<string, CacheKey>();
     const cache: BuildCacheConfigurationLike = {
       buildCacheEnabled: true,
@@ -108,28 +250,53 @@ describe('collectCacheKeys', () => {
     };
     const result = collectCacheKeys(new Map([[operation('a'), hashed('aaa')]]), cache, keys);
     expect(result).toEqual({ hashFailures: 0, idFailures: 1, firstError: 'bad pattern' });
-    expect(Object.fromEntries(keys)).toEqual({ 'a (build)': { stateHash: 'aaa' } });
+    expect(Object.fromEntries(keys)).toEqual({
+      'a (build)': { stateHash: 'aaa', cacheable: true, cacheDisabled: false },
+    });
   });
 });
 
 describe('annotateOperationResults', () => {
-  it('adds the keys to the matching operation results and counts the rest', () => {
+  it('adds keys and cacheability flags to matching operation results, ignores phase-skipped ones, and counts unseen ones', () => {
     const data = {
       operationResults: {
         'a (build)': { result: 'Success' },
-        'b (build)': { result: 'FromCache' },
-        'c (build)': { result: 'Blocked' },
+        'b (chromatic)': { result: 'Success' },
+        'c (lint)': { result: 'Success' },
+        'd (build)': { result: 'Blocked' },
       },
     };
     const keys = new Map<string, CacheKey>([
-      ['a (build)', { stateHash: 'aaa', cacheEntryId: 'a-id' }],
-      ['b (build)', { stateHash: 'bbb' }],
+      [
+        'a (build)',
+        { stateHash: 'aaa', cacheEntryId: 'a-id', cacheable: true, cacheDisabled: false },
+      ],
+      [
+        'b (chromatic)',
+        { stateHash: 'bbb', cacheEntryId: 'b-id', cacheable: false, cacheDisabled: true },
+      ],
     ]);
-    expect(annotateOperationResults(data, keys)).toEqual({ annotated: 2, missing: 1 });
+    expect(annotateOperationResults(data, keys, new Set(['c (lint)']))).toEqual({
+      annotated: 2,
+      missing: 1,
+    });
     expect(data.operationResults).toEqual({
-      'a (build)': { result: 'Success', stateHash: 'aaa', cacheEntryId: 'a-id' },
-      'b (build)': { result: 'FromCache', stateHash: 'bbb' },
-      'c (build)': { result: 'Blocked' },
+      'a (build)': {
+        result: 'Success',
+        stateHash: 'aaa',
+        cacheEntryId: 'a-id',
+        cacheable: true,
+        cacheDisabled: false,
+      },
+      'b (chromatic)': {
+        result: 'Success',
+        stateHash: 'bbb',
+        cacheEntryId: 'b-id',
+        cacheable: false,
+        cacheDisabled: true,
+      },
+      'c (lint)': { result: 'Success' },
+      'd (build)': { result: 'Blocked' },
     });
   });
 

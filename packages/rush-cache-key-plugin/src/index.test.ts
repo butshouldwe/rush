@@ -5,6 +5,8 @@ import RushCacheKeyPlugin, {
   type CacheKeyOptions,
   type ExecutionRecordLike,
   type OperationLike,
+  type ProjectConfigurationLike,
+  type ProjectLike,
   type RushSessionLike,
 } from './index.js';
 
@@ -32,11 +34,11 @@ type Hook = ReturnType<typeof hook>;
 const VERSION = '5.182.1';
 const ON: CacheKeyOptions = { supportedRushVersions: [VERSION] };
 
-function operation(packageName: string): OperationLike {
+function operation(packageName: string, phase = 'build'): OperationLike {
   return {
-    name: `${packageName} (build)`,
+    name: `${packageName} (${phase})`,
     associatedProject: { packageName },
-    associatedPhase: { name: '_phase:build' },
+    associatedPhase: { name: `_phase:${phase}` },
   };
 }
 const hashed = (stateHash: string): ExecutionRecordLike => ({ getStateHash: () => stateHash });
@@ -70,6 +72,7 @@ async function startCommand(
   setup: {
     readonly rushVersion?: string | undefined;
     readonly buildCache?: BuildCacheConfigurationLike | undefined;
+    readonly projectConfigurations?: ReadonlyMap<ProjectLike, ProjectConfigurationLike> | undefined;
     readonly graphHooks?: readonly string[];
     readonly hasOnGraphCreated?: boolean;
   } = {},
@@ -77,7 +80,11 @@ async function startCommand(
   // `in`, not destructuring defaults: a default would replace an explicit undefined.
   const rushVersion = 'rushVersion' in setup ? setup.rushVersion : VERSION;
   const buildCache = 'buildCache' in setup ? setup.buildCache : CACHE;
-  const { graphHooks = ['configureIteration', 'beforeLog'], hasOnGraphCreated = true } = setup;
+  const {
+    projectConfigurations,
+    graphHooks = ['configureIteration', 'beforeLog'],
+    hasOnGraphCreated = true,
+  } = setup;
   const warnings: string[] = [];
   const runAnyPhasedCommand = hook();
   const rushSession: RushSessionLike = {
@@ -97,7 +104,7 @@ async function startCommand(
   const graph: Record<string, Hook> = Object.fromEntries(graphHooks.map((name) => [name, hook()]));
   for (const { fn } of onGraphCreatedAsync.taps) {
     // eslint-disable-next-line no-await-in-loop -- Rush runs an async series hook's taps one at a time.
-    await fn({ hooks: graph }, { buildCacheConfiguration: buildCache });
+    await fn({ hooks: graph }, { buildCacheConfiguration: buildCache, projectConfigurations });
   }
 
   /** Calls configureIteration's taps as Rush does, with the records of one iteration. */
@@ -112,25 +119,98 @@ async function startCommand(
   return { warnings, printedByApply, graph, configure, log, onGraphCreatedAsync };
 }
 
+type CreateOperationsName = 'createOperationsAsync' | 'createOperations';
+
+async function createOperations(
+  hooks: Partial<Record<string, Hook>>,
+  name: CreateOperationsName,
+  phases: readonly string[] | undefined,
+) {
+  const given = new Set(['an operation']);
+  const context = phases
+    ? { phaseSelection: new Set(phases.map((phase) => ({ name: phase }))) }
+    : {};
+  let operations: unknown = given;
+  for (const { fn } of hooks[name]?.taps ?? []) {
+    // eslint-disable-next-line no-await-in-loop -- waterfall over operations.
+    operations = await fn(operations, context);
+  }
+  return { given, operations };
+}
+
+async function startPhasedCommands(
+  options: unknown,
+  rushVersion: string | undefined,
+  commands: ReadonlyArray<readonly string[] | undefined>,
+  {
+    name = 'createOperationsAsync',
+    calls = 1,
+  }: { name?: CreateOperationsName | 'none'; calls?: number } = {},
+) {
+  const warnings: string[] = [];
+  const runAnyPhasedCommand = hook();
+  const rushSession: RushSessionLike = {
+    getLogger: () => ({ terminal: { writeWarningLine: (text) => warnings.push(text) } }),
+    hooks: { runAnyPhasedCommand },
+  };
+  new RushCacheKeyPlugin(options as CacheKeyOptions).apply(rushSession, {
+    rushConfigurationJson: rushVersion === undefined ? undefined : { rushVersion },
+  });
+  const printedByApply = [...warnings];
+  const perCommand: string[][] = [];
+  const results: Array<Awaited<ReturnType<typeof createOperations>>> = [];
+
+  for (const phases of commands) {
+    const before = warnings.length;
+    const hooks: Partial<Record<string, Hook>> = { onGraphCreatedAsync: hook() };
+    if (name !== 'none') hooks[name] = hook();
+    // eslint-disable-next-line no-await-in-loop -- one command at a time.
+    for (const { fn } of runAnyPhasedCommand.taps) await fn({ hooks });
+    if (name !== 'none') {
+      for (let call = 0; call < calls; call++) {
+        // eslint-disable-next-line no-await-in-loop -- sequential watch-mode iterations.
+        results.push(await createOperations(hooks, name, phases));
+      }
+    }
+    expect(hooks.onGraphCreatedAsync?.taps, 'off must not tap the graph').toEqual([]);
+    perCommand.push(warnings.slice(before));
+  }
+  expect(printedByApply, 'apply() must print nothing').toEqual([]);
+  return { warnings: perCommand, results };
+}
+
 describe('RushCacheKeyPlugin', () => {
-  it('adds the state hash and the cache entry ID to every operation result, blocked ones too', async () => {
-    const { warnings, configure, log } = await startCommand(ON);
-    // configureIteration has every record of the iteration, including those Rush will block.
+  it('adds state hash, cache entry ID, and cacheability posture to every operation result, blocked ones too', async () => {
+    const opA = operation('a');
+    const opBlocked = operation('blocked-by-a');
+    const projectConfigurations = new Map<ProjectLike, ProjectConfigurationLike>([
+      [opA.associatedProject, { getCacheDisabledReason: () => undefined }],
+      // opBlocked's project lacks rush-project.json -> cacheDisabled: true, cacheable: false
+    ]);
+    const { warnings, configure, log } = await startCommand(ON, { projectConfigurations });
     configure(
       new Map([
-        [operation('a'), hashed('aaa')],
-        [operation('blocked-by-a'), hashed('bbb')],
+        [opA, hashed('aaa')],
+        [opBlocked, hashed('bbb')],
       ]),
     );
     const data = entry('a (build)', 'blocked-by-a (build)');
     data.operationResults['blocked-by-a (build)']!.result = 'Blocked';
     log(data);
     expect(data.operationResults).toEqual({
-      'a (build)': { result: 'Success', stateHash: 'aaa', cacheEntryId: 'a-_phase:build-aaa' },
+      'a (build)': {
+        result: 'Success',
+        stateHash: 'aaa',
+        cacheEntryId: 'a-_phase:build-aaa',
+        cacheable: true,
+        cacheDisabled: false,
+      },
       'blocked-by-a (build)': {
         result: 'Blocked',
         stateHash: 'bbb',
         cacheEntryId: 'blocked-by-a-_phase:build-bbb',
+        cacheable: false,
+        cacheDisabled: true,
       },
     });
     expect(warnings).toEqual([]);
@@ -142,6 +222,32 @@ describe('RushCacheKeyPlugin', () => {
     const data = entry('a (build)');
     log(data);
     expect(data.operationResults['a (build)']).toEqual({ result: 'Success', stateHash: 'aaa' });
+  });
+
+  it('annotates only configured phases without warning about skipped phases', async () => {
+    const { warnings, configure, log } = await startCommand({
+      supportedRushVersions: [VERSION],
+      phases: ['_phase:test'],
+    });
+    configure(
+      new Map([
+        [operation('a', 'build'), hashed('aaa')],
+        [operation('a', 'test'), hashed('bbb')],
+      ]),
+    );
+    const data = entry('a (build)', 'a (test)');
+    log(data);
+    expect(data.operationResults).toEqual({
+      'a (build)': { result: 'Success' },
+      'a (test)': {
+        result: 'Success',
+        stateHash: 'bbb',
+        cacheEntryId: 'a-_phase:test-bbb',
+        cacheable: true,
+        cacheDisabled: false,
+      },
+    });
+    expect(warnings).toEqual([]);
   });
 
   it('taps after Rush, under its own name', async () => {
@@ -240,6 +346,11 @@ describe('RushCacheKeyPlugin', () => {
   });
 
   describe('is off, with a warning in phased commands only, when', () => {
+    const OFF_BY_VERSION =
+      '[cache-key] Off: verified for Rush 5.181.0, this repo runs 5.182.1. Run this ' +
+      "plugin's contract tests against the new version, then add it to supportedRushVersions in " +
+      'common/config/rush-plugins/rush-cache-key-plugin.json.';
+
     it.each([
       [
         'the Rush version is not listed',
@@ -274,6 +385,57 @@ describe('RushCacheKeyPlugin', () => {
           'contract tests against the new version, then add it to supportedRushVersions in ' +
           'common/config/rush-plugins/rush-cache-key-plugin.json.',
       ]);
+    });
+
+    // Parity with rush-operation-priority-plugin: when `phases` scopes the plugin and it is off
+    // deliberately because the Rush version is not listed, only commands running one of those
+    // phases warn, once per command even across watch-mode create-operations calls.
+    describe.each<CreateOperationsName>(['createOperationsAsync', 'createOperations'])(
+      'off only because the Rush version is not listed, scoped by phases (hook %s)',
+      (name) => {
+        const scopedOptions: CacheKeyOptions = {
+          supportedRushVersions: ['5.181.0'],
+          phases: ['_phase:test'],
+        };
+
+        it.each([
+          ['rush build', ['_phase:build'], []],
+          ['rush test', ['_phase:build', '_phase:test'], [OFF_BY_VERSION]],
+          ['a command without phaseSelection', undefined, [OFF_BY_VERSION]],
+        ])('%s', async (_cmd, phases, expected) => {
+          const { warnings, results } = await startPhasedCommands(
+            scopedOptions,
+            '5.182.1',
+            [phases],
+            {
+              name,
+            },
+          );
+          expect(warnings).toEqual([expected]);
+          for (const { given, operations } of results) expect(operations).toBe(given);
+        });
+
+        it('warns once per command across repeated watch-mode createOperations calls', async () => {
+          const { warnings, results } = await startPhasedCommands(
+            scopedOptions,
+            '5.182.1',
+            [['_phase:build'], ['_phase:build', '_phase:test'], ['_phase:build', '_phase:test']],
+            { name, calls: 3 },
+          );
+          expect(warnings).toEqual([[], [OFF_BY_VERSION], [OFF_BY_VERSION]]);
+          expect(results).toHaveLength(9);
+        });
+      },
+    );
+
+    it('warns on every phased command when scoped by phases if the command has no create-operations hook', async () => {
+      const { warnings } = await startPhasedCommands(
+        { supportedRushVersions: ['5.181.0'], phases: ['_phase:test'] },
+        '5.182.1',
+        [['_phase:build']],
+        { name: 'none' },
+      );
+      expect(warnings).toEqual([[OFF_BY_VERSION]]);
     });
   });
 });
