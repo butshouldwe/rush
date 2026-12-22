@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type * as Fallow from 'fallow/types';
@@ -245,6 +245,12 @@ export interface ProcessUsage extends ProcessEntry {
 /** Reads every process's state and CPU time, or returns undefined when it cannot. */
 export type UsageLister = () => ProcessUsage[] | undefined;
 
+/** Asynchronous non-blocking process-table reader used by the shared pool monitor. */
+export type AsyncUsageLister = () =>
+  | Promise<ProcessUsage[] | undefined>
+  | ProcessUsage[]
+  | undefined;
+
 /** `ps`'s CPU time in seconds: `[DD-]HH:MM:SS` from procps-ng, `MMM:SS.cc` from macOS. */
 export function parseCpuTime(text: string): number | undefined {
   const match = /^(?:(\d+)-)?(\d+(?::\d+)*(?:\.\d+)?)$/.exec(text.trim());
@@ -252,6 +258,33 @@ export function parseCpuTime(text: string): number | undefined {
   const days = match[1] === undefined ? 0 : Number(match[1]);
   const clock = match[2]!.split(':').reduce((total, field) => total * 60 + Number(field), 0);
   return days * 86_400 + clock;
+}
+
+/** Parse one `/proc/<pid>/stat` record on Linux (`(<comm>)` may contain spaces or parentheses). */
+export function parseLinuxProcStat(statLine: string, clkTck = 100): ProcessUsage | undefined {
+  const open = statLine.indexOf('(');
+  const close = statLine.lastIndexOf(')');
+  if (open <= 0 || close <= open || close + 2 >= statLine.length) return undefined;
+  const pid = Number(statLine.slice(0, open).trim());
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  const fields = statLine
+    .slice(close + 2)
+    .trim()
+    .split(/\s+/);
+  const state = fields[0];
+  const ppid = Number(fields[1]);
+  const utime = Number(fields[11]);
+  const stime = Number(fields[12]);
+  if (
+    !state ||
+    !Number.isInteger(ppid) ||
+    ppid < 0 ||
+    !Number.isFinite(utime) ||
+    !Number.isFinite(stime)
+  ) {
+    return undefined;
+  }
+  return { pid, ppid, state, cpuSeconds: (utime + stime) / clkTck };
 }
 
 /** Parse the output of `ps -A -o pid= -o ppid= -o state= -o time=`. A line that does not have
@@ -268,8 +301,7 @@ export function parseProcessUsage(text: string): ProcessUsage[] {
   return entries;
 }
 
-/** The default {@link UsageLister} (POSIX). macOS and procps-ng `ps` both read `state` (procps
- * prints one letter, macOS more) and `time` (user and system CPU time). */
+/** The default synchronous {@link UsageLister} (POSIX), kept for synchronous callers of {@link treeActivity}. */
 function listUsage(): ProcessUsage[] | undefined {
   const result = spawnSync(
     'ps',
@@ -284,6 +316,65 @@ function listUsage(): ProcessUsage[] | undefined {
   return parseProcessUsage(result.stdout);
 }
 
+function listUsageViaPsAsync(): Promise<ProcessUsage[] | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      'ps',
+      ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'state=', '-o', 'time='],
+      { encoding: 'utf8', timeout: 5_000, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout) => {
+        if (error) {
+          resolve(undefined);
+          return;
+        }
+        resolve(parseProcessUsage(stdout));
+      },
+    );
+  });
+}
+
+/** Non-blocking process-table snapshot: reads `/proc` asynchronously on Linux, else async `ps`. */
+export async function listUsageAsync(): Promise<ProcessUsage[] | undefined> {
+  if (process.platform === 'linux') {
+    try {
+      const names = await fs.promises.readdir('/proc');
+      const pids = names.filter((name) => /^\d+$/.test(name));
+      const stats = await Promise.all(
+        pids.map(async (pid) => {
+          try {
+            return parseLinuxProcStat(await fs.promises.readFile(`/proc/${pid}/stat`, 'utf8'));
+          } catch {
+            return undefined;
+          }
+        }),
+      );
+      const entries = stats.filter((entry): entry is ProcessUsage => entry !== undefined);
+      if (entries.length > 0) return entries;
+    } catch {
+      // Fall back to async ps if /proc is unavailable.
+    }
+  }
+  return listUsageViaPsAsync();
+}
+
+/** Indexed snapshot of one process-table read, shared across all active pooled workers. */
+export interface ProcessSnapshot {
+  readonly byPid: ReadonlyMap<number, ProcessUsage>;
+  readonly children: ReadonlyMap<number, readonly number[]>;
+}
+
+export function buildProcessSnapshot(table: readonly ProcessUsage[]): ProcessSnapshot {
+  const byPid = new Map<number, ProcessUsage>();
+  const children = new Map<number, number[]>();
+  for (const entry of table) {
+    byPid.set(entry.pid, entry);
+    const list = children.get(entry.ppid);
+    if (list) list.push(entry.pid);
+    else children.set(entry.ppid, [entry.pid]);
+  }
+  return { byPid, children };
+}
+
 /** What a process tree is doing at one moment. */
 export interface TreeActivity {
   /** Its live processes. */
@@ -295,17 +386,29 @@ export interface TreeActivity {
   busy: boolean;
 }
 
-/** The activity of `rootPid` and every process it started, from one snapshot of the process
- * table. Exited processes not yet reaped are left out. Undefined when the table cannot be read or
- * has no `rootPid`. */
-export function treeActivity(
+export function treeActivityFromSnapshot(
+  snapshot: ProcessSnapshot,
   rootPid: number,
-  list: UsageLister = listUsage,
 ): TreeActivity | undefined {
-  const table = list();
-  if (!table?.some((entry) => entry.pid === rootPid)) return undefined;
-  const tree = new Set([rootPid, ...descendantPids(rootPid, () => table)]);
-  const live = table.filter((entry) => tree.has(entry.pid) && !entry.state.startsWith('Z'));
+  const root = snapshot.byPid.get(rootPid);
+  if (!root) return undefined;
+  const seen = new Set<number>([rootPid]);
+  const treePids: number[] = [rootPid];
+  let cursor = 0;
+  while (cursor < treePids.length) {
+    const parent = treePids[cursor++]!;
+    for (const childPid of snapshot.children.get(parent) ?? []) {
+      if (!seen.has(childPid)) {
+        seen.add(childPid);
+        treePids.push(childPid);
+      }
+    }
+  }
+  const live: ProcessUsage[] = [];
+  for (const pid of treePids) {
+    const entry = snapshot.byPid.get(pid);
+    if (entry && !entry.state.startsWith('Z')) live.push(entry);
+  }
   return {
     pids: live.map((entry) => entry.pid),
     fingerprint: live
@@ -314,6 +417,18 @@ export function treeActivity(
       .join(' '),
     busy: live.some((entry) => /^[RDU]/.test(entry.state)),
   };
+}
+
+/** The activity of `rootPid` and every process it started, from one snapshot of the process
+ * table. Exited processes not yet reaped are left out. Undefined when the table cannot be read or
+ * has no `rootPid`. */
+export function treeActivity(
+  rootPid: number,
+  list: UsageLister = listUsage,
+): TreeActivity | undefined {
+  const table = list();
+  if (!table) return undefined;
+  return treeActivityFromSnapshot(buildProcessSnapshot(table), rootPid);
 }
 
 /**
@@ -376,10 +491,127 @@ function sendSignal(pid: number, sig: NodeJS.Signals): void {
   }
 }
 
+export function defaultPollMs(stallMs: number): number {
+  return Math.min(10_000, Math.max(250, Math.floor(stallMs / 10)));
+}
+
+export interface ProcessMonitor {
+  register(entry: {
+    pid: number;
+    stallMs: number;
+    openFiles?: OpenFileLister;
+    onStall: () => void;
+  }): () => void;
+}
+
+interface MonitoredEntry {
+  readonly id: number;
+  readonly pid: number;
+  readonly stallMs: number;
+  readonly openFiles: OpenFileLister;
+  readonly quietFor: ReturnType<typeof stallTracker>;
+  readonly onStall: () => void;
+}
+
+/**
+ * One shared process-table monitor across concurrent workers: snapshots the process table once
+ * per `pollMs` asynchronously instead of spawning `concurrency` synchronous `ps -A` calls on the
+ * Node event loop.
+ */
+export function createProcessMonitor(options: {
+  pollMs: number;
+  usage?: AsyncUsageLister;
+  onEmpty?: () => void;
+}): ProcessMonitor {
+  const entries = new Map<number, MonitoredEntry>();
+  const usage = options.usage ?? listUsageAsync;
+  let nextId = 1;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let inFlight = false;
+
+  const stopIfEmpty = (): void => {
+    if (entries.size > 0) return;
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    options.onEmpty?.();
+  };
+
+  const tick = async (): Promise<void> => {
+    if (inFlight || entries.size === 0) return;
+    inFlight = true;
+    try {
+      const table = await usage();
+      if (entries.size === 0) return;
+      const now = Date.now();
+      const snapshot = table ? buildProcessSnapshot(table) : undefined;
+      for (const entry of Array.from(entries.values())) {
+        if (!entries.has(entry.id)) continue;
+        const activity = snapshot ? treeActivityFromSnapshot(snapshot, entry.pid) : undefined;
+        if (entry.quietFor(activity, now) < entry.stallMs || !activity) continue;
+        // Waiting for fallow's worktree lock, or holding it: not a stall. Unreadable: not judged.
+        if (waitsOnFallowLock(activity.pids, entry.openFiles) !== false) continue;
+        entries.delete(entry.id);
+        entry.onStall();
+      }
+    } finally {
+      inFlight = false;
+      stopIfEmpty();
+    }
+  };
+
+  return {
+    register({ pid, stallMs, openFiles = listOpenFiles, onStall }) {
+      const id = nextId++;
+      entries.set(id, {
+        id,
+        pid,
+        stallMs,
+        openFiles,
+        quietFor: stallTracker(),
+        onStall,
+      });
+      if (timer === undefined) {
+        timer = setInterval(() => {
+          void tick();
+        }, options.pollMs);
+      }
+      return () => {
+        entries.delete(id);
+        stopIfEmpty();
+      };
+    },
+  };
+}
+
+const sharedMonitors = new WeakMap<AsyncUsageLister, Map<number, ProcessMonitor>>();
+
+function acquireSharedMonitor(usage: AsyncUsageLister, pollMs: number): ProcessMonitor {
+  let byPoll = sharedMonitors.get(usage);
+  if (!byPoll) {
+    byPoll = new Map();
+    sharedMonitors.set(usage, byPoll);
+  }
+  let monitor = byPoll.get(pollMs);
+  if (!monitor) {
+    monitor = createProcessMonitor({
+      pollMs,
+      usage,
+      onEmpty: () => {
+        byPoll?.delete(pollMs);
+      },
+    });
+    byPoll.set(pollMs, monitor);
+  }
+  return monitor;
+}
+
 /** The default {@link AsyncProcessRunner}: spawn the binary directly, collect
  * stdout up to {@link MAX_BUFFER}, and at its deadline, or once `watch` finds
  * it stalled, kill the child and every process it started
- * ({@link killProcessTree}). */
+ * ({@link killProcessTree}). Concurrent runs sharing a poll interval and usage
+ * reader multiplex onto one shared {@link ProcessMonitor}. */
 export function runProcessAsync(
   command: string,
   args: string[],
@@ -412,23 +644,20 @@ export function runProcessAsync(
     }, timeoutMs);
     let stalled = false;
     const pid = child.pid;
-    let poll: ReturnType<typeof setInterval> | undefined;
+    let unregisterWatch: (() => void) | undefined;
     if (watch && pid !== undefined && process.platform !== 'win32') {
-      const quietFor = stallTracker();
-      const usage = watch.usage ?? listUsage;
-      const openFiles = watch.openFiles ?? listOpenFiles;
-      poll = setInterval(
-        () => {
+      const pollMs = watch.pollMs ?? defaultPollMs(watch.stallMs);
+      const monitor = acquireSharedMonitor(watch.usage ?? listUsageAsync, pollMs);
+      unregisterWatch = monitor.register({
+        pid,
+        stallMs: watch.stallMs,
+        openFiles: watch.openFiles,
+        onStall: () => {
           if (killed) return;
-          const activity = treeActivity(pid, usage);
-          if (quietFor(activity, Date.now()) < watch.stallMs || !activity) return;
-          // Waiting for fallow's worktree lock, or holding it: not a stall. Unreadable: not judged.
-          if (waitsOnFallowLock(activity.pids, openFiles) !== false) return;
           stalled = true;
           kill();
         },
-        watch.pollMs ?? Math.min(10_000, Math.max(250, Math.floor(watch.stallMs / 10))),
-      );
+      });
     }
     child.stdout.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.length;
@@ -448,7 +677,7 @@ export function runProcessAsync(
     });
     child.on('close', (status, signal) => {
       clearTimeout(timer);
-      clearInterval(poll);
+      unregisterWatch?.();
       resolve({
         status,
         signal,
@@ -950,20 +1179,49 @@ export function baseScope(
   selected: readonly RushProject[],
   files: readonly string[],
 ): BaseScope {
+  if (files.length === 0) {
+    return { changedFiles: 0, projectPasses: [], unclaimedFiles: [] };
+  }
   const realRoot = fs.realpathSync(repo.rushJsonFolder);
-  const folders = repo.projects.map((project) => ({
-    name: project.packageName,
-    folders: projectFolders(repo, realRoot, project),
-  }));
+  const byFolder = new Map<string, string[]>();
+  let maxSegments = 0;
+  let rootProjects: string[] | undefined;
+  for (const project of repo.projects) {
+    for (const folder of projectFolders(repo, realRoot, project)) {
+      if (folder === '.' || folder === '') {
+        rootProjects ??= [];
+        rootProjects.push(project.packageName);
+        continue;
+      }
+      const list = byFolder.get(folder);
+      if (list) list.push(project.packageName);
+      else byFolder.set(folder, [project.packageName]);
+      let segs = 1;
+      for (let i = 0; i < folder.length; i++) if (folder.charCodeAt(i) === 47) segs += 1;
+      if (segs > maxSegments) maxSegments = segs;
+    }
+  }
   const touched = new Set<string>();
   const unclaimedFiles: string[] = [];
   for (const file of files) {
     let claimed = false;
-    for (const { name, folders: under } of folders) {
-      if (under.some((folder) => file === folder || file.startsWith(`${folder}/`))) {
-        touched.add(name);
+    if (rootProjects) {
+      claimed = true;
+      for (const name of rootProjects) touched.add(name);
+    }
+    let cursor = 0;
+    let segs = 0;
+    while (segs < maxSegments && cursor <= file.length) {
+      const slash = file.indexOf('/', cursor);
+      const end = slash === -1 ? file.length : slash;
+      segs += 1;
+      const names = byFolder.get(file.slice(0, end));
+      if (names) {
         claimed = true;
+        for (const name of names) touched.add(name);
       }
+      if (slash === -1) break;
+      cursor = slash + 1;
     }
     if (!claimed) unclaimedFiles.push(file);
   }
@@ -1032,8 +1290,11 @@ function listSome(names: string[], max = 15): string {
     : `${names.slice(0, max).join(', ')}, … (${names.length - max} more)`;
 }
 
-function containedProjectDir(repoDir: string, project: RushRepo['projects'][number]): string {
-  const realRepo = fs.realpathSync(repoDir);
+function containedProjectDir(
+  repoDir: string,
+  project: RushRepo['projects'][number],
+  realRepo = fs.realpathSync(repoDir),
+): string {
   const candidate = path.resolve(repoDir, project.projectFolder);
   let realProject: string;
   try {
@@ -1062,17 +1323,17 @@ function selectProjects(
 ): { narrowed: boolean; selected: RushRepo['projects'] } {
   const narrowed = options.projects !== undefined && options.projects.length > 0;
   if (options.projects) {
+    const known = new Set(repo.projects.map((p) => p.packageName));
     for (const name of options.projects) {
-      if (!repo.projects.some((p) => p.packageName === name)) {
+      if (!known.has(name)) {
         throw new Error(
           `--project "${name}" is not a Rush project (known: ${listSome(repo.projects.map((p) => p.packageName))})`,
         );
       }
     }
   }
-  const selected = narrowed
-    ? repo.projects.filter((p) => options.projects!.includes(p.packageName))
-    : repo.projects;
+  const wanted = narrowed ? new Set(options.projects) : undefined;
+  const selected = wanted ? repo.projects.filter((p) => wanted.has(p.packageName)) : repo.projects;
   return { narrowed, selected };
 }
 
@@ -1085,18 +1346,18 @@ const DEPENDENCY_FIELDS = [
   'peerDependencies',
 ] as const;
 
-/** The projects whose package.json declares no dependency in any field. A package.json that
+/** The scanned projects whose package.json declares no dependency in any field. A package.json that
  * cannot be read or parsed counts as declaring some, so its diagnostics are kept. */
-function projectsWithoutDependencies(repo: RushRepo): Set<string> {
+function projectsWithoutDependencies(
+  rushJsonFolder: string,
+  projects: readonly RushProject[],
+): Set<string> {
   const names = new Set<string>();
-  for (const project of repo.projects) {
+  for (const project of projects) {
     let manifest: unknown;
     try {
       manifest = JSON.parse(
-        fs.readFileSync(
-          path.join(repo.rushJsonFolder, project.projectFolder, 'package.json'),
-          'utf8',
-        ),
+        fs.readFileSync(path.join(rushJsonFolder, project.projectFolder, 'package.json'), 'utf8'),
       );
     } catch {
       continue;
@@ -1125,6 +1386,7 @@ function finishRollup(
   },
 ): Rollup {
   const { base } = passes.plan;
+  const scannedProjects = repo.projects.filter((p) => passes.projectPasses.has(p.packageName));
   const rollup = buildRollup({
     fallowVersion: fallowVersion(),
     gitSha: passes.gitSha,
@@ -1135,7 +1397,7 @@ function finishRollup(
     rootPass: passes.rootPass,
     projectPasses: passes.projectPasses,
     rootFiles: passes.rootFiles,
-    projectsWithoutDependencies: projectsWithoutDependencies(repo),
+    projectsWithoutDependencies: projectsWithoutDependencies(repo.rushJsonFolder, scannedProjects),
   });
 
   if (narrowed) {
@@ -1143,7 +1405,8 @@ function finishRollup(
     // Monorepo-wide sections (dupes, health, rushPlumbing, unattributed) are
     // not project-attributed and stay as computed — projectsFilter marks the
     // document as a partial view.
-    rollup.projects = rollup.projects.filter((p) => options.projects!.includes(p.project));
+    const wanted = new Set(options.projects);
+    rollup.projects = rollup.projects.filter((p) => wanted.has(p.project));
     const aggregate = aggregateFindings(rollup.projects.flatMap((p) => p.findings));
     rollup.monorepo.totalFindings = aggregate.totalFindings;
     rollup.monorepo.byType = aggregate.byType;
@@ -1192,8 +1455,10 @@ export function scan(
   const rootPass = runRootPass(exec, repo.rushJsonFolder, plan);
 
   const projectPasses = new Map<string, FallowDeadCodeOutput>();
-  for (const project of passProjects(selected, scope)) {
-    const projectDir = containedProjectDir(repo.rushJsonFolder, project);
+  const toRun = passProjects(selected, scope);
+  const realRepo = toRun.length > 0 ? fs.realpathSync(repo.rushJsonFolder) : undefined;
+  for (const project of toRun) {
+    const projectDir = containedProjectDir(repo.rushJsonFolder, project, realRepo);
     projectPasses.set(
       project.packageName,
       runProjectPass(exec, projectDir, project.packageName, plan),
@@ -1341,9 +1606,21 @@ export async function scanPooled(
   pool: PoolOptions = {},
 ): Promise<Rollup> {
   const { narrowed, selected: all } = selectProjects(repo, options);
-  const dirs = new Map(
-    all.map((project) => [project.packageName, containedProjectDir(repo.rushJsonFolder, project)]),
-  );
+  const realRepo = fs.realpathSync(repo.rushJsonFolder);
+  const dirs = new Map<string, string>();
+  const resolveDirs = (projects: readonly RushProject[]): void => {
+    for (const project of projects) {
+      if (!dirs.has(project.packageName)) {
+        dirs.set(project.packageName, containedProjectDir(repo.rushJsonFolder, project, realRepo));
+      }
+    }
+  };
+  // When --project is set (or no --base narrows the list later), verify the selected project
+  // directories up front before spawning the root pass; on --base without --project, wait until
+  // baseScope picks the touched projects so untouched projects are not stat'ed.
+  if (narrowed || options.base === undefined) {
+    resolveDirs(all);
+  }
   const gitExec = pool.gitExec ?? runProcess;
   const clock = pool.clock ?? (() => performance.now());
   // Each step tells onTiming how long it took when it ends, whether or not it throws.
@@ -1460,24 +1737,23 @@ export async function scanPooled(
       : undefined;
     const chosen = passProjects(all, scope);
     selected = chosen;
-    const projectDirs = chosen.map((project) => dirs.get(project.packageName)!);
+    resolveDirs(chosen);
     outputs = await timed(
       'project-passes',
       () =>
-        runPool(chosen, concurrency, async (project) => {
-          const index = chosen.indexOf(project);
-          return checkProjectPass(
+        runPool(chosen, concurrency, async (project) =>
+          checkProjectPass(
             await run(
               [...projectPassArgs(plan), ...POOLED_PROJECT_ARGS],
-              projectDirs[index]!,
+              dirs.get(project.packageName)!,
               projectPassKind(plan),
               'project-pass',
               project.packageName,
             ),
             plan,
             project.packageName,
-          );
-        }),
+          ),
+        ),
       () => ({
         passes: chosen.length,
         concurrency: Math.min(concurrency, chosen.length),

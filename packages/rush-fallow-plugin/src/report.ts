@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { splitDetail } from './detail.js';
 import type { Finding, PassAccounting, Rollup } from './types.js';
 
@@ -56,7 +56,12 @@ export function projectFileBase(projectName: string): string {
   if (base.length === 0 || base === '.' || base.includes('..') || path.isAbsolute(base)) {
     throw new Error(`project name "${projectName}" cannot be used as a report file name`);
   }
-  return base;
+  // Preserve the historical flattening for already-unambiguous names. A
+  // literal "__" is the only input shape that can alias that separator
+  // encoding, so suffix just those names with their original-key digest.
+  return projectName.includes('__')
+    ? `${base}--${createHash('sha256').update(projectName).digest('hex').slice(0, 16)}`
+    : base;
 }
 
 /** A detail's template prose as text and each repository value as a code

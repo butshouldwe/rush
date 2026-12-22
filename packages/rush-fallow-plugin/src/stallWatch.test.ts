@@ -8,7 +8,9 @@ import { FallowRushError } from './errors.js';
 import {
   FALLOW_WORKTREE_LOCK,
   listOpenFiles,
+  listUsageAsync,
   parseCpuTime,
+  parseLinuxProcStat,
   parseProcessUsage,
   runProcessAsync,
   scanPooled,
@@ -60,6 +62,20 @@ describe('parseProcessUsage', () => {
       { pid: 1, ppid: 0, state: 'Ss', cpuSeconds: 108 * 60 + 2.37 },
       { pid: 542, ppid: 1, state: 'R', cpuSeconds: 7 },
     ]);
+  });
+});
+
+describe('parseLinuxProcStat', () => {
+  it('parses /proc/<pid>/stat records including commands with spaces and nested parentheses', () => {
+    const stat =
+      '4242 (my (weird) worker) R 1000 1000 1000 0 -1 4194304 10 0 0 0 150 25 0 0 20 0 4 0 999 0 0';
+    expect(parseLinuxProcStat(stat, 100)).toEqual({
+      pid: 4242,
+      ppid: 1000,
+      state: 'R',
+      cpuSeconds: 1.75,
+    });
+    expect(parseLinuxProcStat('malformed')).toBeUndefined();
   });
 });
 
@@ -264,6 +280,38 @@ describe.skipIf(process.platform === 'win32')(
       }
       expect(waitsOnFallowLock([process.pid])).toBe(false);
     });
+
+    it('multiplexes concurrent watched workers onto one shared process-table snapshot per tick', async () => {
+      let tableReads = 0;
+      const sharedUsage: UsageLister = () => {
+        tableReads += 1;
+        const listed = spawnSync(
+          'ps',
+          ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'state=', '-o', 'time='],
+          { encoding: 'utf8' },
+        );
+        return parseProcessUsage(listed.stdout);
+      };
+      const workerCount = 12;
+      const results = await Promise.all(
+        Array.from({ length: workerCount }, () =>
+          runProcessAsync('/bin/sh', ['-c', 'sleep 0.65; echo ok'], os.tmpdir(), 10_000, {
+            stallMs: 5_000,
+            pollMs: 250,
+            usage: sharedUsage,
+          }),
+        ),
+      );
+      expect(results.every((r) => r.status === 0 && r.stdout.trim() === 'ok')).toBe(true);
+      // 12 workers over ~650 ms at 250 ms pollMs share ~2-3 ticks total, never 12 * 2 = 24 reads.
+      expect(tableReads).toBeGreaterThanOrEqual(1);
+      expect(tableReads).toBeLessThanOrEqual(5);
+    });
+
+    it('reads the async process table without blocking and includes the current process', async () => {
+      const entries = await listUsageAsync();
+      expect(entries?.some((entry) => entry.pid === process.pid)).toBe(true);
+    });
   },
 );
 
@@ -375,5 +423,37 @@ describe('scanPooled: a stalled run is started once more', () => {
     const exec = vi.fn<AsyncProcessRunner>(async (_command, args) => answer(args));
     await scanPooled(oneProjectRepo(), {}, { exec, gitExec, engine: STUB_ENGINE, stallMs: 0 });
     expect(exec.mock.calls.every((call) => call[4] === undefined)).toBe(true);
+  });
+
+  it('reads package.json and resolves project directories only for selected projects on --project', async () => {
+    const root = realTmpDir('fallow-scoped-io-');
+    tmpDirs.push(root);
+    const projects = [0, 1, 2, 3].map((i) => {
+      const folder = `projects/p${i}`;
+      const abs = path.join(root, folder);
+      fs.mkdirSync(abs, { recursive: true });
+      fs.writeFileSync(path.join(abs, 'package.json'), JSON.stringify({ name: `p${i}` }));
+      return { packageName: `p${i}`, projectFolder: folder };
+    });
+    // Remove p3's folder on disk: an unscoped scan would fail on containedProjectDir('p3'),
+    // proving a --project p0 scan never resolves or reads untouched sibling projects.
+    fs.rmSync(path.join(root, 'projects/p3'), { recursive: true, force: true });
+    const repo: RushRepo = { rushJsonFolder: root, projects } as RushRepo;
+    const readSpy = vi.spyOn(fs, 'readFileSync');
+    try {
+      const exec = vi.fn<AsyncProcessRunner>(async (_command, args) => answer(args));
+      const rollup = await scanPooled(
+        repo,
+        { projects: ['p0'] },
+        { exec, gitExec, engine: STUB_ENGINE, stallMs: 0 },
+      );
+      expect(rollup.projects.map((p) => p.project)).toEqual(['p0']);
+      const manifestReads = readSpy.mock.calls
+        .map((call) => String(call[0]))
+        .filter((file) => file.startsWith(root) && file.endsWith('/package.json'));
+      expect(manifestReads).toEqual([path.join(root, 'projects/p0/package.json')]);
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 });
