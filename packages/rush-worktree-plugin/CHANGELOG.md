@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-worktree-plugin
 
-This log was last generated on Fri, 18 Dec 2026 18:45:57 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 02:57:34 GMT and should not be manually modified.
+
+## 0.11.0
+Tue, 22 Dec 2026 02:57:34 GMT
+
+### Minor changes
+
+- Hydrate `node_modules` directories via kernel `/bin/cp -cR` directory `clonefile` on macOS APFS and `cp --reflink=auto -a` on Linux with `Dirent`-based symlink rebasing and JS fallback (`WT-1`), accept per-OS `{ darwin, linux, win32 }` maps in `share.pnpmStore` and `share.buildCache` (`WT-2`), and memoize `treeInHistory` `git log` scans, bulk-read `git config --get-regexp`, and bound async concurrency in `listWorktreesAsync` (`WT-3`).
 
 ## 0.10.0
 Fri, 18 Dec 2026 18:45:57 GMT

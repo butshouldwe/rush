@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-cache-key-plugin
 
-This log was last generated on Fri, 18 Dec 2026 17:43:33 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 02:57:34 GMT and should not be manually modified.
+
+## 0.1.1
+Tue, 22 Dec 2026 02:57:34 GMT
+
+### Patches
+
+- Record `cacheable` and `cacheDisabled` booleans alongside `stateHash` and `cacheEntryId` when the build cache is enabled (following Rush's `runner.cacheable` and `RushProjectConfiguration.getCacheDisabledReason` over `inputsSnapshot`), so telemetry queries can separate real cache misses from operations whose caching was disabled by configuration; and add optional `phases` scoping with phase-scoped `Off:` diagnostic parity with `rush-operation-priority-plugin`.
 
 ## 0.1.0
 Fri, 18 Dec 2026 17:43:33 GMT
