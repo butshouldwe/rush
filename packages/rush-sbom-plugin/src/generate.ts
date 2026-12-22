@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { CdxBom, DeployScenario, ExtractorMetadata, RushRepo } from './types.js';
 import { packageManagerRefusal } from './rushRepo.js';
-import { deploymentSubspace, readWorkspaceLockfile, rushWorkspaceRoot } from './lockfile.js';
+import {
+  deploymentSubspace,
+  readWorkspaceLockfile,
+  rushWorkspaceRoot,
+  type WorkspaceLockfile,
+} from './lockfile.js';
 import {
   buildLockfileBom,
   missingShippedProjects,
@@ -417,7 +422,9 @@ function deployedPackageInventory(
     // peer resolution (`name@version_peer...`). Each already matched its path.
     const key = packageKey(pkg.name, version);
     inventory.add(key);
-    rootsByKey.set(key, [...(rootsByKey.get(key) ?? []), root]);
+    let list = rootsByKey.get(key);
+    if (!list) rootsByKey.set(key, (list = []));
+    list.push(root);
   }
   return { keys: inventory, rootsByKey };
 }
@@ -526,6 +533,17 @@ function verifyDeployedDependencyInventory(
   );
 }
 
+export interface GenerateSbomOptions {
+  suppliers?: SupplierConfig;
+  /**
+   * Optional per-run cache of parsed workspace lockfiles, keyed by subspace
+   * name (`""` when the repository does not use Rush subspaces). Allows
+   * multi-scenario `runSbom` invocations to parse and validate each lockfile
+   * once and reuse its memoized snapshot graphs across scenarios.
+   */
+  lockfiles?: Map<string, WorkspaceLockfile>;
+}
+
 /**
  * Generate the SBOM of one deployment: what the deploy folder holds,
  * described from the workspace lockfile.
@@ -544,7 +562,7 @@ export function generateSbom(
   scenario: DeployScenario,
   targetFolder: string,
   meta: ExtractorMetadata,
-  options: { suppliers?: SupplierConfig } = {},
+  options: GenerateSbomOptions = {},
 ): GenerateOutcome {
   const refusal = packageManagerRefusal(repo);
   if (refusal) throw new Error(refusal);
@@ -579,7 +597,12 @@ export function generateSbom(
     projects.map((project) => project.name),
   );
   const deployed = inventory.keys;
-  const lockfile = readWorkspaceLockfile(repo, subspace);
+  const lockfileKey = subspace ?? '';
+  let lockfile = options.lockfiles?.get(lockfileKey);
+  if (!lockfile) {
+    lockfile = readWorkspaceLockfile(repo, subspace);
+    options.lockfiles?.set(lockfileKey, lockfile);
+  }
   const {
     bom: closure,
     skippedOptional,

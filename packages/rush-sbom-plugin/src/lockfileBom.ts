@@ -249,15 +249,22 @@ export function describeRegistryPackage(
   };
 }
 
+const dependencyPathsCache = new WeakMap<WorkspaceLockfile, Map<string, string[]>>();
+
 /** Every dependency path `snapshots` keys, by the `name@version` it installs. */
 export function dependencyPathsByKey(lockfile: WorkspaceLockfile): Map<string, string[]> {
+  const cached = dependencyPathsCache.get(lockfile);
+  if (cached) return cached;
   const byKey = new Map<string, string[]>();
   for (const dependencyPath of Object.keys(lockfile.snapshots)) {
     const parts = splitPackageKey(packageKeyOf(dependencyPath));
     if (!parts) continue;
     const key = packageKey(parts.name, parts.version);
-    byKey.set(key, [...(byKey.get(key) ?? []), dependencyPath]);
+    let list = byKey.get(key);
+    if (!list) byKey.set(key, (list = []));
+    list.push(dependencyPath);
   }
+  dependencyPathsCache.set(lockfile, byKey);
   return byKey;
 }
 
@@ -398,8 +405,8 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
       reach(edge, { importer: project.importerId, parent: project.importerId, alias: edge.alias });
     }
   }
-  while (queue.length > 0) {
-    const dependencyPath = queue.shift()!;
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const dependencyPath = queue[cursor]!;
     const from = reached.get(dependencyPath)!;
     const snapshot = Object.hasOwn(lockfile.snapshots, dependencyPath)
       ? lockfile.snapshots[dependencyPath]
@@ -438,8 +445,8 @@ export function buildLockfileBom(input: LockfileBomInput): LockfileBom {
     requiredQueue.push(edge.target);
   };
   for (const edges of importerEdges.values()) edges.forEach(markRequired);
-  while (requiredQueue.length > 0) {
-    snapshotEdges.get(requiredQueue.shift()!)!.forEach(markRequired);
+  for (let cursor = 0; cursor < requiredQueue.length; cursor++) {
+    snapshotEdges.get(requiredQueue[cursor]!)!.forEach(markRequired);
   }
 
   // One node per name@version.

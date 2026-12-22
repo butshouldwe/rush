@@ -4,7 +4,7 @@ import { JSON_SCHEMA, loadAll } from 'js-yaml';
 import { z } from 'zod';
 import { parseJsonc } from './jsonc.js';
 import { compareOrdinal } from './order.js';
-import type { RushRepo } from './types.js';
+import type { RushProject, RushRepo } from './types.js';
 
 /** The only `lockfileVersion` the reader accepts. pnpm 10.30.3, 11.11.0 and
  * 12.6.0 all write it (`src/__fixtures__/lockfiles/`). */
@@ -136,14 +136,22 @@ function subspacesFile(repo: RushRepo): string {
   return path.join(repo.rushJsonFolder, 'common', 'config', 'rush', 'subspaces.json');
 }
 
+const subspacesCache = new WeakMap<RushRepo, ReadonlySet<string> | null>();
+const projectsByNameCache = new WeakMap<RushRepo, Map<string, RushProject>>();
+
 /**
  * The repo's Rush subspaces, or undefined when the feature is off: no
  * `common/config/rush/subspaces.json`, or one whose `subspacesEnabled` is not
  * true. Rush always adds the `default` subspace to the declared names.
  */
 export function rushSubspaceNames(repo: RushRepo): ReadonlySet<string> | undefined {
+  const cached = subspacesCache.get(repo);
+  if (cached !== undefined) return cached ?? undefined;
   const file = subspacesFile(repo);
-  if (!fs.existsSync(file)) return undefined;
+  if (!fs.existsSync(file)) {
+    subspacesCache.set(repo, null);
+    return undefined;
+  }
   let parsed: z.infer<typeof subspacesSchema>;
   try {
     parsed = subspacesSchema.parse(parseJsonc(fs.readFileSync(file, 'utf8')));
@@ -152,8 +160,13 @@ export function rushSubspaceNames(repo: RushRepo): ReadonlySet<string> | undefin
       cause: err,
     });
   }
-  if (parsed.subspacesEnabled !== true) return undefined;
-  return new Set([...(parsed.subspaceNames ?? []), DEFAULT_SUBSPACE]);
+  if (parsed.subspacesEnabled !== true) {
+    subspacesCache.set(repo, null);
+    return undefined;
+  }
+  const names = new Set([...(parsed.subspaceNames ?? []), DEFAULT_SUBSPACE]);
+  subspacesCache.set(repo, names);
+  return names;
 }
 
 /**
@@ -174,9 +187,14 @@ export function deploymentSubspace(
 ): string | undefined {
   const subspaces = rushSubspaceNames(repo);
   if (!subspaces) return undefined;
+  let projectByName = projectsByNameCache.get(repo);
+  if (!projectByName) {
+    projectByName = new Map(repo.projects.map((p) => [p.packageName, p]));
+    projectsByNameCache.set(repo, projectByName);
+  }
   const projectsBySubspace = new Map<string, string[]>();
   for (const name of shippedProjects) {
-    const project = repo.projects.find((candidate) => candidate.packageName === name);
+    const project = projectByName.get(name);
     // A shipped project rush.json does not list is reported when it is bound
     // to its importer; it has no subspace to contribute here.
     if (!project) continue;
@@ -188,7 +206,9 @@ export function deploymentSubspace(
           `${subspacesFile(repo)} does not declare`,
       );
     }
-    projectsBySubspace.set(subspace, [...(projectsBySubspace.get(subspace) ?? []), name]);
+    let list = projectsBySubspace.get(subspace);
+    if (!list) projectsBySubspace.set(subspace, (list = []));
+    list.push(name);
   }
   if (projectsBySubspace.size > 1) {
     const listed = [...projectsBySubspace]

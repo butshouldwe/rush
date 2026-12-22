@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Parse and Zod-validate each workspace `pnpm-lock.yaml` once per `runSbom` invocation instead of once per deploy scenario, sharing the `WorkspaceLockfile` and its memoized `dependencyPathsByKey` and snapshot edge graphs across scenarios; and replace `queue.shift()` and array-spread map inserts in `buildLockfileBom`, `unbound` and `generate` with cursor queues and in-place `.push()`.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-sbom-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-sbom-plugin",
+  "email": "chief@butshouldwe.com"
+}

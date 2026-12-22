@@ -489,4 +489,41 @@ describe('runSbom top-level throw classification: UsageError (exit 2) vs plain E
       expect((err as Error).message).toContain('deploy-bad.json');
     }
   });
+
+  // Failure class: multi-scenario `rush sbom` re-reads, YAML-parses and Zod-validates the entire
+  // workspace `pnpm-lock.yaml` once per scenario instead of reusing the parsed lockfile.
+  it('reads and parses pnpm-lock.yaml once across multiple deploy scenarios (SB-1)', () => {
+    const apps = ['app-a', 'app-b', 'app-c', 'app-d'];
+    const repoDir = writePnpmRepo(apps);
+    for (const app of apps) {
+      fs.writeFileSync(
+        path.join(repoDir, 'common', 'config', 'rush', `deploy-${app}.json`),
+        JSON.stringify({
+          deploymentProjectNames: [app],
+          targetFolder: `common/deploy-${app}`,
+        }),
+      );
+      writeDeployOutput(repoDir, `deploy-${app}`, app);
+    }
+    let lockfileReads = 0;
+    const origReadFileSync = fs.readFileSync;
+    const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(function (
+      file,
+      ...rest
+    ): ReturnType<typeof fs.readFileSync> {
+      if (typeof file === 'string' && file.endsWith('pnpm-lock.yaml')) lockfileReads++;
+      return Reflect.apply(origReadFileSync, fs, [file, ...rest]) as ReturnType<
+        typeof fs.readFileSync
+      >;
+    });
+    try {
+      const run = runSbom({ cwd: repoDir, failOnInvalid: true });
+      expect(run.exitCode).toBe(0);
+      expect(run.results).toHaveLength(apps.length);
+      expect(run.results.every((r) => r.valid === true)).toBe(true);
+      expect(lockfileReads).toBe(1);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
 });
