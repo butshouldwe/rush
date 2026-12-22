@@ -180,6 +180,11 @@ owner, run on their own machine with their own npm login:
    scripts/npm-new-package.sh trust <pkg>
    ```
 
+   Run `trust` in a terminal so npm can prompt for 2FA. If setting 2FA fails,
+   rerun `trust`: it keeps a matching trusted publisher and retries the 2FA
+   setting. If the publisher differs or the check fails, the script stops.
+   Review the package's Trusted Publisher settings on npm before retrying.
+
    `<pkg>` is the directory name, for example `rush-oxfmt-plugin`. Run
    `scripts/npm-new-package.sh check <pkg>` first to see the stub without
    logging in.
