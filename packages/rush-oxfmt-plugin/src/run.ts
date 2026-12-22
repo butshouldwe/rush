@@ -1,8 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Git, type IndexEntry } from './git.js';
+import { Git, isFile, type IndexEntry } from './git.js';
 import { compileGlobs } from './glob.js';
 import { DEFAULT_NAMES, optionsFileFor, type CommandNames } from './names.js';
 import { Oxfmt, resolveOxfmt, type OxfmtInstall, type OxfmtResult } from './oxfmt.js';
@@ -94,10 +93,10 @@ function runUnsafe(request: RunRequest): ExitCode {
   let indexEntries: IndexEntry[] = [];
 
   if (scope === 'all') {
-    worktreeFiles = git
-      .allFiles()
-      .filter(inScope)
-      .filter((file) => isFile(repoRoot, file));
+    const missing = git.missingWorktreeFiles();
+    const candidates = git.allFiles().filter(inScope);
+    worktreeFiles =
+      missing.size === 0 ? candidates : candidates.filter((file) => !missing.has(file));
   } else if (scope === 'changed') {
     const { base, mergeBase, fetched } = git.mergeBase(
       request.base ?? options.baseRef,
@@ -144,11 +143,18 @@ function runUnsafe(request: RunRequest): ExitCode {
     options.config,
   );
   if (mode === 'write' && scope === 'staged') {
-    return writeStaged({ repoRoot, io, git, oxfmt, worktreeFiles, indexEntries, total });
+    return writeStaged({ io, git, oxfmt, worktreeFiles, indexEntries, total });
   }
-  if (configUnreadable(io, oxfmt)) return ExitCode.FormatterError;
 
-  const { unformatted, failures } = oxfmt.listDifferent(worktreeFiles);
+  const { unformatted, failures, configLoaded } = oxfmt.listDifferent(worktreeFiles);
+  // A batch that exited 0, or exited 1 naming unformatted files, already loaded its configuration.
+  // Confirm only when a batch exited 1 naming none, or before reading stdin's exit 1 as "no parser".
+  if (failures.some((failure) => failure.status === 1) && configUnreadable(io, oxfmt)) {
+    return ExitCode.FormatterError;
+  }
+  if (indexEntries.length > 0 && !configLoaded && configUnreadable(io, oxfmt)) {
+    return ExitCode.FormatterError;
+  }
   const indexChanges = formatIndexEntries(git, oxfmt, indexEntries, failures);
 
   if (mode === 'check') {
@@ -174,7 +180,6 @@ function runUnsafe(request: RunRequest): ExitCode {
 }
 
 interface StagedWrite {
-  repoRoot: string;
   io: Io;
   git: Git;
   oxfmt: Oxfmt;
@@ -187,17 +192,12 @@ interface StagedWrite {
  * `--staged` in write mode, the pre-commit path, starting oxfmt as few times as it can. One
  * `--write` formats the files whose working tree matches the index. It leaves formatted files
  * alone, and by exiting 0 it shows the configuration loads, so neither `--list-different` nor
- * the preflight runs before it. Which files it changed comes from their bytes before and after,
- * and only those are re-staged.
+ * the preflight runs before it. Every path in `worktreeFiles` matched the index beforehand, so
+ * `git diff` against the index names the files `--write` changed on disk without buffering file
+ * contents in memory.
  */
 function writeStaged(request: StagedWrite): ExitCode {
-  const { repoRoot, io, git, oxfmt, worktreeFiles, indexEntries, total } = request;
-  const before = new Map(worktreeFiles.map((file) => [file, readIfFile(repoRoot, file)]));
-  const changedOnDisk = (file: string): boolean => {
-    const was = before.get(file);
-    const now = readIfFile(repoRoot, file);
-    return was !== undefined && now !== undefined && !was.equals(now);
-  };
+  const { io, git, oxfmt, worktreeFiles, indexEntries, total } = request;
 
   // `written` holds every file of a batch that exited 0. A failed batch gives no guarantee about
   // which of its files were fully written, so none of them is re-staged.
@@ -207,8 +207,12 @@ function writeStaged(request: StagedWrite): ExitCode {
     return ExitCode.FormatterError;
   }
   const clean = new Set(inCleanBatches);
-  const written = inCleanBatches.filter(changedOnDisk);
-  const leftUnstaged = worktreeFiles.filter((file) => !clean.has(file) && changedOnDisk(file));
+  const dirty = git.unstagedPaths(failures.length === 0 ? inCleanBatches : worktreeFiles);
+  const written = inCleanBatches.filter((file) => dirty.has(file));
+  const leftUnstaged =
+    failures.length === 0
+      ? []
+      : worktreeFiles.filter((file) => !clean.has(file) && dirty.has(file));
 
   // A batch that exited 0 already showed the configuration loads. Without one, ask before reading
   // stdin's exit 1 as "no parser for this file type".
@@ -286,22 +290,6 @@ function reportWrite(
     );
   }
   reportFailures(io, failures);
-}
-
-function readIfFile(root: string, file: string): Buffer | undefined {
-  try {
-    return fs.readFileSync(path.join(root, file));
-  } catch {
-    return undefined;
-  }
-}
-
-function isFile(root: string, file: string): boolean {
-  try {
-    return fs.lstatSync(path.join(root, file)).isFile();
-  } catch {
-    return false;
-  }
 }
 
 function reportPaths(write: (line: string) => void, paths: readonly string[]): void {

@@ -1,9 +1,28 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import { argBudget, chunkArgs } from './chunk.js';
 import { Git, parseRawDiff } from './git.js';
 import { compileGlobs, globToRegExp } from './glob.js';
 import { Oxfmt } from './oxfmt.js';
+import { realTmpDir } from './testing/realTmpDir.js';
 import { RUSH_MANAGED_GLOBS, type ProcessRunner } from './types.js';
+
+const tmpDirs: string[] = [];
+afterEach(() => {
+  for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function scratchRepo(regularFiles: readonly string[]): string {
+  const dir = realTmpDir('rush-oxfmt-unit-');
+  tmpDirs.push(dir);
+  for (const file of regularFiles) {
+    const full = path.join(dir, file);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, '');
+  }
+  return dir;
+}
 
 describe('globToRegExp', () => {
   const cases: Array<[string, string, boolean]> = [
@@ -179,10 +198,13 @@ describe('Git', () => {
     expect(() => new Git(fails, '/repo').unstagedPaths(['a.ts'])).toThrow(
       'git diff failed (exit 128)',
     );
+    expect(() => new Git(fails, '/repo').missingWorktreeFiles()).toThrow(
+      'git diff-files failed (exit 128)',
+    );
     expect(() => new Git(fails, '/repo').add(['a.ts'])).toThrow('git add failed (exit 128)');
   });
 
-  it('runs both working-tree diffs on one stat thread, and the index-only diff without it', () => {
+  it('runs the working-tree diffs on one stat thread, and the index-only diff without it', () => {
     const calls: (readonly string[])[] = [];
     const ok: ProcessRunner = (_bin, args) => {
       calls.push(args);
@@ -191,10 +213,12 @@ describe('Git', () => {
     const git = new Git(ok, '/repo');
     git.changedEntries('abc');
     git.unstagedPaths(['a.ts']);
+    git.missingWorktreeFiles();
     git.stagedEntries();
     expect(calls.map((args) => args.slice(0, 3))).toEqual([
       ['-c', 'core.preloadIndex=false', 'diff-index'],
       ['-c', 'core.preloadIndex=false', '--literal-pathspecs'],
+      ['-c', 'core.preloadIndex=false', 'diff-files'],
       ['diff', '--cached', '--raw'],
     ]);
   });
@@ -202,6 +226,7 @@ describe('Git', () => {
   // Failure class: a stat-only change reaches the changed scope, or a real change is dropped
   // because its bytes were never compared with the base.
   it('hashes only the same-mode modifications git did not hash, and drops those matching base', () => {
+    const repo = scratchRepo(['same.ts', 'edited.ts']);
     const zero = '0'.repeat(40);
     const raw =
       `:100644 100644 ${'1'.repeat(40)} ${zero} M\0same.ts\0` +
@@ -216,7 +241,7 @@ describe('Git', () => {
       const stdout = args.includes('diff-index') ? raw : `${'1'.repeat(40)}\n${'9'.repeat(40)}\n`;
       return { status: 0, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0) };
     };
-    const entries = new Git(runner, '/repo').changedEntries('abc');
+    const entries = new Git(runner, repo).changedEntries('abc');
     expect(entries.map((entry) => entry.path)).toEqual([
       'edited.ts',
       'committed.ts',
@@ -227,7 +252,45 @@ describe('Git', () => {
     expect(calls[1]).toEqual(['hash-object', '--', 'same.ts', 'edited.ts']);
   });
 
+  // Failure class: an unhashed modification replaced on disk by a directory, FIFO or raced
+  // deletion reaches `git hash-object` and aborts the command with exit 128.
+  it('filters non-file unhashed entries before git hash-object, and skips hash-object when none remain', () => {
+    const repo = scratchRepo(['edited.ts']);
+    fs.mkdirSync(path.join(repo, 'now-a-dir.ts'));
+    const zero = '0'.repeat(40);
+    const raw =
+      `:100644 100644 ${'1'.repeat(40)} ${zero} M\0now-a-dir.ts\0` +
+      `:100644 100644 ${'2'.repeat(40)} ${zero} M\0missing.ts\0` +
+      `:100644 100644 ${'3'.repeat(40)} ${zero} M\0edited.ts\0`;
+    const calls: (readonly string[])[] = [];
+    const runner: ProcessRunner = (_bin, args) => {
+      calls.push(args);
+      const stdout = args.includes('diff-index') ? raw : `${'9'.repeat(40)}\n`;
+      return { status: 0, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0) };
+    };
+    expect(new Git(runner, repo).changedEntries('abc').map((entry) => entry.path)).toEqual([
+      'edited.ts',
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(['hash-object', '--', 'edited.ts']);
+
+    const onlyNonFiles = scratchRepo([]);
+    fs.mkdirSync(path.join(onlyNonFiles, 'dir.ts'));
+    const noHashCalls: (readonly string[])[] = [];
+    const noHashRunner: ProcessRunner = (_bin, args) => {
+      noHashCalls.push(args);
+      return {
+        status: 0,
+        stdout: Buffer.from(`:100644 100644 ${'1'.repeat(40)} ${zero} M\0dir.ts\0`),
+        stderr: Buffer.alloc(0),
+      };
+    };
+    expect(new Git(noHashRunner, onlyNonFiles).changedEntries('abc')).toEqual([]);
+    expect(noHashCalls).toHaveLength(1);
+  });
+
   it('refuses a hash-object answer that does not name every file', () => {
+    const repo = scratchRepo(['a.ts', 'b.ts']);
     const zero = '0'.repeat(40);
     const runner: ProcessRunner = (_bin, args) => ({
       status: 0,
@@ -239,7 +302,7 @@ describe('Git', () => {
       ),
       stderr: Buffer.alloc(0),
     });
-    expect(() => new Git(runner, '/repo').changedEntries('abc')).toThrow(
+    expect(() => new Git(runner, repo).changedEntries('abc')).toThrow(
       'git hash-object returned 1 object id(s) for 2 file(s).',
     );
   });

@@ -137,15 +137,30 @@ describe.each(OXFMT_INSTALLS)('with oxfmt $install.version ($label)', ({ install
       expect(run(repo, { options: { exclude: ['generated/**'] } }).code).toBe(ExitCode.Ok);
     });
 
-    it('does not follow symlinks', () => {
+    it('does not follow symlinks, tracked or untracked, and skips worktree-deleted or directory-replaced files', () => {
       const repo = newRepo();
       repo.write('real/messy.ts', MESSY_TS);
+      repo.write('deleted.ts', MESSY_TS);
+      repo.write('became-dir.ts', MESSY_TS);
+      repo.write('became-link.ts', MESSY_TS);
       repo.commitAll();
       fs.symlinkSync('real/messy.ts', path.join(repo.root, 'link.ts'));
       repo.git('add', 'link.ts');
-      const { code, io } = run(repo, { options: { exclude: ['real/**'] } });
+      fs.symlinkSync('real/messy.ts', path.join(repo.root, 'untracked-link.ts'));
+      fs.rmSync(path.join(repo.root, 'deleted.ts'));
+      fs.rmSync(path.join(repo.root, 'became-dir.ts'));
+      fs.mkdirSync(path.join(repo.root, 'became-dir.ts'));
+      fs.rmSync(path.join(repo.root, 'became-link.ts'));
+      fs.symlinkSync('real/messy.ts', path.join(repo.root, 'became-link.ts'));
+      const { exec, calls } = spy();
+      const { code, io } = run(repo, { options: { exclude: ['real/**'] }, exec });
       expect(code).toBe(ExitCode.Ok);
+      expect(oxfmtModes(calls)).toEqual(['--list-different']);
       expect(io.text()).not.toContain('link.ts');
+      expect(io.text()).not.toContain('untracked-link.ts');
+      expect(io.text()).not.toContain('deleted.ts');
+      expect(io.text()).not.toContain('became-dir.ts');
+      expect(io.text()).not.toContain('became-link.ts');
     });
 
     it('handles paths with spaces, a leading dash, brackets and non-ASCII characters', () => {
@@ -527,8 +542,8 @@ function checkStaged({ stdin, list }: { stdin?: ProcessResult; list?: ProcessRes
 }
 
 // p.ts is partially staged and read from the index. a.ts, staged when `list` is given, is
-// formatted by path: it exists on disk, because a staged write compares its bytes before and
-// after `--write`, and a fake `--write` that exits 0 formats it.
+// formatted by path: `writeStaged` asks `git diff --name-only` which staged paths `--write`
+// modified on disk without buffering their contents in memory.
 function runStaged(
   mode: RunRequest['mode'],
   { stdin, list, write }: { stdin?: ProcessResult; list?: ProcessResult; write?: ProcessResult },
@@ -536,12 +551,18 @@ function runStaged(
   const original = mode === 'write' ? MESSY_TS : TIDY_TS;
   const dir = new TestRepo();
   repos.push(dir);
-  dir.write('a.ts', original);
+  let formattedA = false;
   const gitWrites: (readonly string[])[] = [];
   const exec: ProcessRunner = (bin, args, { input }) => {
     if (bin === 'git') {
       if (args[0] === 'rev-parse') return result(0, 'true');
-      if (args.includes('--name-only')) return result(0, stdin ? 'p.ts\0' : '');
+      if (args.includes('--name-only')) {
+        const out = [
+          ...(stdin && args.includes('p.ts') ? ['p.ts'] : []),
+          ...(formattedA && args.includes('a.ts') ? ['a.ts'] : []),
+        ];
+        return result(0, out.map((file) => `${file}\0`).join(''));
+      }
       if (args.includes('--cached')) {
         const partial = stdin ? ':100644 100644 aaa bbb M\0p.ts\0' : '';
         const full = list ? ':100644 100644 ccc ddd M\0a.ts\0' : '';
@@ -564,7 +585,7 @@ function runStaged(
       return stdin;
     } else if (write && args.includes('--write')) {
       expect(args.slice(1)).toEqual(['--write', '--no-error-on-unmatched-pattern', 'a.ts']);
-      if (write.status === 0) dir.write('a.ts', TIDY_TS);
+      if (write.status === 0) formattedA = true;
       return write;
     }
     throw new Error('Unexpected process call: ' + args.join(' '));
@@ -740,14 +761,17 @@ describe('process seam', () => {
       calls
         .filter((call) => call.bin === 'git')
         .map((call) => (call.args[0] === '-c' ? call.args.slice(2) : call.args));
-    return { remote, runWith, gitCommands };
+    return { remote, calls, runWith, gitCommands };
   }
 
-  it('runs the same git commands as without the option when --fetch is off', () => {
-    const { remote, runWith, gitCommands } = seamRepo();
+  // Failure class: `rush oxfmt-check --changed` spawns an eager preflight oxfmt process before
+  // `--list-different`, doubling oxfmt startups on every clean CI and pre-push check.
+  it('runs the same git commands as without the option when --fetch is off, and spawns oxfmt once', () => {
+    const { remote, calls, runWith, gitCommands } = seamRepo();
     repos.push(remote);
     expect(runWith({})).toBe(ExitCode.Ok);
     expect(gitCommands().map((args) => args[0])).toEqual(['rev-parse', 'merge-base', 'diff-index']);
+    expect(oxfmtModes(calls)).toEqual(['--list-different']);
   });
 
   it('passes the fetch to git as separate arguments, before the merge base', () => {

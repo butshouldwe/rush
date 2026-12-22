@@ -143,12 +143,13 @@ describe('working-tree diffs on one stat thread (real git)', () => {
     expect(preloadThreadsRan([...ONE_THREAD, ...diff])).toBe(false);
   });
 
-  it('reports byte-identical output to the preloaded diff, for both working-tree diffs', () => {
+  it('reports byte-identical output to the preloaded diff, for all three working-tree diffs', () => {
     const { git, calls } = recordingGit();
     git.changedEntries(base);
     git.unstagedPaths(tracked());
+    git.missingWorktreeFiles();
     const oneThread = calls.filter((args) => args[0] === '-c' && args[1] === ONE_THREAD[1]);
-    expect(oneThread).toHaveLength(2);
+    expect(oneThread).toHaveLength(3);
     for (const args of oneThread) {
       const preloaded = [...PRELOAD, ...args.slice(2)];
       // Alternate the order: a diff may refresh the index's stat data, and neither run may
@@ -347,9 +348,36 @@ describe('changed files without reading a blob (real git)', () => {
     expect(changed(client, base)).toEqual(CHANGED);
 
     // The fixture's trip state: porcelain needs base blobs the clone lacks, the fetch that crashes
-    // git before 2.53.0. Here it fails cleanly, because the remote is gone.
+    // git before 2.53.0 (status === null on git 2.43.0) or fails naming the missing promisor remote.
     const out = porcelain(client, base);
     expect(out.status).not.toBe(0);
-    expect(out.stderr.toString('utf8')).toMatch(/promisor remote/);
+    if (out.status !== null) {
+      expect(out.stderr.toString('utf8')).toMatch(/promisor remote/);
+    }
+  });
+
+  it('drops modified tracked paths replaced on disk by a directory or symlink, and lists them in missingWorktreeFiles', () => {
+    const repo = TestRepo.init();
+    dirs.push(repo.root);
+    const base = commitHistory(repo);
+    dirtyWorktree(repo);
+    fs.rmSync(path.join(repo.root, 'edited.ts'));
+    fs.mkdirSync(path.join(repo.root, 'edited.ts'));
+    fs.rmSync(path.join(repo.root, 'touched-edited.ts'));
+    fs.symlinkSync('same.ts', path.join(repo.root, 'touched-edited.ts'));
+    if (process.platform !== 'win32') {
+      spawnSync('mkfifo', [path.join(repo.root, 'worktree.ts')]);
+    }
+
+    const git = new Git(realGit, repo.root);
+    expect([...git.missingWorktreeFiles()].toSorted()).toEqual(
+      expect.arrayContaining(['edited.ts', 'touched-edited.ts']),
+    );
+    const remaining = git
+      .changedEntries(base)
+      .map((entry) => entry.path)
+      .toSorted();
+    expect(remaining).not.toContain('edited.ts');
+    expect(remaining).not.toContain('touched-edited.ts');
   });
 });
