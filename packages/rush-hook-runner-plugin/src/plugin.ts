@@ -1,9 +1,4 @@
-import type {
-  IGlobalCommand,
-  IRushPlugin,
-  RushConfiguration,
-  RushSession,
-} from '@rushstack/rush-sdk';
+import type { IRushPlugin } from '@rushstack/rush-sdk';
 import { AlreadyReportedError } from './alreadyReportedError.js';
 import { OPTIONS_FILE, PLUGIN_NAME, readOptions, type OptionsResult } from './options.js';
 import { runHookPipeline } from './run.js';
@@ -31,11 +26,33 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
   'pre-push': [...SHARED_PARAMETERS],
 };
 
+/** Only the host methods this plugin uses are part of its public type surface. */
+interface GlobalCommandLike {
+  setHandled(): void;
+  getCustomParametersByLongName(longName: string): unknown;
+}
+
+interface RushSessionLike {
+  readonly hooks: {
+    readonly runGlobalCustomCommand: {
+      for(name: string): {
+        tapPromise(name: string, callback: (command: GlobalCommandLike) => Promise<void>): void;
+      };
+    };
+  };
+  getLogger(name: string): {
+    terminal: {
+      writeLine(line: string): void;
+      writeErrorLine(line: string): void;
+    };
+  };
+}
+
 interface ScalarParameterLike {
   readonly value?: unknown;
 }
 
-function readScalar(command: IGlobalCommand, longName: string): unknown {
+function readScalar(command: GlobalCommandLike, longName: string): unknown {
   try {
     return (command.getCustomParametersByLongName(longName) as unknown as ScalarParameterLike)
       .value;
@@ -44,7 +61,7 @@ function readScalar(command: IGlobalCommand, longName: string): unknown {
   }
 }
 
-function readString(command: IGlobalCommand, longName: string): string | undefined {
+function readString(command: GlobalCommandLike, longName: string): string | undefined {
   const value = readScalar(command, longName);
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
@@ -54,7 +71,7 @@ function readString(command: IGlobalCommand, longName: string): string | undefin
  * Executes `rush hook-run --hook <name>`, `rush pre-commit`, and `rush pre-push`
  * inside a single Rush Node process.
  */
-export class RushHookRunnerPlugin implements IRushPlugin {
+export class RushHookRunnerPlugin {
   readonly pluginName: string = PLUGIN_NAME;
   private readonly options: OptionsResult;
 
@@ -62,11 +79,11 @@ export class RushHookRunnerPlugin implements IRushPlugin {
     this.options = readOptions(options);
   }
 
-  apply(session: RushSession, rushConfiguration: RushConfiguration): void {
+  apply(session: RushSessionLike, rushConfiguration: RushConfigurationLike): void {
     for (const [commandName, fixedHook] of Object.entries(COMMAND_HOOKS)) {
       session.hooks.runGlobalCustomCommand
         .for(commandName)
-        .tapPromise(PLUGIN_NAME, async (command: IGlobalCommand) => {
+        .tapPromise(PLUGIN_NAME, async (command: GlobalCommandLike) => {
           command.setHandled();
           const { terminal } = session.getLogger(PLUGIN_NAME);
           const useRawStdout = readScalar(command, '--json') === true;
@@ -88,7 +105,7 @@ export class RushHookRunnerPlugin implements IRushPlugin {
 
           const hookName = fixedHook ?? readString(command, '--hook');
           const outcome = await runHookPipeline({
-            rushConfiguration: rushConfiguration as unknown as RushConfigurationLike,
+            rushConfiguration,
             options: this.options.options,
             hookName,
             base: readString(command, '--base'),
@@ -110,4 +127,4 @@ export class RushHookRunnerPlugin implements IRushPlugin {
   }
 }
 
-export default RushHookRunnerPlugin;
+export default RushHookRunnerPlugin satisfies { prototype: IRushPlugin };

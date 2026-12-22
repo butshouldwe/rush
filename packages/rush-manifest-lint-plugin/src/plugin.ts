@@ -1,10 +1,5 @@
 import path from 'node:path';
-import type {
-  IGlobalCommand,
-  IRushPlugin,
-  RushConfiguration,
-  RushSession,
-} from '@rushstack/rush-sdk';
+import type { IRushPlugin } from '@rushstack/rush-sdk';
 import { AlreadyReportedError } from './alreadyReportedError.js';
 import { writeResultFile, jsonFileRefusal } from './jsonFile.js';
 import {
@@ -56,6 +51,28 @@ export const PARAMETERS: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
+/** Only the host methods this plugin uses are part of its public type surface. */
+interface GlobalCommandLike {
+  setHandled(): void;
+  getCustomParametersByLongName(longName: string): unknown;
+}
+
+interface RushSessionLike {
+  readonly hooks: {
+    readonly runGlobalCustomCommand: {
+      for(name: string): {
+        tapPromise(name: string, callback: (command: GlobalCommandLike) => Promise<void>): void;
+      };
+    };
+  };
+  getLogger(name: string): {
+    terminal: {
+      writeLine(line: string): void;
+      writeErrorLine(line: string): void;
+    };
+  };
+}
+
 interface ScalarParameterLike {
   readonly value?: unknown;
 }
@@ -67,7 +84,7 @@ interface ListParameterLike {
  * Rush plugin entry point (`./dist/plugin.cjs`). Executes `manifest-lint` and
  * `manifest-format` in-process against the `RushConfiguration` Rush already loaded.
  */
-export class RushManifestLintPlugin implements IRushPlugin {
+export class RushManifestLintPlugin {
   readonly pluginName: string;
   private readonly options: OptionsResult;
 
@@ -76,12 +93,15 @@ export class RushManifestLintPlugin implements IRushPlugin {
     this.options = readOptions(options);
   }
 
-  apply(session: RushSession, rushConfiguration: RushConfiguration): void {
+  apply(
+    session: RushSessionLike,
+    rushConfiguration: Pick<RushConfigurationLike, 'rushJsonFolder'>,
+  ): void {
     const { pluginName } = this;
     for (const [commandName, mode] of Object.entries(COMMANDS)) {
       session.hooks.runGlobalCustomCommand
         .for(commandName)
-        .tapPromise(pluginName, async (command: IGlobalCommand) => {
+        .tapPromise(pluginName, async (command: GlobalCommandLike) => {
           command.setHandled();
           const { terminal } = session.getLogger(pluginName);
           const readScalar = (longName: string): unknown => {
@@ -142,7 +162,7 @@ export class RushManifestLintPlugin implements IRushPlugin {
               check: mode === 'format' && readScalar('--check') === true,
               json,
               jsonFile,
-              rushConfiguration: rushConfiguration as unknown as RushConfigurationLike,
+              rushConfiguration,
               options: this.options.options,
               optionsFile: optionsFileFor(pluginName),
               io,
@@ -293,4 +313,4 @@ export function runCommand(input: CommandInput): ExitCode {
   });
 }
 
-export default RushManifestLintPlugin;
+export default RushManifestLintPlugin satisfies { prototype: IRushPlugin };
