@@ -1,5 +1,5 @@
 import type * as RushSdk from '@rushstack/rush-sdk';
-import { Predicate } from 'effect';
+import { isObject } from './input.js';
 import type { RushLibModule } from './types.js';
 
 /** The Rush API, as `@rushstack/rush-sdk` and `@microsoft/rush-lib` both export it. */
@@ -15,11 +15,11 @@ export type RushEngine =
   | { readonly available: true; readonly lib: RushLib; readonly version: string }
   | { readonly available: false; readonly reason: string; readonly nextAction: string };
 
-// `Rush` is a class, so a function: Effect's isObject does not admit it.
+// `Rush` is a class, so a function: isObject does not admit it.
 const isRushLib = (value: unknown): value is RushLib => {
-  const rush: unknown = Predicate.isObject(value) ? value.Rush : undefined;
+  const rush: unknown = isObject(value) ? value.Rush : undefined;
   return (
-    (typeof rush === 'function' || Predicate.isObject(rush)) &&
+    (typeof rush === 'function' || isObject(rush)) &&
     typeof Reflect.get(rush, 'version') === 'string'
   );
 };

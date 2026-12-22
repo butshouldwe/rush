@@ -2,8 +2,10 @@
 // every package.json once per project. The client now keeps one workspace read for them while
 // rush.json, the registry and the asked project's package.json keep their status.
 import { afterEach, expect, test, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createClient } from '../dist/index.js';
 import { countFs, doc, registry, saveRegistry, scratch, workspace } from './support.mjs';
 
@@ -48,6 +50,63 @@ test('an explain for every project reads each package.json once', async () => {
   expect(readsPerManifest(counts)).toEqual([1]);
 });
 
+test("a single-project get or explain reads only that project's package.json", async () => {
+  const f = workspace(8, 1);
+  settle();
+  const getCounts = await countFs(f.root, async () => {
+    expect((await get(f, 0)).values).toEqual(resolved);
+  });
+  expect([...getCounts.manifestReads.keys()]).toEqual([path.join(f.root, 'apps/p0/package.json')]);
+  expect(readsPerManifest(getCounts)).toEqual([1]);
+
+  const freshClient = createClient({ root: f.root });
+  const explainCounts = await countFs(f.root, async () => {
+    expect((await freshClient.explain(query(3))).valid).toBe(true);
+  });
+  expect([...explainCounts.manifestReads.keys()]).toEqual([
+    path.join(f.root, 'apps/p3/package.json'),
+  ]);
+  expect(readsPerManifest(explainCounts)).toEqual([1]);
+});
+
+test("validate with a project filter reads only the selected project's package.json", async () => {
+  const f = workspace(8, 1);
+  const counts = await countFs(f.root, async () => {
+    const result = await f.client.validate({ projects: ['@example/p2'] });
+    expect(result.valid).toBe(true);
+    expect(result.evaluated).toEqual([{ project: '@example/p2', domain: 'tool0' }]);
+  });
+  expect([...counts.manifestReads.keys()]).toEqual([path.join(f.root, 'apps/p2/package.json')]);
+  expect(readsPerManifest(counts)).toEqual([1]);
+});
+
+test('absent optional reads do not eagerly load Ajv or authoring modules', () => {
+  const f = workspace(4, 1);
+  const reg = registry(f);
+  reg.domains.push({ ...reg.domains[0], name: 'absent', projectFile: 'config/absent.json' });
+  saveRegistry(f, reg);
+  const entry = pathToFileURL(path.resolve(import.meta.dirname, '../dist/index.js')).href;
+  const probe = `
+    import { moduleLoadList } from 'node:process';
+    const { createClient } = await import(${JSON.stringify(entry)});
+    const client = createClient({ root: process.argv[1] });
+    const res = await client.get({ project: '@example/p0', domain: 'absent', optional: true });
+    if (!res.absent) throw new Error('expected absent');
+    process.stdout.write(JSON.stringify(moduleLoadList));
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', probe, f.root], {
+    encoding: 'utf8',
+  });
+  expect(child.status, child.stderr).toBe(0);
+  const loaded = JSON.parse(child.stdout).join('\n');
+  expect(loaded).not.toContain('/ajv/');
+  expect(loaded).not.toContain('authoring.js');
+  expect(loaded).not.toContain('edits.js');
+  expect(loaded).not.toContain('candidates.js');
+  expect(loaded).not.toContain('semantic.js');
+  expect(loaded).not.toContain('rush-pack.js');
+});
+
 test('a read within two seconds of a change is not kept, even when every mtime is old', async () => {
   const f = workspace(4, 1);
   const files = [
@@ -58,8 +117,9 @@ test('a read within two seconds of a change is not kept, even when every mtime i
   // The clock is real here, so only the change times are recent.
   for (const file of files) fs.utimesSync(path.join(f.root, file), old, old);
   const counts = await countFs(f.root, async () => {
-    for (let i = 0; i < 4; i++) expect((await get(f, i)).values).toEqual(resolved);
+    for (let i = 0; i < 4; i++) expect((await get(f, 0)).values).toEqual(resolved);
   });
+  expect([...counts.manifestReads.keys()]).toEqual([path.join(f.root, 'apps/p0/package.json')]);
   expect(readsPerManifest(counts)).toEqual([4]);
 });
 

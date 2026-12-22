@@ -217,15 +217,13 @@ import {createClient,ConfigurationError} from '@butshouldwe/rush-config-plugin';
 const expected=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));
 const q={project:'@consumer/app',domain:'tool',optional:process.argv[4]==='true'};
 const c=createClient({root:process.argv[2]});
-const require=createRequire(import.meta.resolve('@butshouldwe/rush-config-plugin'));
-const {Effect}=await import(pathToFileURL(require.resolve('effect')).href);
 if(expected.status==='success'){
  const plain=await c.get(q);assert.deepEqual(plain,expected.data);
- assert.deepEqual(await Effect.runPromise(c.getEffect(q)),plain);
+ assert.deepEqual(await c.getResult(q),{ok:true,value:plain});
  const explanation=await c.explain(q);assert(explanation.valid);assert.deepEqual(explanation.result,plain);
 }else{
  await assert.rejects(c.get(q),e=>{assert(e instanceof ConfigurationError);assert.deepEqual(e.diagnostics,expected.diagnostics);return true;});
- const failure=await Effect.runPromise(Effect.flip(c.getEffect(q)));assert.deepEqual(failure.diagnostics,expected.diagnostics);
+ const failure=await c.getResult(q);assert.equal(failure.ok,false);assert.deepEqual(failure.error.diagnostics,expected.diagnostics);
  const explanation=await c.explain(q);assert(!explanation.valid);assert.equal(explanation.result,null);
 }
 console.log(JSON.stringify({agreement:true}));
@@ -305,12 +303,11 @@ const plain=await c.get(query);assert.deepEqual(plain.values,{channel:null});
 const fs=await import('node:fs');const target=process.argv[2]+'/apps/app/config/tool.json';const before=fs.readFileSync(target);
 const candidateRequest={documents:[{...query,contents:JSON.stringify({formatVersion:1,domain:'tool',contractVersion:'1.0.0',values:{channel:'preview'}})}]};
 const preview=await c.previewCandidates(candidateRequest);assert.equal(preview.results[0].values.channel,'preview');assert.equal(preview.scope.repositoryWide,false);assert(preview.inputs.some(x=>x.path===target&&x.sha256));assert.deepEqual(fs.readFileSync(target),before);assert.deepEqual((await c.get(query)).values,{channel:null});
-const require=createRequire(resolved);const {Effect}=await import(pathToFileURL(require.resolve('effect')).href);
-assert.deepEqual(await Effect.runPromise(c.getEffect(query)),plain);
-assert.deepEqual(await Effect.runPromise(c.previewCandidatesEffect(candidateRequest)),preview);
+assert.deepEqual(await c.getResult(query),{ok:true,value:plain});
+assert.deepEqual(await c.previewCandidatesResult(candidateRequest),{ok:true,value:preview});
 const edits={requestVersion:1,edits:[{...query,operation:'set',pointer:'/channel',value:null}]};
-const editPlan=await c.previewEdits(edits);assert.deepEqual(await Effect.runPromise(c.previewEditsEffect(edits)),editPlan);
-const effectApplied=await Effect.runPromise(c.applyEditsEffect(editPlan));assert.equal(effectApplied.status,'success');assert.equal(effectApplied.journal,null);assert.deepEqual(fs.readFileSync(target),before);
+const editPlan=await c.previewEdits(edits);assert.deepEqual(await c.previewEditsResult(edits),{ok:true,value:editPlan});
+const resultApplied=await c.applyEditsResult(editPlan);assert.equal(resultApplied.ok,true);assert.equal(resultApplied.value.status,'success');assert.equal(resultApplied.value.journal,null);assert.deepEqual(fs.readFileSync(target),before);
 await assert.rejects(c.get({project:'app',domain:'tool'}),e=>e instanceof ConfigurationError && e.diagnostics[0].code==='UNKNOWN_PROJECT');
 console.log(JSON.stringify({resolved,plain,effectAgreement:true}));
 `,
@@ -411,7 +408,7 @@ rush('author-explain', ['config-explain', '--project', '@consumer/app', '--domai
 rush('author-status', ['config-status', '--operation-id', authored.data.operationId]);
 fs.writeFileSync(
   path.join(ai, 'author-status.mjs'),
-  `import assert from 'node:assert/strict';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {createClient} from '@butshouldwe/rush-config-plugin';const require=createRequire(import.meta.resolve('@butshouldwe/rush-config-plugin'));const {Effect}=await import(pathToFileURL(require.resolve('effect')).href);const status=await Effect.runPromise(createClient({root:process.argv[2]}).editStatusEffect(process.argv[3]));assert.equal(status.effects.applied.length,1);console.log('Installed Effect status passed');`,
+  `import assert from 'node:assert/strict';import {createClient} from '@butshouldwe/rush-config-plugin';const status=await createClient({root:process.argv[2]}).editStatusResult(process.argv[3]);assert.equal(status.ok,true);assert.equal(status.value.effects.applied.length,1);console.log('Installed Result status passed');`,
 );
 run('author-status-effect', path.join(ai, 'author-status.mjs'), [repo, authored.data.operationId]);
 put('apps/app/config/tool.json', { ...document, values: { channel: 42 } });

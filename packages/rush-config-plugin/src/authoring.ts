@@ -1,14 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { Effect, Schema, Exit, Cause } from 'effect';
 import {
-  editRequestSchema,
-  previewInWorkspace,
-  authoringScope,
-  type EditPlan,
-  type EditTarget,
-} from './edits.js';
+  decodeJournal,
+  decodeLock,
+  decodeSavedPlan,
+  type ApplyOptions,
+  type JournalRecord,
+} from './input.js';
+import { previewInWorkspace, authoringScope, type EditPlan, type EditTarget } from './edits.js';
 import { affectedConsumers } from './affected.js';
 import { planDrift } from './drift.js';
 import { ReadContext, type ObservedInput, type FileObservation } from './read-context.js';
@@ -39,35 +39,7 @@ export interface ApplyResult {
   scope: EditPlan['scope'];
   unrelated: EditPlan['unrelated'];
 }
-const savedPlanSchema = Schema.Struct({
-  planVersion: Schema.Literal(1),
-  root: Schema.String,
-  planId: Schema.String,
-  request: editRequestSchema,
-});
-const targetSchema = Schema.Struct({
-  project: Schema.String,
-  domain: Schema.String,
-  file: Schema.String,
-  beforeHash: Schema.NullOr(Schema.String),
-  afterHash: Schema.NullOr(Schema.String),
-  state: Schema.Literals(['pending', 'writing', 'applied', 'failed']),
-});
-const journalSchema = Schema.Struct({
-  journalVersion: Schema.Literal(1),
-  operationId: Schema.String,
-  planId: Schema.String,
-  ownerPid: Schema.Number,
-  status: Schema.Literals(['applying', 'success', 'failure', 'partial']),
-  targets: Schema.Array(targetSchema),
-});
-type Mutable<T> = { -readonly [K in keyof T]: T[K] };
-type Journal = Omit<Mutable<typeof journalSchema.Type>, 'targets'> & {
-  targets: Mutable<typeof targetSchema.Type>[];
-};
-const lockSchema = Schema.Struct({ operationId: Schema.String, ownerPid: Schema.Number });
-const decodePlan = Schema.decodeUnknownSync(savedPlanSchema);
-const decodeJournal = Schema.decodeUnknownSync(journalSchema);
+type Journal = JournalRecord;
 const missing = (error: unknown): boolean =>
   error instanceof Error && 'code' in error && error.code === 'ENOENT';
 
@@ -299,7 +271,7 @@ function refreshOwned(inputs: ObservedInput[], changed: Set<string>): ObservedIn
  */
 async function revalidate(
   root: string,
-  saved: ReturnType<typeof decodePlan>,
+  saved: ReturnType<typeof decodeSavedPlan>,
   submitted: EditPlan,
 ): Promise<{ plan: EditPlan; workspace: Workspace }> {
   const fresh = await previewInWorkspace(root, saved.request);
@@ -308,56 +280,22 @@ async function revalidate(
   return fresh;
 }
 
-/** Cooperating writers serialize; external check-to-rename replacement remains a documented race. */
-interface WriterLifetime {
-  controller: AbortController;
-  pending?: Promise<ApplyResult>;
-}
-
-/** Interruption waits for the in-flight validator and writer cleanup; no detached writer survives the Effect. */
-export const applyEditsEffect = Effect.fn('config-rush.applyEdits')(function* (
+/**
+ * Cooperating writers serialize; external check-to-rename replacement remains a documented race.
+ * Cancellation via `options.signal` aborts at validation boundaries and waits for the in-flight
+ * validator and writer cleanup before settling, so no detached writer survives the call.
+ */
+export async function managedApplyEdits(
   root: string,
   plan: EditPlan,
-) {
-  return yield* Effect.acquireUseRelease(
-    Effect.sync((): WriterLifetime => ({ controller: new AbortController() })),
-    (lifetime) =>
-      Effect.tryPromise({
-        try: () => {
-          lifetime.pending = applyEdits(root, plan, lifetime.controller.signal);
-          return lifetime.pending;
-        },
-        catch: diagnostic,
-      }),
-    (lifetime, exit) =>
-      Effect.tryPromise({
-        try: async () => {
-          lifetime.controller.abort();
-          try {
-            const outcome = await lifetime.pending;
-            if (
-              Exit.isFailure(exit) &&
-              exit.cause.reasons.some(Cause.isInterruptReason) &&
-              outcome?.diagnostics.some((item) => item.kind === 'execution')
-            )
-              throw new ConfigurationError(outcome.diagnostics);
-          } catch (error) {
-            // Ordinary failures already belong to use; interruption must not hide cleanup failure.
-            if (
-              Exit.isFailure(exit) &&
-              exit.cause.reasons.some(Cause.isInterruptReason) &&
-              diagnostic(error).diagnostics.some((item) => item.kind === 'execution')
-            )
-              throw error;
-          }
-        },
-        catch: diagnostic,
-      }),
-  );
-});
+  options?: ApplyOptions,
+): Promise<ApplyResult> {
+  return applyEdits(root, plan, options?.signal);
+}
 
-function checkInterrupted(signal: AbortSignal): void {
-  if (signal.aborted) fail('OPERATION_INTERRUPTED', 'Authoring was interrupted before publication');
+function checkInterrupted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted)
+    fail('OPERATION_INTERRUPTED', 'Authoring was interrupted before publication');
 }
 const scopeKey = (entries: readonly { project: string; domain: string }[]): string =>
   JSON.stringify(entries.map(({ project, domain }) => [project, domain]).toSorted());
@@ -370,9 +308,13 @@ function requireJournalCapacity(storage: string): void {
     );
 }
 
-async function applyEdits(root: string, plan: EditPlan, signal: AbortSignal): Promise<ApplyResult> {
+async function applyEdits(
+  root: string,
+  plan: EditPlan,
+  signal?: AbortSignal,
+): Promise<ApplyResult> {
   checkInterrupted(signal);
-  const saved = decodePlan(plan); // Other submitted summary/target fields never grant write authority.
+  const saved = decodeSavedPlan(plan); // Other submitted summary/target fields never grant write authority.
   const { plan: initial } = await revalidate(root, saved, plan);
   checkInterrupted(signal);
   const operationId = randomUUID();
@@ -712,7 +654,7 @@ export async function editStatus(root: string, operationId: string): Promise<Edi
   const storage = path.join(repository, 'common/temp/config-rush-authoring');
   const file = path.join(storage, `${operationId}.json`);
   requireLocalPath(repository, file);
-  const journal = decodeJournal(readJson(file), { onExcessProperty: 'error' });
+  const journal = decodeJournal(readJson(file));
   if (journal.operationId !== operationId)
     return fail('JOURNAL_IDENTITY', 'Journal identity mismatch', file);
   const registry = readRegistry(repository),
@@ -756,9 +698,7 @@ export async function editStatus(root: string, operationId: string): Promise<Edi
   }
   if (present && !lock)
     try {
-      const owner = Schema.decodeUnknownSync(lockSchema)(readJson(lockFile), {
-        onExcessProperty: 'error',
-      });
+      const owner = decodeLock(readJson(lockFile));
       let ownerAlive: boolean | 'unknown' = 'unknown';
       if (Number.isSafeInteger(owner.ownerPid) && owner.ownerPid > 0) {
         try {

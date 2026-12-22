@@ -2,7 +2,7 @@
 
 Formerly `@butshouldwe/config-rush`. The `config-rush` binary and the `rush config-*` commands keep their names.
 
-Rig-aware project configuration for Rush: discover exact projects and domains, read validated values, explain sources, validate a selection, and author project-local JSONC through explicit preview/apply operations. The Effect and Promise APIs share the same resolver. This package does not deploy applications or implement classification/reduction-review policy.
+Rig-aware project configuration for Rush: discover exact projects and domains, read validated values, explain sources, validate a selection, and author project-local JSONC through explicit preview/apply operations. The Promise and `Result` APIs share the same resolver, with zero `effect` runtime dependency and lazy `Ajv2020`/authoring module loading. This package does not deploy applications or implement classification/reduction-review policy.
 
 ## Requirements
 
@@ -215,7 +215,7 @@ console.log(result.values, result.provenance, result.suppressed);
 
 `createClient({ root, rushLib })` takes an optional Rush API module (`@microsoft/rush-lib` or `@rushstack/rush-sdk`) for the built-in domains. Without it they do not run; the client never loads a Rush from the repository it reads. A tool that already trusts the repository's pinned Rush can load it and pass it in.
 
-`get`, `discover`, `explain`, and `validate` have corresponding `getEffect`, `discoverEffect`, `explainEffect`, and `validateEffect` methods. Promise expected failures reject with `ConfigurationError`; Effect uses the same typed error channel. `explain` returns diagnostic data for invalid configuration, never a consumable partial value. `validate` aggregates independent project/domain failures. `get({optional:true,...})` returns `{absent:true,values:null,...}` only when registration permits absence; it cannot bypass requiredness.
+`get`, `discover`, `explain`, and `validate` have corresponding `getResult`, `discoverResult`, `explainResult`, and `validateResult` methods returning `Promise<Result<T, ConfigurationError>>` (`{ ok: true, value } | { ok: false, error }`). Promise expected failures reject with `ConfigurationError`; `Result` uses the typed `error` branch without exceptions. `explain` returns diagnostic data for invalid configuration, never a consumable partial value. `validate` aggregates independent project/domain failures. `get({optional:true,...})` returns `{absent:true,values:null,...}` only when registration permits absence; it cannot bypass requiredness.
 
 Every reported path is physical. Each operation resolves the client's root with `realpath` before it reads anything, so a repository reached through a symbolic link (on macOS, `/var/...` is `/private/var/...`) resolves `extends` and reports, plans and journals the same paths as one opened at its physical location. Retargeting the link between a preview and its apply changes the plan's root, which apply reports as stale. Every ordering that reaches output or a plan is ordinal (UTF-16 code units, the default order of `Array.prototype.sort`), never the process locale, so a plan previewed under one locale applies under any other.
 
@@ -224,8 +224,8 @@ Native JS configurations must resolve this installed package from the autoinstal
 ## Read-only candidate previews
 
 `client.previewCandidates({ documents: [{ project, domain, contents }] })` validates
-complete JSONC document bytes without writing them. `previewCandidatesEffect` exposes
-the same operation in the Effect error channel. Targets are exact registered
+complete JSONC document bytes without writing them. `previewCandidatesResult` exposes
+the same operation in the `Result` error channel. Targets are exact registered
 project/domain names, never arbitrary caller-provided paths. A single per-invocation
 read context makes the full candidate set visible to the existing resolver;
 ordinary `get` calls continue reading disk.
@@ -263,7 +263,7 @@ The package tests consume emitted `dist` output. The installed-artifact harness 
 
 Each invocation reads workspace metadata once: `rush.json`, every registered `package.json` and the registry. Every project/domain pair it resolves shares that snapshot and one cache of compiled schema validators, keyed by the path and content hash of each schema. Schema files are still read and observed for every pair, so what an operation observes does not depend on the cache. A recording read context (preview and apply) observes each ancestor chain once and re-observes every input when it takes its snapshot. Work therefore grows linearly with the number of projects. `tests/scale.test.mjs` pins this with filesystem-call budgets: each `package.json` is read once per validate or preview and twice per apply (one per revalidating preview), and quadrupling the projects at most quadruples the calls.
 
-A client's `get` and `explain` resolve one project per call, so a consumer that asks for every project in turn used to read every `package.json` once per call: O(P²) reads for P projects. The client now keeps the workspace it read and reuses it while the files that call's answer depends on keep their status: `rush.json`, the registry and the asked project's `package.json`. Each call stats those three files and compares device, inode, mode, size, modification time and change time with what it recorded. Any difference, a different physical root, or a file that changed less than two seconds before the read means a fresh read; the two seconds cover file systems whose timestamps are too coarse to tell two quick writes of the same size apart. Documents and schemas are still read on every call. Another project's `package.json` cannot change this project's answer, so a kept read does not recheck it; the next fresh read does, and so does every `validate` and `discover`, which read the workspace on each call. `tests/client-workspace.test.mjs` pins this: a get or explain for each of 8 projects reads each `package.json` once, and a change to any of those three files between calls is seen.
+A client's `get` and `explain` resolve one project per call, and project-scoped `validate({ projects })` checks only the selected projects. Instead of reading every workspace `package.json` upfront, the client reads `rush.json` and the registry once and verifies only the queried project's `package.json` on demand, reusing both while their filesystem statuses (device, inode, mode, size, modification time and change time) remain unchanged and settled by at least two seconds. Single-project `get` and `validate --project` therefore read only one `package.json`, while a pass over all P projects still reads each `package.json` once. Unfiltered `validate`, `discover`, `preview` and `apply` check every registered `package.json` on each call. Authoring, candidate, semantic-validator and `Ajv2020` schema-compiler modules load lazily only when needed. `tests/client-workspace.test.mjs` pins single-project reads, full-pass reuse, change detection and lazy module loading.
 
 `bench/workspace-bench.mjs` times the built CLI against a generated workspace. Each operation runs as a fresh process of the binary, so the numbers include Node start-up:
 
@@ -283,7 +283,7 @@ Each project has one document per domain that extends a project-local base. The 
 
 ## Safe project authoring
 
-`previewEdits` and `previewEditsEffect` create a read-only, versioned plan. `applyEdits` and `applyEditsEffect` apply that exact plan. `editStatus` / `editStatusEffect` reconcile a recorded operation without writing. No convenience verb applies implicitly.
+`previewEdits` and `previewEditsResult` create a read-only, versioned plan. `applyEdits(plan, { signal })` and `applyEditsResult(plan, { signal })` apply that exact plan. `editStatus` / `editStatusResult` reconcile a recorded operation without writing. No convenience verb applies implicitly.
 
 ```ts
 import { createClient, type EditRequest } from '@butshouldwe/rush-config-plugin';
@@ -299,7 +299,7 @@ const plan = await client.previewEdits(request);
 // Inspect plan.targets before/after text, effective values, scope and diagnostics.
 const result = await client.applyEdits(plan);
 // An application failure after preflight can RETURN failure/partial with effects.
-// Preflight errors reject (Effect API: typed ConfigurationError failure).
+// Preflight errors reject (Result API: { ok: false, error: ConfigurationError }).
 if (result.status !== 'success') console.error(result.effects, result.diagnostics);
 ```
 
@@ -349,7 +349,7 @@ The `--value` argument is a JSON literal (a string must include JSON quotes as w
 
 Qualification covers the tested Linux/Node 22 local-filesystem lane, not every OS or network filesystem. Existing files use a flushed sibling temporary and atomic rename. New files use atomic no-clobber hard-link publication so an intervening creator cannot be overwritten; unsupported hard links fail explicitly, with no silent fallback. The destination's own directory is flushed after publication; directories created above it are not individually flushed, so a power loss immediately after a `create` into a new directory can lose the entry while the journal says applied (status then reports it `unknown`). Newly created directories use restrictive permissions.
 
-The Effect writer owns its operation lifetime. Interruption aborts publication at validation boundaries and joins the in-flight writer cleanup before the calling Effect exits; it does not leave a detached Promise writer. Trusted in-process validators cannot be forcibly stopped, so cancellation waits for an in-flight validator to settle. Process termination remains covered by journal/status reconciliation.
+The writer owns its operation lifetime. Passing `{ signal }` aborts publication at validation boundaries and joins the in-flight writer cleanup before the call settles; it does not leave a detached Promise writer. Trusted in-process validators cannot be forcibly stopped, so cancellation waits for an in-flight validator to settle. Process termination remains covered by journal/status reconciliation.
 
 Before the first file write, the implementation revalidates under a non-waiting cooperating-writer lock. It checks observed inputs and shared-source boundaries again before subsequent writes, advancing preconditions to the planned hash and the inode produced by its own successful writes, never adopting freshly reread destination bytes. An editor that does not honor the lock can still race the final filesystem check and publication. This is not a universal compare-and-swap guarantee.
 
@@ -363,7 +363,7 @@ Observations distinguish missing paths from existing non-files; a directory is n
 
 `config-status` reads the journal, rechecks current destination hashes, and reports candidate/original/other/unknown observations and PID liveness. A crash between publication and its journal update remains an uncertain `writing` effect even when the bytes match the candidate. PID liveness is not proof of process identity after PID reuse, and the lock records no host: on a checkout shared or synced across machines, `ownerAlive: false` only says no such process exists on the host running status. Each target of an interrupted write also reports `temporary`, the staged candidate left beside its destination (`.config-rush-<operation>-<index>.tmp`), only when status has verified it as a regular file inside the repository; a symlink, an escaping path or a probe failure reports `null`. Status names it and never removes it.
 
-Known, deferred design items: three source-chain walkers apply three depth policies (`SOURCE_SCOPE_LIMIT` at 128 in authoring scope, a fail-closed stop at 128 in declared-scope discovery, surfaced as `CONSUMER_SCOPE_UNPROVEN`, unbounded recursion in resolution); the ENOENT predicate and `overlaps` helper are duplicated with slightly different spellings; `config-status` reads the registry and project list unguarded; the exported client type is inferred rather than declared; `effect` is pinned to a release candidate without a peer-dependency note. None changes documented behavior; they are tracked for a follow-up slice.
+Known, deferred design items: three source-chain walkers apply three depth policies (`SOURCE_SCOPE_LIMIT` at 128 in authoring scope, a fail-closed stop at 128 in declared-scope discovery, surfaced as `CONSUMER_SCOPE_UNPROVEN`, unbounded recursion in resolution); the ENOENT predicate and `overlaps` helper are duplicated with slightly different spellings; `config-status` reads the registry and project list unguarded; the exported client type is inferred rather than declared. None changes documented behavior; they are tracked for a follow-up slice.
 
 `config-apply` is declared `safeForSimultaneousRushProcesses` so it never waits on Rush's repository lock: its exclusion is the writer lock below, which serializes cooperating config-rush writers only. A concurrent Rush process that purges `common/temp` (for example `rush purge`) removes that lock, and the journals beside it, from under a running or interrupted writer; do not run temp-purging Rush commands while an apply is in flight or while an interrupted operation is still unreconciled.
 
@@ -383,7 +383,7 @@ Every requested target is resolved against the same candidate context, including
 
 Package cache identities include lexical symlink records as well as canonical contents. Retargeting a helper link to an already-inventoried file invalidates the cached package. ObservedInput is a discriminated model: narrow kind before using identity/hash/link fields. Owned-file expectation advancement lives with that model, rather than being assembled independently by the writer.
 
-A preflight failure and a cleanup failure are both preserved, including the exact resource path, even before a journal/outcome exists. Cleanup execution failures outrank retryable stale-input exit codes; interrupted Effects retain cleanup errors in their final cause. Status can still reconcile a journal whose project/domain is no longer mapped, without reading an arbitrary journal-supplied destination.
+A preflight failure and a cleanup failure are both preserved, including the exact resource path, even before a journal/outcome exists. Cleanup execution failures outrank retryable stale-input exit codes; aborted `applyEdits` / `applyEditsResult` calls retain cleanup errors in their final diagnostic error. Status can still reconcile a journal whose project/domain is no longer mapped, without reading an arbitrary journal-supplied destination.
 
 Unset removes the owned property/element syntax and value span without invoking the generic JSONC removal formatter. Standalone adjacent comments and comments between a key and its value survive; comments inside the removed value are part of the explicit deletion. Isolated deleted-member lines are removed cleanly; more complex trivia layouts retain untouched whitespace instead of reformatting neighboring content.
 

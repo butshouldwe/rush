@@ -2,7 +2,6 @@ import { expect, test } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Effect, Exit, Cause } from 'effect';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cli, cliPath, doc, fixture, registry, saveRegistry, scratch } from './support.mjs';
@@ -222,7 +221,7 @@ test.each(['logical', 'physical'])(
 );
 
 test.each([1, 2])(
-  'Effect interruption owns the writer through validation boundary %s',
+  'AbortSignal interruption owns the writer through validation boundary %s',
   async (boundary) => {
     const f = fixture();
     admitCheck(
@@ -249,16 +248,18 @@ test.each([1, 2])(
       controller = new AbortController();
     gate.arm(boundary);
     let settled = false;
-    const pending = Effect.runPromise(f.client.applyEditsEffect(plan), {
-      signal: controller.signal,
-    }).then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
+    const pending = f.client
+      .applyEdits(plan, {
+        signal: controller.signal,
+      })
+      .then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
     await gate.started;
     controller.abort();
     await new Promise((resolve) => setImmediate(resolve));
@@ -896,7 +897,7 @@ test('locked preflight failure preserves both primary and cleanup diagnostics', 
   expect(child.status).toBe(1);
 });
 
-test('Effect interruption retains cleanup failures in its final cause', async () => {
+test('AbortSignal interruption retains cleanup failures in its final error', async () => {
   const f = fixture();
   admitCheck(
     f,
@@ -919,12 +920,12 @@ test('Effect interruption retains cleanup failures in its final cause', async ()
   });
   const controller = new AbortController();
   gate.arm();
-  const pending = Effect.runPromiseExit(f.client.applyEditsEffect(plan), {
+  const pending = f.client.applyEditsResult(plan, {
     signal: controller.signal,
   });
   await gate.started;
   const unlink = fs.unlinkSync;
-  let exit;
+  let outcome;
   try {
     fs.unlinkSync = (file) => {
       if (file === path.join(f.root, 'common/temp/config-rush-authoring/writer.lock'))
@@ -934,15 +935,12 @@ test('Effect interruption retains cleanup failures in its final cause', async ()
     controller.abort();
     await new Promise((resolve) => setImmediate(resolve));
     gate.release();
-    exit = await pending;
+    outcome = await pending;
   } finally {
     fs.unlinkSync = unlink;
   }
-  expect(Exit.isFailure(exit)).toBe(true);
-  const diagnostics = exit.cause.reasons
-    .filter(Cause.isFailReason)
-    .flatMap((reason) => reason.error.diagnostics ?? []);
-  expect(diagnostics).toEqual(
+  expect(outcome.ok).toBe(false);
+  expect(outcome.error.diagnostics).toEqual(
     expect.arrayContaining([expect.objectContaining({ code: 'OPERATION_CLEANUP_FAILED' })]),
   );
 });
@@ -2419,18 +2417,16 @@ test('candidate paths use consuming projects and the declared in-memory file set
   });
   expect(fs.existsSync(path.join(f.root, 'apps/app/config/tool.json'))).toBe(false);
   expect(
-    await Effect.runPromise(
-      f.client.previewCandidatesEffect({
-        documents: [
-          {
-            project: '@example/app',
-            domain: 'tool',
-            contents: JSON.stringify(doc({ channel: 'config/tool.json' })),
-          },
-        ],
-      }),
-    ),
-  ).toEqual(result);
+    await f.client.previewCandidatesResult({
+      documents: [
+        {
+          project: '@example/app',
+          domain: 'tool',
+          contents: JSON.stringify(doc({ channel: 'config/tool.json' })),
+        },
+      ],
+    }),
+  ).toEqual({ ok: true, value: result });
 });
 
 test('candidate requests reject malformed JSONC, duplicate targets and identity destinations', async () => {
@@ -2951,7 +2947,7 @@ test('semantic rejection aggregates independent targets and warnings do not beco
   const q = { project: '@example/second', domain: 'tool' };
   const value = await f.client.get(q);
   expect(value.diagnostics[0].severity).toBe('warning');
-  expect(await Effect.runPromise(f.client.getEffect(q))).toEqual(value);
+  expect(await f.client.getResult(q)).toEqual({ ok: true, value });
   expect((await f.client.validate({ projects: ['@example/second'] })).valid).toBe(true);
   expect((await f.client.explain(q)).diagnostics[0].severity).toBe('warning');
 });

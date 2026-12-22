@@ -1,6 +1,9 @@
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { Schema, Predicate } from 'effect';
+import type * as RigPackage from '@rushstack/rig-package';
+import { decodeEditRequest, isObject, type Edit, type EditRequest } from './input.js';
+export type { Edit, EditRequest };
 import {
   modify,
   parseTree,
@@ -9,7 +12,6 @@ import {
 } from 'jsonc-parser';
 import { ReadContext, type ObservedInput } from './read-context.js';
 import { contained, fail, parseJson, pointerParts, diagnostic } from './json.js';
-import { RigConfig } from '@rushstack/rig-package';
 import { removeValue } from './jsonc-edits.js';
 import { discoverSource, sourceParent } from './sources.js';
 import {
@@ -27,32 +29,12 @@ import { determinablyAbsent, observationFailure } from './declared.js';
 import { ConfigurationError, type ResolvedConfiguration, type Diagnostic } from './types.js';
 import { compareOrdinal } from './order.js';
 
-const identity = { project: Schema.NonEmptyString, domain: Schema.NonEmptyString };
-const editSchema = Schema.Union([
-  Schema.Struct({ ...identity, operation: Schema.Literal('create'), document: Schema.Json }),
-  Schema.Struct({
-    ...identity,
-    operation: Schema.Literal('set'),
-    pointer: Schema.String,
-    value: Schema.Json,
-  }),
-  Schema.Struct({
-    ...identity,
-    operation: Schema.Literals(['unset', 'suppress', 'remove-suppression']),
-    pointer: Schema.String,
-  }),
-  Schema.Struct({
-    ...identity,
-    operation: Schema.Literal('set-version'),
-    contractVersion: Schema.NonEmptyString,
-  }),
-]);
-export const editRequestSchema = Schema.Struct({
-  requestVersion: Schema.Literal(1),
-  edits: Schema.Array(editSchema),
-});
-export type EditRequest = typeof editRequestSchema.Type;
-type Edit = typeof editSchema.Type;
+let rigModule: typeof RigPackage | undefined;
+const requireModule = createRequire(import.meta.url);
+function loadRigPackage(): typeof RigPackage {
+  return (rigModule ??= requireModule('@rushstack/rig-package') as typeof RigPackage);
+}
+
 export interface EditTarget {
   project: string;
   domain: string;
@@ -87,10 +69,10 @@ function fieldPath(
   tolerateScalarDescent = false,
 ): (string | number)[] | undefined {
   const result: (string | number)[] = ['values'];
-  let cursor: unknown = Predicate.isObject(document) ? document.values : undefined;
+  let cursor: unknown = isObject(document) ? document.values : undefined;
   for (const part of pointerParts(pointer)) {
     let key: string | number = part;
-    if (cursor !== undefined && !Predicate.isObject(cursor) && !Array.isArray(cursor)) {
+    if (cursor !== undefined && !isObject(cursor) && !Array.isArray(cursor)) {
       if (tolerateScalarDescent) return undefined;
       return fail(
         'INVALID_POINTER',
@@ -115,7 +97,7 @@ function fieldPath(
     }
     result.push(key);
     cursor =
-      (Predicate.isObject(cursor) || Array.isArray(cursor)) && Object.hasOwn(cursor, key)
+      (isObject(cursor) || Array.isArray(cursor)) && Object.hasOwn(cursor, key)
         ? Reflect.get(cursor, key)
         : undefined;
   }
@@ -123,7 +105,7 @@ function fieldPath(
 }
 function valueAt(value: unknown, parts: (string | number)[]): unknown {
   for (const part of parts) {
-    if ((!Predicate.isObject(value) && !Array.isArray(value)) || !Object.hasOwn(value, part))
+    if ((!isObject(value) && !Array.isArray(value)) || !Object.hasOwn(value, part))
       return undefined;
     value = Reflect.get(value, part);
   }
@@ -231,10 +213,7 @@ function editDocument(
     // Only a true scalar replaces in place without formatting; objects and arrays are laid
     // out by the document's inferred indentation (or refused when it cannot be inferred).
     const scalarReplacement =
-      previous !== undefined &&
-      value !== undefined &&
-      !Predicate.isObject(value) &&
-      !Array.isArray(value);
+      previous !== undefined && value !== undefined && !isObject(value) && !Array.isArray(value);
     text = applyTextEdits(
       text,
       modify(
@@ -371,6 +350,7 @@ export function authoringScope(
     reads.addCandidate(contained(root, project.projectFolder), target.file, target.after);
   }
 
+  const { RigConfig } = loadRigPackage();
   for (const project of projects) {
     const folder = contained(root, project.projectFolder);
     let profile: string | undefined;
@@ -473,9 +453,7 @@ export async function previewInWorkspace(
   root: string,
   request: EditRequest,
 ): Promise<{ plan: EditPlan; workspace: Workspace }> {
-  const decoded = Schema.decodeUnknownSync(editRequestSchema)(request, {
-    onExcessProperty: 'error',
-  });
+  const decoded = decodeEditRequest(request);
   if (!decoded.edits.length || decoded.edits.length > 256)
     return fail('EDIT_LIMIT', 'Supply between 1 and 256 edits');
   const reads = new ReadContext(true);
@@ -485,7 +463,9 @@ export async function previewInWorkspace(
   const groups = new Map<string, Edit[]>();
   for (const edit of decoded.edits) {
     const key = JSON.stringify([edit.project, edit.domain]);
-    groups.set(key, [...(groups.get(key) ?? []), edit]);
+    const list = groups.get(key);
+    if (list) list.push(edit);
+    else groups.set(key, [edit]);
   }
   const targets: EditTarget[] = [];
   for (const [, edits] of [...groups].toSorted(([a], [b]) => compareOrdinal(a, b))) {
@@ -501,7 +481,7 @@ export async function previewInWorkspace(
           code: 'NATIVE_READ_ONLY',
           message: `${domain.name} is a ${domain.format ?? ''} domain: a tool's own file, which authoring does not edit yet`,
           project: first.project,
-          domain: domain.name,
+          domain: first.domain,
           file,
           nextAction:
             'Edit the file directly, then check it with validate, or check proposed contents first with previewCandidates',

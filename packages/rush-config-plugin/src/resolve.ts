@@ -1,9 +1,8 @@
 import { ReadContext, liveReads } from './read-context.js';
 import { discoverSource, sourceParent } from './sources.js';
-import { Predicate } from 'effect';
+import { isObject } from './input.js';
 import { interpretPaths } from './paths.js';
-import { runSemanticValidators, skippedValidators } from './semantic.js';
-import { contained, fail, pointer, pointerParts } from './json.js';
+import { contained, diagnostic, fail, pointer, pointerParts } from './json.js';
 import {
   checked,
   domainNamed,
@@ -13,7 +12,14 @@ import {
   type Resource,
 } from './registry.js';
 import type { Workspace } from './workspace.js';
-import type { Origin, Query, ResolvedConfiguration, VersionContract } from './types.js';
+import {
+  ConfigurationError,
+  type Diagnostic,
+  type Origin,
+  type Query,
+  type ResolvedConfiguration,
+  type VersionContract,
+} from './types.js';
 
 interface State {
   values: Record<string, unknown>;
@@ -42,7 +48,7 @@ function record(
 ): void {
   map[pointer(parts)] = origin;
   if (Array.isArray(value)) value.forEach((v, i) => record(v, [...parts, String(i)], origin, map));
-  else if (Predicate.isObject(value))
+  else if (isObject(value))
     for (const [key, v] of Object.entries(value)) record(v, [...parts, key], origin, map);
 }
 function assign(
@@ -58,7 +64,7 @@ function assign(
   const mode = contract.merge?.[at] ?? 'replace';
   const previous = Object.hasOwn(target, key) ? target[key] : undefined;
   if (mode === 'merge' && previous !== undefined) {
-    if (!Predicate.isObject(previous) || !Predicate.isObject(value))
+    if (!isObject(previous) || !isObject(value))
       return fail('MERGE_TYPE', 'Object merge requires object inputs', origin.source, at);
     for (const [child, childValue] of Object.entries(value))
       assign(state, previous, child, childValue, [...parts, child], origin, contract);
@@ -71,7 +77,7 @@ function assign(
     state.provenance[at] = origin;
     value.forEach((v, i) => record(v, [...parts, String(offset + i)], origin, state.provenance));
   } else {
-    if (mode === 'merge' && !Predicate.isObject(value))
+    if (mode === 'merge' && !isObject(value))
       return fail('MERGE_TYPE', 'Object merge requires an object', origin.source, at);
     if (mode === 'append' && !Array.isArray(value))
       return fail('MERGE_TYPE', 'Array append requires an array', origin.source, at);
@@ -87,7 +93,7 @@ function suppress(state: State, at: string, origin: Origin): void {
   let target: Record<string, unknown> = state.values;
   for (const part of parts.slice(0, -1)) {
     const value = Object.hasOwn(target, part) ? target[part] : undefined;
-    if (!Predicate.isObject(value))
+    if (!isObject(value))
       return fail(
         'SUPPRESSION_TARGET',
         'Suppression requires an inherited object property, not an array element',
@@ -121,6 +127,29 @@ function mergeRules(contract: VersionContract): void {
         );
     }
   }
+}
+
+let semanticPromise: Promise<typeof import('./semantic.js')> | undefined;
+const loadSemantic = () => (semanticPromise ??= import('./semantic.js'));
+
+function enrichFailure(
+  query: Query,
+  error: unknown,
+  version: string,
+  source: string,
+): ConfigurationError {
+  const original = diagnostic(error);
+  const enriched: Diagnostic[] = original.diagnostics.map((item) => ({
+    ...item,
+    project: query.project,
+    domain: query.domain,
+    contractVersion: version,
+    file: item.file ?? source,
+    severity: item.severity ?? 'error',
+    nextAction:
+      item.nextAction ?? 'Correct the named configuration or contract field and rerun validation',
+  }));
+  return new ConfigurationError(enriched, original.checks);
 }
 
 export async function resolve(
@@ -171,7 +200,7 @@ export async function resolve(
     );
   try {
     mergeRules(contract);
-    const validate = validators(root, registry, contract, reads, workspace.validators);
+    const validate = await validators(root, registry, contract, reads, workspace.validators);
     const active = new Set<string>();
     function load(current: Resource): State {
       if (active.has(current.file))
@@ -262,8 +291,14 @@ export async function resolve(
           }
         : {}),
     };
+    if (!contract.validators?.length || result.absent) return result;
+    const { runSemanticValidators } = await loadSemantic();
     return await runSemanticValidators(root, folder, registry, contract, result, reads);
   } catch (error) {
+    if (!contract.validators?.length) {
+      throw enrichFailure(query, error, first.contractVersion, start.file);
+    }
+    const { skippedValidators } = await loadSemantic();
     throw skippedValidators(query, contract, error, first.contractVersion, start.file);
   }
 }

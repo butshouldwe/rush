@@ -1,4 +1,4 @@
-import { Predicate } from 'effect';
+import { isObject } from './input.js';
 import { compareOrdinal } from './order.js';
 import { sameObservation, type ObservedInput } from './read-context.js';
 import type { EditPlan } from './edits.js';
@@ -7,7 +7,7 @@ import type { Diagnostic } from './types.js';
 /** Key-order-independent serialization, so a plan round-tripped through a normalizer still matches. */
 export function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) =>
-    Predicate.isObject(item) && !Array.isArray(item)
+    isObject(item) && !Array.isArray(item)
       ? Object.fromEntries(
           Object.keys(item)
             .toSorted()
@@ -53,7 +53,7 @@ function inputDrift(
   if (!Array.isArray(previewed)) return [];
   const before = new Map<string, ObservedInput>();
   for (const item of previewed)
-    if (Predicate.isObject(item) && typeof item.path === 'string')
+    if (isObject(item) && typeof item.path === 'string')
       before.set(item.path, item as unknown as ObservedInput);
   const after = new Map(current.map((input) => [input.path, input]));
   const drift: { file: string; change: string }[] = [];
@@ -94,7 +94,7 @@ export function planDrift(
       now = fresh.targets[i];
     if (canonical(was) === canonical(now)) continue;
     const file =
-      now?.file ?? (Predicate.isObject(was) && typeof was.file === 'string' ? was.file : undefined);
+      now?.file ?? (isObject(was) && typeof was.file === 'string' ? was.file : undefined);
     return stale('Planned change does not match a fresh preview of the same request', file);
   }
   if (fresh.sourceScopeFingerprint !== submitted.sourceScopeFingerprint)

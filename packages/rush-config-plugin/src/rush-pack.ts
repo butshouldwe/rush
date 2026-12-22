@@ -8,42 +8,20 @@ import type {
   RushProjectConfiguration,
 } from '@rushstack/rush-sdk';
 import type { CommandLineConfiguration } from '@rushstack/rush-sdk/lib/api/CommandLineConfiguration';
-import { Predicate } from 'effect';
+import { isObject } from './input.js';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { parseJson, pointer } from './json.js';
 import { compareOrdinal } from './order.js';
+import {
+  builtInDomains,
+  builtInNames,
+  isBuiltInName,
+  type BuiltInName,
+} from './built-in-domains.js';
 import type { RushEngine, RushLib } from './rush-engine.js';
 import type { Diagnostic, EvaluatedTarget } from './types.js';
 
-/**
- * The built-in domains: Rush's own configuration files, checked by Rush's own loaders. They need
- * no registration. Their names carry a `rush:` prefix, which registered domain names cannot.
- *
- * Each one covers configuration that Rush reads only in some commands, so a defect hides until
- * one of them runs. Rush validates `rush.json`, `command-line.json` and the files `rush.json`
- * loads (experiments, plugins, pnpm, version policies, subspaces) before any command starts, so
- * those need no domain here.
- */
-export const builtInDomains = [
-  {
-    name: 'rush:rush-project',
-    scope: 'project',
-    file: 'config/rush-project.json',
-    description:
-      "Each project's rush-project.json, as Rush loads it for a phased command (local file or rig profile, with extends), checked against every phased command's phases",
-  },
-  {
-    name: 'rush:deploy',
-    scope: 'repository',
-    file: 'common/config/rush/deploy*.json',
-    description:
-      'Every rush deploy scenario, loaded as rush deploy loads it, with every project it names checked against rush.json',
-  },
-] as const;
-
-export type BuiltInName = (typeof builtInDomains)[number]['name'];
-export const builtInNames: readonly string[] = builtInDomains.map((domain) => domain.name);
-export const isBuiltInName = (name: string): name is BuiltInName => builtInNames.includes(name);
+export { builtInDomains, builtInNames, isBuiltInName, type BuiltInName };
 
 export interface PackSelection {
   /** Exact project names for the project-scoped built-in domains. */
@@ -103,7 +81,7 @@ const asTerminal = (terminal: CapturingTerminal): Terminal => terminal as unknow
 function hasProjectLoader(lib: RushLib): boolean {
   const loader: unknown = Reflect.get(lib, 'RushProjectConfiguration');
   return (
-    (typeof loader === 'function' || Predicate.isObject(loader)) &&
+    (typeof loader === 'function' || isObject(loader)) &&
     typeof Reflect.get(loader, 'tryLoadForProjectAsync') === 'function'
   );
 }
@@ -117,13 +95,13 @@ function internal<T>(engine: AvailableEngine, module: string, name: string): T |
   // `_RushInternals` is a class with a static `loadModule`, so it is a function, not an object.
   const internals: unknown = Reflect.get(engine.lib, '_RushInternals');
   const loadModule: unknown =
-    typeof internals === 'function' || Predicate.isObject(internals)
+    typeof internals === 'function' || isObject(internals)
       ? Reflect.get(internals, 'loadModule')
       : undefined;
   try {
     const loaded =
       typeof loadModule === 'function' ? loadModule.call(internals, module) : undefined;
-    if (Predicate.isObject(loaded) && loaded[name] !== undefined) return loaded[name] as T;
+    if (isObject(loaded) && loaded[name] !== undefined) return loaded[name] as T;
   } catch (error) {
     if (error instanceof Error && error.message) return error.message;
   }
@@ -143,9 +121,9 @@ function phasedCommands(api: CommandLineApi, rush: RushConfiguration): CommandLi
   const pluginsFile = path.join(rush.commonRushConfigFolder, 'rush-plugins.json');
   if (fs.existsSync(pluginsFile)) {
     const json = parseJson(fs.readFileSync(pluginsFile, 'utf8'), pluginsFile);
-    const plugins = Predicate.isObject(json) && Array.isArray(json.plugins) ? json.plugins : [];
+    const plugins = isObject(json) && Array.isArray(json.plugins) ? json.plugins : [];
     for (const plugin of plugins) {
-      if (!Predicate.isObject(plugin)) continue;
+      if (!isObject(plugin)) continue;
       const { autoinstallerName, packageName, pluginName } = plugin;
       if (![autoinstallerName, packageName, pluginName].every((v) => typeof v === 'string'))
         continue;
@@ -180,7 +158,7 @@ function runs(phase: IPhase, project: RushConfigurationProject): boolean {
  * `extends` names (node-core-library's "Cannot find module" message). Not a defect in the file.
  */
 function notInstalled(error: unknown): boolean {
-  if (Predicate.isObject(error) && error.code === 'MODULE_NOT_FOUND') return true;
+  if (isObject(error) && error.code === 'MODULE_NOT_FOUND') return true;
   return error instanceof Error && error.message.startsWith('Cannot find module ');
 }
 
@@ -339,9 +317,9 @@ function localOperationNames(project: RushConfigurationProject): Set<string> {
   // Rush has already loaded this file, so it parses; leniently, as Rush's own loader does.
   const json: unknown = parseJsonc(fs.readFileSync(file, 'utf8'), [], { allowTrailingComma: true });
   const settings =
-    Predicate.isObject(json) && Array.isArray(json.operationSettings) ? json.operationSettings : [];
+    isObject(json) && Array.isArray(json.operationSettings) ? json.operationSettings : [];
   for (const setting of settings)
-    if (Predicate.isObject(setting) && typeof setting.operationName === 'string')
+    if (isObject(setting) && typeof setting.operationName === 'string')
       names.add(setting.operationName);
   return names;
 }
@@ -437,8 +415,7 @@ async function checkDeployScenarios(
     names.forEach((value, index) => unknown(value, ['deploymentProjectNames', String(index)]));
     const settings = Array.isArray(json.projectSettings) ? json.projectSettings : [];
     settings.forEach((setting, index) => {
-      if (!Predicate.isObject(setting) || !Array.isArray(setting.additionalProjectsToInclude))
-        return;
+      if (!isObject(setting) || !Array.isArray(setting.additionalProjectsToInclude)) return;
       setting.additionalProjectsToInclude.forEach((value, inner) =>
         unknown(value, [
           'projectSettings',

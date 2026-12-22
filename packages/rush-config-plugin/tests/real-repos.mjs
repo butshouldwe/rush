@@ -274,7 +274,7 @@ fs.writeFileSync(
   `import fs from 'node:fs';import assert from 'node:assert/strict';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';import {createClient,ConfigurationError} from '@butshouldwe/rush-config-plugin';
 const resolved=import.meta.resolve('@butshouldwe/rush-config-plugin');assert(resolved.includes('/node_modules/.pnpm/'));assert.equal(resolved,pathToFileURL(fs.realpathSync(new URL('./node_modules/@butshouldwe/rush-config-plugin/dist/index.js',import.meta.url))).href);
 const c=createClient({root:process.argv[2]}),q={project:process.argv[3],domain:'u01-proof'};const value=await c.get(q);const expected=JSON.parse(fs.readFileSync(process.argv[4],'utf8')).data;assert.deepEqual(value,expected);
-const require=createRequire(resolved);const {Effect}=await import(pathToFileURL(require.resolve('effect')).href);assert.deepEqual(await Effect.runPromise(c.getEffect(q)),value);
+assert.deepEqual(await c.getResult(q),{ok:true,value});
 await assert.rejects(c.get({project:'not-a-registered-project',domain:'u01-proof'}),e=>e instanceof ConfigurationError&&e.diagnostics[0].code==='UNKNOWN_PROJECT');
 console.log(JSON.stringify({resolved,effectAgreement:true,project:value.project}));`,
 );

@@ -12,7 +12,7 @@ import {
 } from './index.js';
 import { parseJson, readJson } from './json.js';
 import type { EvaluatedTarget, RushLibModule } from './types.js';
-import { Predicate } from 'effect';
+import { isObject } from './input.js';
 
 const authorCommands = [
   'preview',
@@ -115,7 +115,7 @@ function physicalOutput(file: string): string {
     try {
       return path.join(fs.realpathSync(cursor), ...remainder);
     } catch (error) {
-      if (!Predicate.isObject(error) || error.code !== 'ENOENT') throw error;
+      if (!isObject(error) || error.code !== 'ENOENT') throw error;
       const parent = path.dirname(cursor);
       if (parent === cursor) throw error;
       remainder.unshift(path.basename(cursor));
@@ -137,11 +137,11 @@ export interface RunContext {
   readonly rushLib?: RushLibModule;
 }
 function checkPlannedResult(file: string | undefined, plan: unknown): void {
-  if (!file || !Predicate.isObject(plan)) return;
+  if (!file || !isObject(plan)) return;
   const destination = physicalOutput(file);
   if (
     Array.isArray(plan.targets) &&
-    plan.targets.some((target) => Predicate.isObject(target) && target.file === destination)
+    plan.targets.some((target) => isObject(target) && target.file === destination)
   )
     throw new Error('Result file cannot be a planned destination');
 }
@@ -344,7 +344,7 @@ export async function run(argv: readonly string[], context: RunContext): Promise
     } else if (operation === 'apply') {
       const input = inputFile(parsed.values['plan-file']);
       let plan: unknown = input;
-      if (Predicate.isObject(input) && 'resultVersion' in input) {
+      if (isObject(input) && 'resultVersion' in input) {
         if (
           input.resultVersion !== 1 ||
           input.status !== 'success' ||
@@ -412,7 +412,7 @@ export async function run(argv: readonly string[], context: RunContext): Promise
     diagnostics =
       error instanceof ConfigurationError
         ? error.diagnostics
-        : Predicate.isObject(error) &&
+        : isObject(error) &&
             typeof error.code === 'string' &&
             typeof error.errno === 'number' &&
             error.code !== 'ENOENT'
@@ -482,13 +482,13 @@ export async function run(argv: readonly string[], context: RunContext): Promise
   if (json) process.stdout.write(serialized);
   else {
     process.stdout.write(`${operation}: ${status}\n`);
-    if (operation === 'validate' && Predicate.isObject(data) && Predicate.isObject(data.counts)) {
+    if (operation === 'validate' && isObject(data) && isObject(data.counts)) {
       const { selected, passed, failed, absent } = data.counts;
       process.stdout.write(
         `Checked ${String(passed)} passed, ${String(failed)} failed, ${String(absent)} absent of ${String(selected)} selected\n`,
       );
     }
-    if (operation === 'apply' && Predicate.isObject(data))
+    if (operation === 'apply' && isObject(data))
       process.stdout.write(
         JSON.stringify({ operationId: data.operationId, journal: data.journal, effects }, null, 2) +
           '\n',
