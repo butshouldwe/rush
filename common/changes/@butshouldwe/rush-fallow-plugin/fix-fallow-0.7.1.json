@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@butshouldwe/rush-fallow-plugin",
+      "comment": "Multiplex pooled stall watches onto one shared asynchronous process-table monitor (`FA-1`), index project prefixes by longest path match and scope `realpathSync` and `package.json` reads to scanned projects (`FA-2`), and sync `projectFileBase` with `rush-sbom-plugin`'s `scenarioFileBase` `--<sha256-16>` disambiguation pinned by source-text evaluation (`FA-3`).",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin",
+  "email": "chief@butshouldwe.com"
+}

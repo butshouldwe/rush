@@ -61,6 +61,23 @@ describe('attributePath', () => {
   it('does not confuse folder prefixes (projects/lib-b2 is not lib-b)', () => {
     expect(attributePath('projects/lib-b2/src/x.js', projects)).toBe(UNATTRIBUTED);
   });
+  it('attributes nested project folders by longest prefix regardless of rush.json order', () => {
+    const nestedOuterFirst: RushProject[] = [
+      { packageName: 'outer-web', projectFolder: 'apps/web' },
+      { packageName: 'inner-widget', projectFolder: 'apps/web/packages/widget' },
+    ];
+    expect(attributePath('apps/web/packages/widget/src/index.ts', nestedOuterFirst)).toBe(
+      'inner-widget',
+    );
+    expect(attributePath('apps/web/src/app.tsx', nestedOuterFirst)).toBe('outer-web');
+    expect(attributePath('apps/web/packages/other/src/x.ts', nestedOuterFirst)).toBe('outer-web');
+
+    const nestedInnerFirst = nestedOuterFirst.toReversed();
+    expect(attributePath('apps/web/packages/widget/src/index.ts', nestedInnerFirst)).toBe(
+      'inner-widget',
+    );
+    expect(attributePath('apps/web/src/app.tsx', nestedInnerFirst)).toBe('outer-web');
+  });
 });
 
 describe('findingsFromCheck', () => {
