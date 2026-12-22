@@ -1,0 +1,17 @@
+{
+  "name": "@butshouldwe/rush-hook-runner-plugin",
+  "entries": [
+    {
+      "version": "0.1.0",
+      "tag": "@butshouldwe/rush-hook-runner-plugin_v0.1.0",
+      "date": "Tue, 22 Dec 2026 12:11:06 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "First release: add `@butshouldwe/rush-hook-runner-plugin` (`rush pre-commit`, `rush pre-push`, `rush hook-run --hook <name>`), executing declarative hook pipelines from `common/config/rush-plugins/rush-hook-runner-plugin.json` inside a single booted Rush Node process instead of spawning Rush multiple times per git hook. Supports shared memoized staged/changed git file lists, per-step `whenStagedGlobs` / `whenChangedGlobs` / `skipEnv` predicates, in-process sibling `globalPlugin` and `module` dispatch, bounded shell-free child commands with `{stagedFiles}` / `{changedFiles}` argv splicing, parallel step groups, `fail-fast` vs `collect-all` reporting, per-step timings, `--dry-run`, `--json`, and non-clobbering `--json-file` envelopes."
+          }
+        ]
+      }
+    }
+  ]
+}
