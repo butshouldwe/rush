@@ -1,0 +1,83 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/command-line.schema.json",
+  "commands": [
+    {
+      "commandKind": "globalPlugin",
+      "name": "hook-run",
+      "summary": "Execute a named hook pipeline from rush-hook-runner-plugin.json in a single Rush process",
+      "description": "Executes the declarative pipeline of stages configured under `hooks[<NAME>]` in common/config/rush-plugins/rush-hook-runner-plugin.json inside one booted Rush Node process. Evaluates fast git staged/changed predicates once, dispatches sibling globalPlugin commands or module handlers in-process, runs parallel step groups and bounded child commands with shared `{stagedFiles}` / `{changedFiles}` lists, and prints a per-step timing summary. Exit codes: 0 success, 1 step failure or result file write error, 2 usage or configuration error.",
+      "safeForSimultaneousRushProcesses": true
+    },
+    {
+      "commandKind": "globalPlugin",
+      "name": "pre-commit",
+      "summary": "Execute the `pre-commit` hook pipeline in a single Rush process",
+      "description": "Shorthand for `rush hook-run --hook pre-commit`. Runs all configured pre-commit stages in-process with one shared staged/changed file query and per-step timings.",
+      "safeForSimultaneousRushProcesses": true
+    },
+    {
+      "commandKind": "globalPlugin",
+      "name": "pre-push",
+      "summary": "Execute the `pre-push` hook pipeline in a single Rush process",
+      "description": "Shorthand for `rush hook-run --hook pre-push`. Runs all configured pre-push stages in-process with one shared changed/staged file query and per-step timings.",
+      "safeForSimultaneousRushProcesses": true
+    }
+  ],
+  "parameters": [
+    {
+      "parameterKind": "string",
+      "longName": "--hook",
+      "argumentName": "NAME",
+      "description": "Name of the hook pipeline defined under `hooks` in common/config/rush-plugins/rush-hook-runner-plugin.json (for example `pre-commit`, `pre-push`, or a custom gate name). Required for `rush hook-run`.",
+      "associatedCommands": ["hook-run"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--base",
+      "argumentName": "REF",
+      "description": "Override the base ref used to compute changed files for `whenChangedGlobs` and `{changedFiles}`.",
+      "associatedCommands": ["hook-run", "pre-commit", "pre-push"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--fetch",
+      "description": "Fetch the remote-tracking base branch once before computing changed files.",
+      "associatedCommands": ["hook-run", "pre-commit", "pre-push"]
+    },
+    {
+      "parameterKind": "choice",
+      "longName": "--mode",
+      "description": "Failure handling mode, overriding the hook's configured `mode` (default `fail-fast`).",
+      "alternatives": [
+        {
+          "name": "fail-fast",
+          "description": "Stop launching subsequent stages and unstarted steps after the first failure."
+        },
+        {
+          "name": "collect-all",
+          "description": "Run every eligible stage and step to completion and report all failures together."
+        }
+      ],
+      "associatedCommands": ["hook-run", "pre-commit", "pre-push"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--dry-run",
+      "description": "Evaluate skipEnv and git predicates and report which steps would run or skip without executing them.",
+      "associatedCommands": ["hook-run", "pre-commit", "pre-push"]
+    },
+    {
+      "parameterKind": "flag",
+      "longName": "--json",
+      "description": "Print the structured hook run report (including per-step timings) as JSON on stdout.",
+      "associatedCommands": ["hook-run", "pre-commit", "pre-push"]
+    },
+    {
+      "parameterKind": "string",
+      "longName": "--json-file",
+      "argumentName": "FILE",
+      "description": "Write the structured result envelope { status, exitCode, data } atomically to a new FILE (never overwriting an existing path). Relative paths resolve from the invoked folder.",
+      "associatedCommands": ["hook-run", "pre-commit", "pre-push"]
+    }
+  ]
+}
