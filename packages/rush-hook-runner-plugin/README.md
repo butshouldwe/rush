@@ -46,9 +46,9 @@ Then run `rush update` and point `common/git-hooks/pre-commit` / `pre-push` to a
       "skipEnv": "SKIP_PRE_COMMIT",
       "stages": [
         {
-          "id": "partner-auto-patch",
+          "id": "palette-auto-patch",
           "kind": "command",
-          "whenStagedGlobs": ["common/changes/@scope/partner-config/**"],
+          "whenStagedGlobs": ["common/changes/@acme/palette-config/**"],
           "command": "node",
           "args": ["tools/auto-patch.mjs", "{matchedStagedFiles}"],
           "refreshGitAfter": true

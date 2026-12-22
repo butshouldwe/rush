@@ -29,9 +29,9 @@ const CATEGORIES = [
   'rigs',
   'packages/core',
   'packages/shared',
-  'design-system',
-  'react-components',
-  'node-components',
+  'theme-library',
+  'ui-libraries',
+  'service-libraries',
   'tools',
   'apps',
 ] as const;

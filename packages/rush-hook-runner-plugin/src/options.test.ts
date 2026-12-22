@@ -62,11 +62,11 @@ describe('AlreadyReportedError interop (parity pin with @rushstack/node-core-lib
 
 describe('compileGlobs (with brace alternation)', () => {
   it('matches *, **, ?, and {a,b,c} segment alternations', () => {
-    const match = compileGlobs(['**/*.{ts,tsx,json}', 'common/changes/@scope/partner-config/**']);
+    const match = compileGlobs(['**/*.{ts,tsx,json}', 'common/changes/@acme/palette-config/**']);
     expect(match('packages/ui/src/Button.tsx')).toBe(true);
     expect(match('package.json')).toBe(true);
     expect(match('packages/ui/README.md')).toBe(false);
-    expect(match('common/changes/@scope/partner-config/change.md')).toBe(true);
+    expect(match('common/changes/@acme/palette-config/change.md')).toBe(true);
   });
 });
 

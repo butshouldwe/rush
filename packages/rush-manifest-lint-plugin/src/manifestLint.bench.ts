@@ -23,12 +23,12 @@ const OID_OLD = 'a'.repeat(40);
 const OID_NEW = 'b'.repeat(40);
 
 const CATEGORIES = [
-  'react-components',
-  'node-components',
+  'ui-libraries',
+  'service-libraries',
   'tools',
-  'react-apps',
-  'node-apps',
-  'design-system',
+  'web-demos',
+  'worker-demos',
+  'theme-library',
 ] as const;
 
 interface SyntheticProject {
@@ -50,7 +50,7 @@ function buildMonorepoFixture(): {
 
   for (let i = 0; i < PROJECT_COUNT; i++) {
     const category = CATEGORIES[i % CATEGORIES.length]!;
-    const isApp = category === 'react-apps' || category === 'node-apps';
+    const isApp = category === 'web-demos' || category === 'worker-demos';
     const baseName = `pkg-${String(i).padStart(3, '0')}`;
     const packageName = isApp ? baseName : `@acme/${baseName}`;
     const projectFolder = `${category}/${baseName}`;
@@ -61,7 +61,7 @@ function buildMonorepoFixture(): {
       const depIdx = i - step * 7;
       if (depIdx >= 0) {
         const depCat = CATEGORIES[depIdx % CATEGORIES.length]!;
-        const depIsApp = depCat === 'react-apps' || depCat === 'node-apps';
+        const depIsApp = depCat === 'web-demos' || depCat === 'worker-demos';
         if (!depIsApp) {
           internalDeps.push([
             `@acme/pkg-${String(depIdx).padStart(3, '0')}`,
@@ -154,7 +154,7 @@ function buildMonorepoFixture(): {
         fields: [
           'packageManager',
           'workspaces',
-          { field: 'config.sonarqube', reason: 'Use sonar.json' },
+          { field: 'config.qualityReport', reason: 'Use quality.json' },
         ],
         scripts: ['prepare', 'postinstall'],
       },
@@ -174,17 +174,12 @@ function buildMonorepoFixture(): {
         verifyRushJsonMatch: true,
         policies: [
           {
-            projectFolders: ['react-apps/*', 'node-apps/*'],
+            projectFolders: ['web-demos/*', 'worker-demos/*'],
             forbiddenScopes: ['@acme'],
             matchFolderBasename: true,
           },
           {
-            projectFolders: [
-              'react-components/*',
-              'node-components/*',
-              'tools/*',
-              'design-system/*',
-            ],
+            projectFolders: ['ui-libraries/*', 'service-libraries/*', 'tools/*', 'theme-library/*'],
             requiredScope: '@acme',
           },
         ],

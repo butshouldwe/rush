@@ -224,7 +224,7 @@ fs.writeFileSync(process.argv[2], JSON.stringify(process.argv.slice(3)));
     repo.write('packages/ui/src/file with spaces.ts', 'export const x = 1;\n');
     repo.commitAll('base');
 
-    // Stage edits to package.json and a TypeScript file with spaces in its name (no partner-config changes!).
+    // Stage edits to package.json and a TypeScript file with spaces in its name (no palette-config changes!).
     repo.write('packages/ui/package.json', '{"name":"@scope/ui","version":"1.0.0"}\n');
     repo.write('packages/ui/src/file with spaces.ts', 'export const x = 2;\n');
     repo.git('add', 'packages/ui/package.json', 'packages/ui/src/file with spaces.ts');
@@ -242,9 +242,9 @@ fs.writeFileSync(process.argv[2], JSON.stringify(process.argv.slice(3)));
           mode: 'fail-fast',
           stages: [
             {
-              id: 'partner-auto-patch',
+              id: 'palette-auto-patch',
               kind: 'command',
-              whenStagedGlobs: ['common/changes/@scope/partner-config/**'],
+              whenStagedGlobs: ['common/changes/@acme/palette-config/**'],
               command: process.execPath,
               args: ['-e', 'process.exit(99)'],
             },
@@ -348,7 +348,7 @@ fs.writeFileSync(process.argv[2], JSON.stringify(process.argv.slice(3)));
     expect(envelope.status).toBe('success');
     expect(envelope.exitCode).toBe(0);
     expect(envelope.data?.steps.map((s) => [s.id, s.status])).toEqual([
-      ['partner-auto-patch', 'skipped'],
+      ['palette-auto-patch', 'skipped'],
       ['manifest-lint', 'passed'],
       ['sibling-format-check', 'passed'],
       ['command-with-files', 'passed'],

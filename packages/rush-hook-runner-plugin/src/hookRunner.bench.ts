@@ -27,7 +27,7 @@ const stagedList = Array.from({ length: STAGED_COUNT }, (_, i) =>
 );
 const changedList = Array.from({ length: CHANGED_COUNT }, (_, i) =>
   i % 40 === 0
-    ? `packages/pkg-${i % 400}/config/sonar.json`
+    ? `packages/pkg-${i % 400}/config/quality.json`
     : `packages/pkg-${i % 400}/src/module-${i % 11}/changed-${i}.ts`,
 );
 
@@ -82,11 +82,11 @@ const rawConfig = {
       skipEnv: 'SKIP_PRE_COMMIT',
       stages: [
         {
-          id: 'partner-auto-patch',
+          id: 'palette-auto-patch',
           kind: 'command',
-          whenStagedGlobs: ['common/changes/@scope/partner-config/**'],
+          whenStagedGlobs: ['common/changes/@acme/palette-config/**'],
           command: 'node',
-          args: ['tools/partner-patch.mjs'],
+          args: ['tools/palette-patch.mjs'],
         },
         {
           name: 'staged-gates',
@@ -144,10 +144,10 @@ const rawConfig = {
               parameters: { '--json': true },
             },
             {
-              id: 'sonar-check',
+              id: 'quality-check',
               kind: 'module',
-              whenChangedGlobs: ['**/config/sonar.json'],
-              module: './tools/sonar-check.mjs',
+              whenChangedGlobs: ['**/config/quality.json'],
+              module: './tools/quality-check.mjs',
             },
           ],
         },
@@ -185,7 +185,7 @@ const rushConfig = { rushJsonFolder: '/repo' };
 const predicateMatcher = compileGlobs([
   '**/*.{ts,tsx,js,mjs,cjs,json}',
   '**/config/*.json',
-  'common/changes/@scope/partner-config/**',
+  'common/changes/@acme/palette-config/**',
 ]);
 
 // Verify collection-time invariants before registering benchmarks.

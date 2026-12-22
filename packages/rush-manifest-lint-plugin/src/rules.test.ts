@@ -33,10 +33,10 @@ function lintRaw(
 function forbiddenFieldsFixtureManifest(name: string): string {
   return JSON.stringify({
     name,
-    version: '1.0.0',
+    version: '2.3.1',
     packageManager: 'pnpm@10.0.0',
     workspaces: ['packages/*'],
-    config: { sonarqube: { projectKey: 'x' } },
+    config: { qualityReport: { projectKey: 'x' } },
     scripts: { prepare: 'husky', postinstall: 'node build.js' },
   });
 }
@@ -44,28 +44,28 @@ function forbiddenFieldsFixtureManifest(name: string): string {
 describe('declarative manifest lint rules', () => {
   describe('workspaceProtocol', () => {
     const internal = [
-      makeProject('@pcln/web-components-wrapper', 'react-components/web-components-wrapper'),
-      makeProject('@pcln/analytics', 'node-components/analytics', { version: '5.1.14' }),
-      makeProject('@pcln/error-boundary', 'react-components/error-boundary', { version: '17.2.6' }),
-      makeProject('@pcln/horizon', 'design-system/horizon', { version: '2.4.0' }),
+      makeProject('@acme/widget-kit', 'ui-libraries/widget-kit', { version: '0.7.3' }),
+      makeProject('@acme/metrics', 'service-libraries/metrics', { version: '3.4.2' }),
+      makeProject('@acme/render-guard', 'ui-libraries/render-guard', { version: '8.6.1' }),
+      makeProject('@acme/theme', 'theme-library/theme', { version: '4.2.5' }),
     ];
 
     it('catches non-workspace peerDependencies and dependencies naming internal Rush projects', () => {
       const raw = JSON.stringify(
         {
-          name: '@pcln/web-components-wrapper',
-          version: '1.0.0',
+          name: '@acme/widget-kit',
+          version: '0.7.3',
           dependencies: {
-            '@pcln/horizon': 'workspace:*',
+            '@acme/theme': 'workspace:*',
             react: '^19.0.0',
           },
           devDependencies: {
-            '@pcln/analytics': 'workspace:^',
-            '@pcln/error-boundary': 'workspace:^17.2.6',
+            '@acme/metrics': 'workspace:^',
+            '@acme/render-guard': 'workspace:^8.6.1',
           },
           peerDependencies: {
-            '@pcln/analytics': '^5.1.14',
-            '@pcln/error-boundary': '^17.2.6',
+            '@acme/metrics': '^3.4.2',
+            '@acme/render-guard': '^8.6.1',
           },
         },
         null,
@@ -74,19 +74,19 @@ describe('declarative manifest lint rules', () => {
 
       const { violations } = lintRaw(internal[0]!, raw, {}, internal);
       expect(violations.map((v) => ({ rule: v.rule, pointer: v.pointer }))).toEqual([
-        { rule: 'workspaceProtocol', pointer: '/peerDependencies/@pcln~1analytics' },
-        { rule: 'workspaceProtocol', pointer: '/peerDependencies/@pcln~1error-boundary' },
+        { rule: 'workspaceProtocol', pointer: '/peerDependencies/@acme~1metrics' },
+        { rule: 'workspaceProtocol', pointer: '/peerDependencies/@acme~1render-guard' },
       ]);
     });
 
     it('flags workspace:~ or workspace:exact unless configured in allowedForms, and honours exemptions', () => {
       const raw = JSON.stringify({
-        name: '@pcln/web-components-wrapper',
-        version: '1.0.0',
+        name: '@acme/widget-kit',
+        version: '0.7.3',
         dependencies: {
-          '@pcln/analytics': 'workspace:~5.1.14',
-          '@pcln/error-boundary': '^17.2.6',
-          aliased: 'npm:@pcln/horizon@^2.4.0',
+          '@acme/metrics': 'workspace:~3.4.2',
+          '@acme/render-guard': '^8.6.1',
+          aliased: 'npm:@acme/theme@^4.2.5',
         },
       });
 
@@ -99,8 +99,8 @@ describe('declarative manifest lint rules', () => {
               allowedForms: ['workspace:*'],
               exemptions: [
                 {
-                  package: '@pcln/web-components-*',
-                  dependency: '@pcln/error-boundary',
+                  package: '@acme/widget-*',
+                  dependency: '@acme/render-guard',
                   section: 'dependencies',
                 },
               ],
@@ -110,7 +110,7 @@ describe('declarative manifest lint rules', () => {
         internal,
       );
       expect(violations.map((v) => v.pointer)).toEqual([
-        '/dependencies/@pcln~1analytics',
+        '/dependencies/@acme~1metrics',
         '/dependencies/aliased',
       ]);
     });
@@ -141,8 +141,8 @@ describe('declarative manifest lint rules', () => {
 
   describe('forbiddenFields', () => {
     it('flags forbidden top-level fields, dot paths, and lifecycle scripts while respecting allowPackages', () => {
-      const blocked = makeProject('web-app', 'react-apps/web-app');
-      const allowed = makeProject('@pcln/native-tool', 'tools/native-tool');
+      const blocked = makeProject('demo-shop', 'web-demos/demo-shop', { version: '2.3.1' });
+      const allowed = makeProject('@acme/asset-packer', 'tools/asset-packer', { version: '2.3.1' });
       const options: PluginOptions = {
         rules: {
           forbiddenFields: {
@@ -150,33 +150,33 @@ describe('declarative manifest lint rules', () => {
               'packageManager',
               'workspaces',
               {
-                field: 'config.sonarqube',
-                reason: 'Use config/sonar.json instead',
+                field: 'config.qualityReport',
+                reason: 'Use config/quality.json instead',
               },
             ],
             scripts: [
               'prepare',
               {
                 script: 'postinstall',
-                allowPackages: ['@pcln/native-*'],
+                allowPackages: ['@acme/asset-*'],
               },
             ],
           },
         },
       };
 
-      const blockedRes = lintRaw(blocked, forbiddenFieldsFixtureManifest('web-app'), options);
+      const blockedRes = lintRaw(blocked, forbiddenFieldsFixtureManifest('demo-shop'), options);
       expect(blockedRes.violations.map((v) => v.pointer)).toEqual([
         '/packageManager',
         '/workspaces',
-        '/config/sonarqube',
+        '/config/qualityReport',
         '/scripts/prepare',
         '/scripts/postinstall',
       ]);
 
       const allowedRes = lintRaw(
         allowed,
-        forbiddenFieldsFixtureManifest('@pcln/native-tool'),
+        forbiddenFieldsFixtureManifest('@acme/asset-packer'),
         options,
       );
       expect(allowedRes.violations.map((v) => v.pointer)).not.toContain('/scripts/postinstall');
@@ -271,13 +271,14 @@ describe('declarative manifest lint rules', () => {
 
   describe('packageNaming and requiredScripts', () => {
     it('enforces rush.json name match, scope/basename rules, and required _phase:* scripts', () => {
-      const app = makeProject('@pcln/penny-portal', 'react-apps/penny-portal', {
+      const app = makeProject('@acme/gallery', 'web-demos/gallery', {
+        version: '6.2.0',
         reviewCategory: 'production',
         shouldPublish: false,
       });
       const raw = JSON.stringify({
-        name: '@pcln/wrong-name',
-        version: '1.0.0',
+        name: '@acme/other-gallery',
+        version: '6.2.0',
         scripts: {
           '_phase:build': 'next build',
           '_phase:test': '',
@@ -289,8 +290,8 @@ describe('declarative manifest lint rules', () => {
           packageNaming: {
             policies: [
               {
-                projectFolders: ['react-apps/*'],
-                forbiddenScopes: ['@pcln'],
+                projectFolders: ['web-demos/*'],
+                forbiddenScopes: ['@acme'],
                 matchFolderBasename: true,
               },
             ],
@@ -298,7 +299,7 @@ describe('declarative manifest lint rules', () => {
           requiredScripts: {
             policies: [
               {
-                projectFolders: ['react-apps/*'],
+                projectFolders: ['web-demos/*'],
                 scripts: ['_phase:build', '_phase:test', '_phase:lint'],
                 allowEmpty: false,
               },

@@ -69,7 +69,7 @@ The configuration file is optional (`{}` defaults enable `workspaceProtocol`, `n
   "baseRef": "origin/main",
   "defaultScope": "all",
   "partiallyStaged": "index",
-  "exclude": ["common/_graveyard/**"],
+  "exclude": ["common/archived-fixtures/**"],
   "rules": {
     "workspaceProtocol": {
       "enabled": true,
@@ -90,8 +90,8 @@ The configuration file is optional (`{}` defaults enable `workspaceProtocol`, `n
         "packageManager",
         "workspaces",
         {
-          "field": "config.sonarqube",
-          "reason": "Configure SonarQube in config/sonar.json instead"
+          "field": "config.qualityReport",
+          "reason": "Set report options in config/quality.json instead"
         }
       ],
       "scripts": [
@@ -138,7 +138,7 @@ The configuration file is optional (`{}` defaults enable `workspaceProtocol`, `n
       "verifyRushJsonMatch": true,
       "policies": [
         {
-          "projectFolders": ["react-apps/*", "node-apps/*"],
+          "projectFolders": ["web-demos/*", "worker-demos/*"],
           "forbiddenScopes": ["@scope"],
           "matchFolderBasename": true,
           "reason": "Deployable apps use unscoped names matching their folder"
@@ -165,7 +165,7 @@ The configuration file is optional (`{}` defaults enable `workspaceProtocol`, `n
 
 1. **`workspaceProtocol`**: Enforces `workspace:*` or `workspace:^` (including `workspace:^<semver>` by default; configurable via `allowedForms`) whenever `dependencies`, `devDependencies`, `peerDependencies`, or `optionalDependencies` reference an internal Rush project in `rush.json` (including `npm:<internal>@...` aliases).
 2. **`noDuplicateKeys`**: Single-pass raw JSON token/AST check catching duplicate object keys at any nesting depth with exact first-seen and duplicate `(line, column)` coordinates.
-3. **`forbiddenFields`**: Rejects disallowed top-level keys, dot paths (`config.sonarqube`), RFC 6901 JSON pointers (`/scripts/prepare`), or lifecycle `scripts` (`prepare`, `preinstall`, `postinstall`), with glob-capable `allowPackages` exemptions.
+3. **`forbiddenFields`**: Rejects disallowed top-level keys, dot paths (`config.qualityReport`), RFC 6901 JSON pointers (`/scripts/prepare`), or lifecycle `scripts` (`prepare`, `preinstall`, `postinstall`), with glob-capable `allowPackages` exemptions.
 4. **`bannedDependencies`**: Rejects banned dependency names or globs (including `npm:` aliases targeting a banned package), reporting `reason` and optional `replacement`.
 5. **`dependencyVersions`**: Enforces `minVersion`, `exactVersion`, `pinExact`, and cross-section `requireMatchingIn` (`present` | `compatible` | `same`) constraints while gracefully handling `workspace:*`, `catalog:`, `npm:`, `patch:`, `file:`, and `link:` specifiers.
 6. **`packageNaming` & `requiredScripts`**: Enforces `package.json#name === rush.json#packageName`, folder/category/publishability scope policies (`requiredScope`, `forbiddenScopes`, `matchFolderBasename`, `pattern`), and required `_phase:*` scripts.

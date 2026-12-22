@@ -26,7 +26,7 @@ describe('readOptions and JSON Schema parity', () => {
         baseRef: 'origin/main',
         defaultScope: 'staged',
         partiallyStaged: 'index',
-        exclude: ['common/_graveyard/**'],
+        exclude: ['common/archived-fixtures/**'],
         rules: {
           workspaceProtocol: {
             enabled: true,
@@ -47,9 +47,9 @@ describe('readOptions and JSON Schema parity', () => {
               'packageManager',
               'workspaces',
               {
-                field: 'config.sonarqube',
-                reason: 'Migrate to config/sonar.json',
-                allowPackages: ['@scope/legacy-sonar'],
+                field: 'config.qualityReport',
+                reason: 'Migrate to config/quality.json',
+                allowPackages: ['@scope/legacy-quality'],
               },
             ],
             scripts: [
@@ -98,8 +98,8 @@ describe('readOptions and JSON Schema parity', () => {
             verifyRushJsonMatch: true,
             policies: [
               {
-                projectFolders: ['react-apps/*', 'node-apps/*'],
-                forbiddenScopes: ['@pcln'],
+                projectFolders: ['web-demos/*', 'worker-demos/*'],
+                forbiddenScopes: ['@acme'],
                 matchFolderBasename: true,
                 reason: 'Deployed apps must be unscoped',
               },
@@ -183,7 +183,7 @@ describe('readOptions and JSON Schema parity', () => {
     ],
     [
       'invalid scope syntax in packageNaming',
-      { rules: { packageNaming: { policies: [{ requiredScope: 'pcln' }] } } },
+      { rules: { packageNaming: { policies: [{ requiredScope: 'acme' }] } } },
       'requiredScope must be a valid "@scope"',
     ],
     [
