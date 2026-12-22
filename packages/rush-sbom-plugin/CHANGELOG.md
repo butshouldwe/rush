@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-sbom-plugin
 
-This log was last generated on Mon, 14 Dec 2026 19:40:54 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 02:57:34 GMT and should not be manually modified.
+
+## 0.4.1
+Tue, 22 Dec 2026 02:57:34 GMT
+
+### Patches
+
+- Parse and Zod-validate each workspace `pnpm-lock.yaml` once per `runSbom` invocation instead of once per deploy scenario, sharing the `WorkspaceLockfile` and its memoized `dependencyPathsByKey` and snapshot edge graphs across scenarios; and replace `queue.shift()` and array-spread map inserts in `buildLockfileBom`, `unbound` and `generate` with cursor queues and in-place `.push()`.
 
 ## 0.4.0
 Mon, 14 Dec 2026 19:40:54 GMT

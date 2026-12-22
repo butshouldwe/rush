@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-config-plugin
 
-This log was last generated on Mon, 14 Dec 2026 18:09:42 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 02:57:34 GMT and should not be manually modified.
+
+## 0.6.0
+Tue, 22 Dec 2026 02:57:34 GMT
+
+### Minor changes
+
+- Replace the `effect` runtime dependency with zero-dependency TypeScript `Result` and input-validation primitives (`getResult`, `explainResult`, `discoverResult`, `validateResult`, `previewCandidatesResult`, `previewEditsResult`, `applyEditsResult`, `editStatusResult`, and `AbortSignal` cancellation on `applyEdits`), lazy-load `Ajv2020`, authoring, candidate, built-in Rush-pack, and semantic-validator modules on demand, and lazily verify only the queried project's `package.json` on single-project `get`, `explain`, and project-scoped `validate` calls.
 
 ## 0.5.0
 Mon, 14 Dec 2026 18:09:42 GMT

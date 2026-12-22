@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-oxfmt-plugin
 
-This log was last generated on Fri, 18 Dec 2026 22:38:55 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 02:57:34 GMT and should not be manually modified.
+
+## 0.4.2
+Tue, 22 Dec 2026 02:57:34 GMT
+
+### Patches
+
+- Start oxfmt once on `rush oxfmt-check` (instead of running a configuration preflight process first), probing the configuration only when `--list-different` exits 1 without naming any file or when checking only partially staged index blobs; drop per-file `lstatSync` across tracked files on `--all` in favor of one `git diff-files --diff-filter=DT` pass; ask `git diff` which staged files `oxfmt --write` modified instead of buffering every staged file in memory before and after; and filter non-file entries before `git hash-object` in `--changed` so replaced or deleted working-tree paths never abort with git exit 128.
 
 ## 0.4.1
 Fri, 18 Dec 2026 22:38:55 GMT

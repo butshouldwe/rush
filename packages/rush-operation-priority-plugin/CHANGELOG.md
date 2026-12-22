@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-operation-priority-plugin
 
-This log was last generated on Mon, 14 Dec 2026 14:02:41 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 02:57:34 GMT and should not be manually modified.
+
+## 0.2.0
+Tue, 22 Dec 2026 02:57:34 GMT
+
+### Minor changes
+
+- Add decoupled `slotWeights` execution concurrency budgeting (`Math.min(maxParallelism, slotWeight ?? previousWeight)` in `beforeExecuteIterationAsync`, pinned against Rush's weighted `Async.forEachAsync` dispatcher in `rushLibContract.test.ts`), `minParallelism` auto-gating (global or per-phase) so low-parallelism runs such as `-p 4` skip overrides cleanly with a concise diagnostic note, optional deterministic `cobuildJitter` (`fnv1a`) that preserves strict critical-path order on high-fan-out ancestors while spreading low-fan-out leaves across cobuild runners, a published JSON schema (`schemas/rush-operation-priority-plugin.schema.json`), CodSpeed benchmarks (`src/priority.bench.ts`), and the `rush operation-priority` `globalPlugin` CLI (`--validate`, `--from-telemetry <dir>`, `--explain`, `--json`, and `--json-file`).
 
 ## 0.1.2
 Mon, 14 Dec 2026 14:02:41 GMT

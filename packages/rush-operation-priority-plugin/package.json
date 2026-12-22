@@ -1,6 +1,6 @@
 {
   "name": "@butshouldwe/rush-operation-priority-plugin",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Rush plugin that starts the longest operations first, budgets concurrency slots with slotWeights, and provides rush operation-priority diagnostics.",
   "keywords": [
     "monorepo",
