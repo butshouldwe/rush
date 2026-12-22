@@ -35,9 +35,9 @@ on:
           packages/rush-config-plugin packages/rush-fallow-plugin packages/rush-sbom-plugin
           packages/rush-worktree-plugin packages/rush-oxfmt-plugin
           packages/rush-operation-priority-plugin packages/rush-cache-key-plugin
-          packages/rush-hook-runner-plugin
-          packages/rush-impact-plugin
           packages/rush-manifest-lint-plugin
+          packages/rush-impact-plugin
+          packages/rush-hook-runner-plugin
 
 concurrency:
   group: npm-release
@@ -135,9 +135,9 @@ jobs:
           --only @butshouldwe/rush-oxfmt-plugin
           --only @butshouldwe/rush-operation-priority-plugin
           --only @butshouldwe/rush-cache-key-plugin
-          --only @butshouldwe/rush-hook-runner-plugin
-          --only @butshouldwe/rush-impact-plugin
           --only @butshouldwe/rush-manifest-lint-plugin
+          --only @butshouldwe/rush-impact-plugin
+          --only @butshouldwe/rush-hook-runner-plugin
       # rush-config-plugin proves permission refusals; root ignores file modes, so it runs unprivileged.
       - name: Unit tests (rush-config-plugin, unprivileged)
         run: bash common/scripts/test-unprivileged.sh packages/rush-config-plugin
