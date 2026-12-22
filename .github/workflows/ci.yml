@@ -65,6 +65,8 @@ jobs:
         if: github.event_name == 'pull_request'
         run: node common/scripts/install-run-rush.js change --verify
       - run: node common/scripts/install-run-rush.js build
+      - name: Plugin memory, fs.readFileSync and ProcessRunner resource budgets
+        run: node --test scripts/resource-gate.test.mjs
       - run: node common/scripts/install-run-rush.js typecheck
       - run: node common/scripts/install-run-rush.js lint
       - run: node common/scripts/install-run-rush.js format:check

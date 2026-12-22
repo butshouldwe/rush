@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const COMPARATOR = 'packages/rush-config-plugin/src/order.ts';
 const TMP_HELPER = 'packages/rush-config-plugin/tests/realTmpDir.ts';
+const SYNTHETIC_TOPOLOGY = 'packages/rush-config-plugin/src/testing/syntheticMonorepo.ts';
 const BUDGET_CONFIG = 'packages/rush-config-plugin/vitest.config.mjs';
 // Code that may create a temp directory without realTmpDir(), each with the reason. Everything
 // else in the family, tests and their support modules wherever they live, uses the helper.
@@ -173,6 +174,23 @@ test('every realTmpDir is a byte-identical copy of the family helper', () => {
   for (const file of declarationsOf('realTmpDir')) {
     assert.match(file, /\/realTmpDir\.ts$/, `${file} declares its own realTmpDir`);
     assert.equal(read(file), canonical, `${file} differs from ${TMP_HELPER}`);
+  }
+});
+
+test('every buildSyntheticMonorepo is a byte-identical copy of the family benchmark topology', () => {
+  const canonical = read(SYNTHETIC_TOPOLOGY);
+  const copies = declarationsOf('buildSyntheticMonorepo');
+  assert.ok(
+    copies.length >= 6,
+    `expected >= 6 copies of buildSyntheticMonorepo, found ${copies.length}`,
+  );
+  for (const file of copies) {
+    assert.match(
+      file,
+      /^packages\/[^/]+\/src\/testing\/syntheticMonorepo\.ts$/,
+      `${file} declares its own buildSyntheticMonorepo`,
+    );
+    assert.equal(read(file), canonical, `${file} differs from ${SYNTHETIC_TOPOLOGY}`);
   }
 });
 
