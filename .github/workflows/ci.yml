@@ -118,6 +118,7 @@ jobs:
           --to @butshouldwe/rush-oxfmt-plugin
           --to @butshouldwe/rush-operation-priority-plugin
           --to @butshouldwe/rush-cache-key-plugin
+          --to @butshouldwe/rush-hook-runner-plugin
           --to @butshouldwe/rush-impact-plugin
           --to @butshouldwe/rush-manifest-lint-plugin
       # rush-config-plugin proves permission refusals; root ignores file modes, so it runs unprivileged.
