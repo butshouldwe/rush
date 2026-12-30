@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-worktree-plugin
 
-This log was last generated on Tue, 22 Dec 2026 02:57:34 GMT and should not be manually modified.
+This log was last generated on Wed, 30 Dec 2026 22:51:35 GMT and should not be manually modified.
+
+## 0.11.1
+Wed, 30 Dec 2026 22:51:35 GMT
+
+### Patches
+
+- Print a JSON error on stdout when --json is set and no worktree report is available.
 
 ## 0.11.0
 Tue, 22 Dec 2026 02:57:34 GMT

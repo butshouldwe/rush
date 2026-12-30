@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-config-plugin
 
-This log was last generated on Tue, 22 Dec 2026 02:57:34 GMT and should not be manually modified.
+This log was last generated on Wed, 30 Dec 2026 22:51:35 GMT and should not be manually modified.
+
+## 0.6.1
+Wed, 30 Dec 2026 22:51:35 GMT
+
+### Patches
+
+- Bump runtime dependencies (@rushstack/rush-sdk 5.183.0, @rushstack/rig-package 0.7.4, ajv 8.21.0).
 
 ## 0.6.0
 Tue, 22 Dec 2026 02:57:34 GMT
