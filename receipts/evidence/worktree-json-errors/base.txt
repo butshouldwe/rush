@@ -1,0 +1,5 @@
+$ (set -eo pipefail; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; p=packages/rush-worktree-plugin; git archive "${REV:-HEAD}" "$p" | tar -xC "$d"; cp "$p/src/cli.test.ts" "$d/$p/src/"; ln -s "$PWD/$p/node_modules" "$d/$p/node_modules"; cd "$d/$p"; NO_COLOR=1 node_modules/.bin/vitest run src/cli.test.ts -t "error with --json" --reporter=verbose 2>&1 | awk '/^ [✓×] src|^AssertionError:|^SyntaxError:|^ +Tests +[0-9]/')
+SyntaxError: Unexpected end of JSON input
+SyntaxError: Unexpected end of JSON input
+      Tests  6 failed | 63 skipped (69)
+# exit: 1
