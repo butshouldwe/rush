@@ -1,0 +1,8 @@
+$ (set -eo pipefail; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; git archive "${REV:-HEAD}" packages | tar -xC "$d"; mkdir "$d/scripts"; cp scripts/family-conventions.test.mjs "$d/scripts/"; p=packages/rush-worktree-plugin; ln -s "$PWD/$p/node_modules" "$d/$p/node_modules"; cd "$d"; git init -q; git add packages; node --test --test-name-pattern="README install ranges" scripts/family-conventions.test.mjs 2>&1 | awk '/does not include|^ℹ (pass|fail)|^✔ README/')
+ℹ pass 0
+ℹ fail 1
+  +   'packages/rush-oxfmt-plugin/README.md: ^0.1.0 does not include 0.4.2',
+  +   'packages/rush-sbom-plugin/README.md: ^0.2.0 does not include 0.4.1',
+  +   'packages/rush-worktree-plugin/README.md: ^0.4.0 does not include 0.11.0'
+    actual: [ 'packages/rush-oxfmt-plugin/README.md: ^0.1.0 does not include 0.4.2', 'packages/rush-sbom-plugin/README.md: ^0.2.0 does not include 0.4.1', 'packages/rush-worktree-plugin/README.md: ^0.4.0 does not include 0.11.0' ],
+# exit: 1

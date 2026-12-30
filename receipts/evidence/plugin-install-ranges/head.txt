@@ -1,0 +1,5 @@
+$ (set -eo pipefail; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; git archive "${REV:-HEAD}" packages | tar -xC "$d"; mkdir "$d/scripts"; cp scripts/family-conventions.test.mjs "$d/scripts/"; p=packages/rush-worktree-plugin; ln -s "$PWD/$p/node_modules" "$d/$p/node_modules"; cd "$d"; git init -q; git add packages; node --test --test-name-pattern="README install ranges" scripts/family-conventions.test.mjs 2>&1 | awk '/does not include|^ℹ (pass|fail)|^✔ README/')
+✔ README install ranges include the published plugin version (14.268384ms)
+ℹ pass 1
+ℹ fail 0
+# exit: 0
