@@ -102,7 +102,7 @@ with a warning in phased commands rather than refusing `rush install`).
 ```json
 {
   "$schema": "../../autoinstallers/rush-plugins/node_modules/@butshouldwe/rush-operation-priority-plugin/schemas/rush-operation-priority-plugin.schema.json",
-  "supportedRushVersions": ["5.181.0", "5.182.1"],
+  "supportedRushVersions": ["5.181.0", "5.182.1", "5.183.0"],
   "source": "p50 non-cached duration per project, CI, 14 days to 2026-12-21",
   "minParallelism": {
     "_phase:test": 6
@@ -185,7 +185,7 @@ execution):
    and enforces `concurrentUnitsInProgress + weight <= concurrency`;
 8. `OperationExecutionRecord` populates `consumers` before `configureIteration` runs.
 
-Verified against Rush 5.181.0, 5.182.0 and 5.182.1. Earlier versions fail the contract tests:
+Verified against Rush 5.181.0, 5.182.0, 5.182.1 and 5.183.0. Earlier versions fail the contract tests:
 
 | Rush                         | Fails                                                                     |
 | ---------------------------- | ------------------------------------------------------------------------- |

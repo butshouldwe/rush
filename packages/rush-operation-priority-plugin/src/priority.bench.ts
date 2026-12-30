@@ -120,7 +120,7 @@ for (let i = 0; i < PROJECTS; i++) {
 }
 
 const benchOptionsRaw: OperationPriorityOptions = {
-  supportedRushVersions: ['5.181.0', '5.182.1'],
+  supportedRushVersions: ['5.181.0', '5.182.1', '5.183.0'],
   source: 'synthetic 400-project benchmark fixture',
   minParallelism: { '_phase:test': 6 },
   cobuildJitter: { enabled: true, maxJitterSeconds: 3, fanOutThreshold: 3 },

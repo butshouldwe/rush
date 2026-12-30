@@ -23,6 +23,7 @@ export type {
   ExecutionRecordLike,
   InputsSnapshotLike,
   OperationLike,
+  OperationSettingsLike,
   ProjectConfigurationLike,
   ProjectLike,
   TelemetryDataLike,
@@ -37,7 +38,20 @@ const OPTIONS_FILE = 'common/config/rush-plugins/rush-cache-key-plugin.json';
 const STAGE = 1000;
 // The first Rush release that passes all of src/rushLibContract.test.ts (see the README).
 const FIRST_SUPPORTED_RUSH = '5.181.0';
+const OUTPUTLESS_WITHOUT_PROJECT_CONFIG_RUSH = '5.183.0';
 const UNKNOWN_VERSION = '(unknown)';
+
+function versionAtLeast(version: string, floor: string): boolean {
+  const mA = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  const mB = /^(\d+)\.(\d+)\.(\d+)/.exec(floor);
+  if (!mA || !mB) return false;
+  for (let i = 1; i <= 3; i++) {
+    const a = Number(mA[i]);
+    const b = Number(mB[i]);
+    if (a !== b) return a > b;
+  }
+  return true;
+}
 
 // Structural views of the rush-sdk types this plugin touches. The package keeps zero runtime
 // dependencies, so it does not import @rushstack/rush-sdk; the contract test pins the shapes.
@@ -240,6 +254,10 @@ export default class RushCacheKeyPlugin {
             }
             const buildCache = context?.buildCacheConfiguration;
             const projectConfigurations = context?.projectConfigurations;
+            const allowOutputlessWithoutProjectConfig = versionAtLeast(
+              rushVersion,
+              OUTPUTLESS_WITHOUT_PROJECT_CONFIG_RUSH,
+            );
             let keys = new Map<string, CacheKey>();
             let skippedByPhase = new Set<string>();
 
@@ -258,6 +276,7 @@ export default class RushCacheKeyPlugin {
                     phases,
                     projectConfigurations,
                     inputsSnapshot: options?.inputsSnapshot,
+                    allowOutputlessWithoutProjectConfig,
                     skippedByPhase,
                   });
                   if (

@@ -44,19 +44,19 @@
     "bench": "vitest bench --run --config vitest.bench.config.ts"
   },
   "dependencies": {
-    "@rushstack/rig-package": "0.7.3",
-    "@rushstack/rush-sdk": "5.182.1",
-    "ajv": "8.20.0",
+    "@rushstack/rig-package": "0.7.4",
+    "@rushstack/rush-sdk": "5.183.0",
+    "ajv": "8.21.0",
     "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
     "@codspeed/vitest-plugin": "6.1.1",
-    "@rushstack/node-core-library": "5.25.4",
+    "@rushstack/node-core-library": "5.26.1",
     "@types/node": "22.20.1",
-    "oxlint": "1.77.0",
+    "oxlint": "1.100.0",
     "publint": "0.3.22",
-    "tsdown": "0.22.9",
-    "typescript": "7.0.2",
+    "tsdown": "0.23.13",
+    "typescript": "7.1.2",
     "vitest": "4.1.12"
   },
   "engines": {

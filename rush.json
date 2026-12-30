@@ -5,8 +5,8 @@
  */
 {
   "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/rush.schema.json",
-  "rushVersion": "5.181.0",
-  "pnpmVersion": "12.6.0",
+  "rushVersion": "5.183.0",
+  "pnpmVersion": "12.31.0",
   "nodeSupportedVersionRange": ">=22.0.0 <27.0.0",
   "ensureConsistentVersions": true,
   "projectFolderMinDepth": 2,

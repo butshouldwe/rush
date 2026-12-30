@@ -148,10 +148,24 @@ function sandbox(name, version, registered = [], editManifest = (m) => m) {
   return root;
 }
 
-/** rush-lib's own loaders from the Rush `version` the version selector installed. */
+/**
+ * rush-lib's own loaders from the Rush `version` that `install-run-rush.js` ran:
+ * `common/temp/install-run` when `version` matches the outer repo's `rushVersion`
+ * (no selector hop needed), or the Rush global folder when the selector installed it.
+ */
 function rushLib(version) {
+  const installRunFolder = path.join(
+    ROOT,
+    'common',
+    'temp',
+    'install-run',
+    `@microsoft+rush@${version}`,
+    'node_modules',
+    '@microsoft',
+    'rush-lib',
+  );
   const globalFolder = process.env.RUSH_GLOBAL_FOLDER ?? path.join(os.homedir(), '.rush');
-  const folder = path.join(
+  const selectorFolder = path.join(
     globalFolder,
     `node-${process.version}`,
     `rush-${version}`,
@@ -159,9 +173,12 @@ function rushLib(version) {
     '@microsoft',
     'rush-lib',
   );
+  const folder = fs.existsSync(path.join(installRunFolder, 'package.json'))
+    ? installRunFolder
+    : selectorFolder;
   assert.ok(
     fs.existsSync(path.join(folder, 'package.json')),
-    `rush-lib ${version} is not installed at ${folder}`,
+    `rush-lib ${version} is not installed at ${installRunFolder} or ${selectorFolder}`,
   );
   const load = createRequire(path.join(folder, 'package.json'));
   assert.equal(load('./package.json').version, version, `${folder} is not rush-lib ${version}`);

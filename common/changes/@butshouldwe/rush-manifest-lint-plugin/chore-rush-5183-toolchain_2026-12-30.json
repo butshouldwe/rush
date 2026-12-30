@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "",
+      "type": "none",
+      "packageName": "@butshouldwe/rush-manifest-lint-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-manifest-lint-plugin"
+}

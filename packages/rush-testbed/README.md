@@ -66,8 +66,8 @@ fixture's `rush.json` (the fixture's rush binary then runs that Rush, which
 installs with that pnpm) and the global teardown restores the file. If a run is
 interrupted, the next run restores it from `tmp/fixture-rush.json.orig`. CI runs
 the suite at the fixture's versions, at Rush 5.172.0 (the support floor), at the
-latest Rush release (5.182.1), and with the latest pnpm 10 and pnpm 12 (10.34.10
-and 12.29.0). Bump those lanes in `.github/workflows/ci.yml` when Rush or pnpm
+latest Rush release (5.183.0), and with the latest pnpm 10 and pnpm 12 (10.34.10
+and 12.31.0). Bump those lanes in `.github/workflows/ci.yml` when Rush or pnpm
 ships.
 
 Every suite ends by asserting `git status` is clean for this package — no

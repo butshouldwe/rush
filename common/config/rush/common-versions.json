@@ -66,8 +66,6 @@
    * This design avoids unnecessary churn in this file.
    */
   "allowedAlternativeVersions": {
-    // rush-config-plugin uses the independently qualified Effect-compatible lint lane.
-    "oxlint": ["1.77.0"],
     /**
      * For example, allow some projects to use an older TypeScript compiler
      * (in addition to whatever "usual" version is being used by other projects in the repo):

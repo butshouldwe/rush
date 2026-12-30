@@ -4,6 +4,6 @@
   "private": true,
   "description": "Repo-wide tooling for global Rush commands: oxlint (lint) and oxfmt (format).",
   "dependencies": {
-    "oxfmt": "0.59.0"
+    "oxfmt": "0.85.0"
   }
 }

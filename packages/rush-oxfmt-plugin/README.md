@@ -63,7 +63,7 @@ Error: #/commands/0/commandKind
 | oxfmt | `>=0.67.0 <1`, a peer dependency: you choose the version |
 | git | any version that supports `git diff -z`, `git diff-files -z`, `git diff-index -z` and `git ls-files -z` |
 
-The tests run against oxfmt 0.67.0 and 0.82.0. The end-to-end suite runs at Rush 5.172.0
+The tests run against oxfmt 0.67.0 and 0.85.0. The end-to-end suite runs at Rush 5.172.0
 and at the testbed's own Rush version.
 
 Why 0.67.0: every earlier oxfmt pins `tinypool@2.1.0`, which two critical advisories cover
@@ -83,7 +83,7 @@ Add the plugin **and oxfmt** to an autoinstaller, then register the plugin:
   "private": true,
   "dependencies": {
     "@butshouldwe/rush-oxfmt-plugin": "^0.4.2",
-    "oxfmt": "0.82.0"
+    "oxfmt": "0.85.0"
   }
 }
 ```
