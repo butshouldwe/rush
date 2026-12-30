@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Use the parameters declared for each sibling command when dispatching multiple commands from one plugin.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-hook-runner-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-hook-runner-plugin"
+}
