@@ -9,7 +9,12 @@ import {
   RUSH_PLUMBING,
   UNATTRIBUTED,
 } from './rollup.js';
-import type { FallowCheckSection, RushProject, WorkspaceDiagnosticEntry } from './types.js';
+import type {
+  FallowCheckFinding,
+  FallowCheckSection,
+  RushProject,
+  WorkspaceDiagnosticEntry,
+} from './types.js';
 import type { BuildRollupInput } from './rollup.js';
 
 const projects: RushProject[] = [
@@ -21,29 +26,43 @@ const projects: RushProject[] = [
 
 function emptyCheck(): FallowCheckSection {
   return {
-    total_issues: 0,
-    summary: {},
-    unused_files: [],
-    unused_exports: [],
-    unused_dependencies: [],
-    circular_dependencies: [],
+    total_findings: 0,
+    summary: { total_findings: 0, by_rule: {} },
+    findings: [],
   };
 }
 
-/** Shaped like fallow 3.3.0's real fixture output (B1 probe). */
-function rootCheck(): FallowCheckSection {
+function sectionOf(findings: FallowCheckFinding[]): FallowCheckSection {
+  const byRule: Record<string, number> = {};
+  for (const finding of findings) byRule[finding.rule] = (byRule[finding.rule] ?? 0) + 1;
   return {
-    ...emptyCheck(),
-    total_issues: 4,
-    unused_files: ['common/scripts/install-run.js', 'common/scripts/install-run-rush.js'],
-    unused_exports: [{ path: 'projects/lib-b/src/index.js', export_name: 'deadHelper', line: 8 }],
-    circular_dependencies: [
-      {
+    total_findings: findings.length,
+    summary: { total_findings: findings.length, by_rule: byRule },
+    findings,
+  };
+}
+
+function rootDeadCode(): FallowCheckSection {
+  return sectionOf([
+    { rule: 'unused-file', details: { path: 'common/scripts/install-run.js' } },
+    { rule: 'unused-file', details: { path: 'common/scripts/install-run-rush.js' } },
+    {
+      rule: 'unused-export',
+      details: { path: 'projects/lib-b/src/index.js', export_name: 'deadHelper', line: 8 },
+    },
+  ]);
+}
+
+function rootArchitecture(): FallowCheckSection {
+  return sectionOf([
+    {
+      rule: 'circular-dependency',
+      details: {
         files: ['projects/lib-c/src/index.js', 'projects/lib-d/src/index.js'],
         is_cross_package: true,
       },
-    ],
-  };
+    },
+  ]);
 }
 
 describe('attributePath', () => {
@@ -82,63 +101,62 @@ describe('attributePath', () => {
 
 describe('findingsFromCheck', () => {
   it('attributes a cross-package cycle to every involved project', () => {
-    const findings = findingsFromCheck(rootCheck(), projects, 'root-pass');
+    const findings = findingsFromCheck(rootArchitecture(), projects, 'root-pass');
     const cycles = findings.filter((f) => f.type === 'circular-dependency');
     expect(cycles.map((c) => c.project).toSorted()).toEqual(['lib-c', 'lib-d']);
     expect(cycles[0]?.crossProject).toEqual(['lib-c', 'lib-d']);
   });
 
   it('normalizes backslash separators at ingestion (Windows-emitted paths)', () => {
-    const check: FallowCheckSection = {
-      ...emptyCheck(),
-      unused_files: ['projects\\web-app\\src\\orphan.js'],
-    };
+    const check = sectionOf([
+      { rule: 'unused-file', details: { path: 'projects\\web-app\\src\\orphan.js' } },
+    ]);
     const findings = findingsFromCheck(check, projects, 'root-pass');
     expect(findings[0]?.project).toBe('web-app');
     expect(findings[0]?.path).toBe('projects/web-app/src/orphan.js');
   });
 
   it('tolerates a malformed circular-dependency entry missing its files array', () => {
-    // fallow output is external (post-cutoff tool); a cycle entry without
-    // `files` must not crash the whole scan with a raw TypeError.
-    const check: FallowCheckSection = {
-      ...emptyCheck(),
-      circular_dependencies: [{ is_cross_package: true } as unknown as { files: string[] }],
-    };
+    const check = sectionOf([{ rule: 'circular-dependency', details: { is_cross_package: true } }]);
     expect(() => findingsFromCheck(check, projects, 'root-pass')).not.toThrow();
     expect(findingsFromCheck(check, projects, 'root-pass')).toEqual([]);
   });
 
-  it('maps the four pinned Fallow 3.6 categories into attributed findings', () => {
-    const check: FallowCheckSection = {
-      ...emptyCheck(),
-      unresolved_imports: [{ path: 'projects/web-app/src/index.ts', specifier: './missing' }],
-      unused_class_members: [
-        {
+  it('maps unresolved-import, unused-class-member, duplicate-export, and boundary-violation rules', () => {
+    const check = sectionOf([
+      {
+        rule: 'unresolved-import',
+        details: { path: 'projects/web-app/src/index.ts', specifier: './missing' },
+      },
+      {
+        rule: 'unused-class-member',
+        details: {
           path: 'projects/lib-b/src/service.ts',
           parent_name: 'Service',
           member_name: 'legacy',
         },
-      ],
-      duplicate_exports: [
-        {
+      },
+      {
+        rule: 'duplicate-export',
+        details: {
           export_name: 'Config',
           locations: [
             { path: 'projects/lib-c/src/config.ts' },
             { path: 'projects/lib-d/src/config.ts' },
           ],
         },
-      ],
-      boundary_violations: [
-        {
+      },
+      {
+        rule: 'boundary-violation',
+        details: {
           from_path: 'projects/web-app/src/ui.ts',
           to_path: 'projects/lib-b/src/internal.ts',
           from_zone: 'ui',
           to_zone: 'internal',
           import_specifier: 'lib-b/internal',
         },
-      ],
-    };
+      },
+    ]);
     const findings = findingsFromCheck(check, projects, 'root-pass');
     expect(findings.map((finding) => finding.type).toSorted()).toEqual([
       'boundary-violation',
@@ -155,33 +173,42 @@ describe('findingsFromCheck', () => {
 
 describe('buildRollup (the fixture acceptance shape)', () => {
   const rollup = buildRollup({
-    fallowVersion: '3.3.0',
+    fallowVersion: '4.1.0',
     gitSha: 'a'.repeat(40),
     changedSince: null,
     projectsFilter: null,
     projects,
-    // dupes/health shaped like real fallow 3.3.0 (see rollup.realoutput.test.ts)
     rootPass: {
       kind: 'combined',
-      check: rootCheck(),
-      dupes: {
-        clone_groups: [],
+      dead_code: rootDeadCode(),
+      architecture: rootArchitecture(),
+      duplication: {
+        near_clone_groups: [],
         clone_families: [],
         stats: { clone_groups: 0, duplication_percentage: 0 },
       },
-      health: { summary: { files_analyzed: 4, coverage_model: 'static_estimated' } },
+      health: {
+        summary: {
+          files_analyzed: 4,
+          coverage_model: 'static_estimated',
+          by_rule: {},
+          total_findings: 0,
+        },
+      },
     },
     projectPasses: new Map([
       [
         'web-app',
-        {
-          ...emptyCheck(),
-          total_issues: 2,
-          unused_dependencies: [
-            { package_name: 'mri', path: 'package.json', location: 'dependencies' },
-          ],
-          unused_exports: [{ path: 'src/index.js', export_name: 'main' }], // must be discarded
-        },
+        sectionOf([
+          {
+            rule: 'unused-dependency',
+            details: { package_name: 'mri', path: 'package.json', location: 'dependencies' },
+          },
+          {
+            rule: 'unused-export',
+            details: { path: 'src/index.js', export_name: 'main' },
+          }, // must be discarded
+        ]),
       ],
     ]),
   });
@@ -237,23 +264,21 @@ describe('buildRollup (the fixture acceptance shape)', () => {
     });
   });
 
-  it('surfaces nonempty unmapped categories under monorepo.unsupported', () => {
+  it('surfaces nonempty unmapped rules under monorepo.unsupported', () => {
     const unsupportedRollup = buildRollup({
-      fallowVersion: '3.54.0',
+      fallowVersion: '4.1.0',
       gitSha: 'a'.repeat(40),
       changedSince: null,
       projectsFilter: null,
       projects,
-      rootPass: {
-        ...emptyCheck(),
-        total_issues: 2,
-        summary: { policy_violations: 2 },
-        policy_violations: [{ path: 'one' }, { path: 'two' }],
-      },
+      rootPass: sectionOf([
+        { rule: 'policy-violation', details: { path: 'one' } },
+        { rule: 'policy-violation', details: { path: 'two' } },
+      ]),
       projectPasses: new Map(),
     });
     expect(unsupportedRollup.monorepo.unsupported).toEqual([
-      { category: 'policy_violations', count: 2 },
+      { category: 'policy-violation', count: 2 },
     ]);
     expect(unsupportedRollup.monorepo.accounting.rootPass).toEqual({
       total: 2,
@@ -265,12 +290,9 @@ describe('buildRollup (the fixture acceptance shape)', () => {
   });
 
   it('fails when fallow counts findings the plugin cannot see (accounting invariant)', () => {
-    // fallow's summary folds devDependencies into unused_dependencies, so a
-    // count read from the summary is not a category count: only entries in
-    // category arrays are, and they must add up to total_issues.
     const build = (rootPass: FallowCheckSection) => () =>
       buildRollup({
-        fallowVersion: '3.54.0',
+        fallowVersion: '4.1.0',
         gitSha: 'a'.repeat(40),
         changedSince: null,
         projectsFilter: null,
@@ -278,14 +300,21 @@ describe('buildRollup (the fixture acceptance shape)', () => {
         rootPass,
         projectPasses: new Map(),
       });
-    expect(build({ ...emptyCheck(), total_issues: 3, summary: { unlisted_binaries: 3 } })).toThrow(
-      /root pass: fallow counted 3 finding\(s\), but its categories hold 0/,
-    );
     expect(
-      build({ ...emptyCheck(), total_issues: 1, brand_new_category: [{ path: 'x' }] }),
-    ).toThrow(/other arrays in the output: brand_new_category \(1\)/);
+      build({
+        total_findings: 3,
+        summary: { total_findings: 3, by_rule: { 'unlisted-binary': 3 } },
+        findings: [],
+      }),
+    ).toThrow(/root pass: fallow counted 3 finding\(s\), but its known rules hold 0/);
+    expect(
+      build({
+        total_findings: 1,
+        findings: [{ rule: 'brand-new-rule', details: { path: 'x' } }],
+      }),
+    ).toThrow(/unknown rules in findings: brand-new-rule \(1\)/);
     try {
-      build({ ...emptyCheck(), total_issues: 1 })();
+      build({ total_findings: 1, findings: [] })();
       expect.unreachable();
     } catch (error) {
       expect(error).toBeInstanceOf(FallowRushError);
@@ -296,25 +325,26 @@ describe('buildRollup (the fixture acceptance shape)', () => {
 
   it('maps unused dev and optional dependencies and attributes unlisted ones by import site', () => {
     const findings = findingsFromCheck(
-      {
-        ...emptyCheck(),
-        total_issues: 3,
-        unused_dev_dependencies: [
-          { package_name: 'is-odd', path: 'projects/web-app/package.json' },
-        ],
-        unused_optional_dependencies: [
-          { package_name: 'fsevents', path: 'projects/lib-b/package.json' },
-        ],
-        unlisted_dependencies: [
-          {
+      sectionOf([
+        {
+          rule: 'unused-dev-dependency',
+          details: { package_name: 'is-odd', path: 'projects/web-app/package.json' },
+        },
+        {
+          rule: 'unused-optional-dependency',
+          details: { package_name: 'fsevents', path: 'projects/lib-b/package.json' },
+        },
+        {
+          rule: 'unlisted-dependency',
+          details: {
             package_name: 'chalk',
             imported_from: [
               { path: 'projects/lib-c/src/a.js', line: 1, col: 0 },
               { path: 'projects/lib-c/src/b.js', line: 1, col: 0 },
             ],
           },
-        ],
-      },
+        },
+      ]),
       projects,
       'root-pass',
     );
@@ -345,7 +375,7 @@ describe('buildRollup (the fixture acceptance shape)', () => {
 
   it('keeps only in-scope project-pass entries when given the root file set', () => {
     const scoped = buildRollup({
-      fallowVersion: '3.54.0',
+      fallowVersion: '4.1.0',
       gitSha: 'a'.repeat(40),
       changedSince: null,
       projectsFilter: null,
@@ -354,19 +384,28 @@ describe('buildRollup (the fixture acceptance shape)', () => {
       projectPasses: new Map([
         [
           'web-app',
-          {
-            ...emptyCheck(),
-            total_issues: 5,
-            unused_dependencies: [
-              { package_name: 'mri', path: 'package.json' },
-              { package_name: 'lodash', path: 'fixtures/bad/package.json' },
-            ],
-            unlisted_dependencies: [
-              { package_name: 'kept', imported_from: [{ path: 'src/index.js' }] },
-              { package_name: 'ignored', imported_from: [{ path: 'fixtures/bad/index.js' }] },
-            ],
-            type_only_dependencies: [{ package_name: 'nested', path: 'fixtures/bad/package.json' }],
-          },
+          sectionOf([
+            { rule: 'unused-dependency', details: { package_name: 'mri', path: 'package.json' } },
+            {
+              rule: 'unused-dependency',
+              details: { package_name: 'lodash', path: 'fixtures/bad/package.json' },
+            },
+            {
+              rule: 'unlisted-dependency',
+              details: { package_name: 'kept', imported_from: [{ path: 'src/index.js' }] },
+            },
+            {
+              rule: 'unlisted-dependency',
+              details: {
+                package_name: 'ignored',
+                imported_from: [{ path: 'fixtures/bad/index.js' }],
+              },
+            },
+            {
+              rule: 'type-only-dependency',
+              details: { package_name: 'nested', path: 'fixtures/bad/package.json' },
+            },
+          ]),
         ],
       ]),
       rootFiles: new Set(['projects/web-app/src/index.js']),
@@ -393,15 +432,19 @@ describe('buildRollup with a base (introduced findings only)', () => {
     mergeBase: 'b'.repeat(40),
     scope: { changedFiles: 1, projectPasses: ['lib-b'], unclaimedFiles: [] },
   };
-  const flagged = (introduced: boolean, export_name: string) => ({
-    path: 'projects/lib-b/src/index.js',
-    export_name,
-    introduced,
+  const flagged = (introduced: boolean, export_name: string): FallowCheckFinding => ({
+    rule: 'unused-export',
+    details: {
+      path: 'projects/lib-b/src/index.js',
+      export_name,
+      introduced,
+    },
   });
-  // Entries are written loosely (with or without `introduced`) and cast at
-  // the boundary, as fallow's JSON arrives.
-  const input = (rootUnused: unknown[], webAppDeps: unknown[]): BuildRollupInput => ({
-    fallowVersion: '3.54.0',
+  const input = (
+    rootFindings: FallowCheckFinding[],
+    webAppFindings: FallowCheckFinding[],
+  ): BuildRollupInput => ({
+    fallowVersion: '4.1.0',
     gitSha: 'a'.repeat(40),
     changedSince: null,
     projectsFilter: null,
@@ -409,24 +452,12 @@ describe('buildRollup with a base (introduced findings only)', () => {
     base,
     rootPass: {
       kind: 'audit',
-      check: {
-        ...emptyCheck(),
-        total_issues: rootUnused.length,
-        unused_exports: rootUnused as FallowCheckSection['unused_exports'],
-      },
-      dupes: null,
+      dead_code: sectionOf(rootFindings),
+      architecture: null,
+      duplication: null,
       health: null,
     },
-    projectPasses: new Map([
-      [
-        'web-app',
-        {
-          ...emptyCheck(),
-          total_issues: webAppDeps.length,
-          unused_dependencies: webAppDeps as FallowCheckSection['unused_dependencies'],
-        },
-      ],
-    ]),
+    projectPasses: new Map([['web-app', sectionOf(webAppFindings)]]),
   });
 
   it('reports introduced entries and counts the rest as inherited', () => {
@@ -435,10 +466,13 @@ describe('buildRollup with a base (introduced findings only)', () => {
         [flagged(true, 'planted'), flagged(false, 'deadHelper')],
         [
           {
-            package_name: 'mri',
-            path: 'package.json',
-            location: 'dependencies',
-            introduced: false,
+            rule: 'unused-dependency',
+            details: {
+              package_name: 'mri',
+              path: 'package.json',
+              location: 'dependencies',
+              introduced: false,
+            },
           },
         ],
       ),
@@ -462,11 +496,29 @@ describe('buildRollup with a base (introduced findings only)', () => {
 
   it('refuses an entry with no introduced flag rather than counting it as inherited', () => {
     expect(() =>
-      buildRollup(input([{ path: 'projects/lib-b/src/index.js', export_name: 'x' }], [])),
-    ).toThrow(/root pass: a "unused_exports" entry has no "introduced" flag/);
+      buildRollup(
+        input(
+          [
+            {
+              rule: 'unused-export',
+              details: { path: 'projects/lib-b/src/index.js', export_name: 'x' },
+            },
+          ],
+          [],
+        ),
+      ),
+    ).toThrow(/root pass: a "unused-export" entry has no "introduced" flag/);
     expect(() =>
       buildRollup(
-        input([], [{ package_name: 'mri', path: 'package.json', location: 'dependencies' }]),
+        input(
+          [],
+          [
+            {
+              rule: 'unused-dependency',
+              details: { package_name: 'mri', path: 'package.json', location: 'dependencies' },
+            },
+          ],
+        ),
       ),
     ).toThrow(/has no "introduced" flag/);
   });
@@ -500,23 +552,29 @@ describe('ordering is ordinal, not locale-sensitive', () => {
       { packageName: 'Zeta', projectFolder: 'projects/Zeta' },
     ];
     const rollup = buildRollup({
-      fallowVersion: '3.54.0',
+      fallowVersion: '4.1.0',
       gitSha: 'a'.repeat(40),
       changedSince: null,
       projectsFilter: null,
       projects: mixed,
       rootPass: {
         kind: 'combined',
-        check: {
-          ...emptyCheck(),
-          total_issues: 3,
-          unused_exports: [
-            { path: 'projects/alpha/src/b.js', export_name: 'one' },
-            { path: 'projects/alpha/src/B.js', export_name: 'two' },
-            { path: 'projects/Zeta/src/index.js', export_name: 'three' },
-          ],
-        },
-        dupes: null,
+        dead_code: sectionOf([
+          {
+            rule: 'unused-export',
+            details: { path: 'projects/alpha/src/b.js', export_name: 'one' },
+          },
+          {
+            rule: 'unused-export',
+            details: { path: 'projects/alpha/src/B.js', export_name: 'two' },
+          },
+          {
+            rule: 'unused-export',
+            details: { path: 'projects/Zeta/src/index.js', export_name: 'three' },
+          },
+        ]),
+        architecture: emptyCheck(),
+        duplication: null,
         health: null,
       },
       projectPasses: new Map(),
@@ -530,8 +588,7 @@ describe('ordering is ordinal, not locale-sensitive', () => {
   });
 });
 
-/** fallow's own text for the diagnostic (a Rush-layout fixture run with no install), the same in
- * 3.55.0, 3.57.0 and 3.58.0. */
+/** fallow's own text for the diagnostic (a Rush-layout fixture run with no install), unchanged in 4.1.0. */
 const NODE_MODULES_MISSING =
   "'node_modules' does not exist. Package exports and conditional exports cannot be read, " +
   'framework plugins that activate on an installed package stay inactive, and dependency ' +
@@ -563,8 +620,8 @@ describe('degradedAnalyses (fallow workspace_diagnostics)', () => {
     const degraded = degradedAnalyses(
       { kind: 'combined', workspace_diagnostics: [missing(), NOT_CONFIGURED, malformed] },
       new Map([
-        ['web-app', { total_issues: 0, workspace_diagnostics: [missing(), NOT_CONFIGURED] }],
-        ['lib-b', { total_issues: 0, workspace_diagnostics: [NOT_CONFIGURED] }],
+        ['web-app', { ...emptyCheck(), workspace_diagnostics: [missing(), NOT_CONFIGURED] }],
+        ['lib-b', { ...emptyCheck(), workspace_diagnostics: [NOT_CONFIGURED] }],
       ]),
       projects,
     );
@@ -587,12 +644,16 @@ describe('degradedAnalyses (fallow workspace_diagnostics)', () => {
   it('reads an audit dead-code section, as an introduced-only run hands it over, once per entry', () => {
     const root = {
       kind: 'audit',
-      check: { total_issues: 0, workspace_diagnostics: [missing('projects/lib-c/node_modules')] },
-      dupes: null,
+      dead_code: {
+        ...emptyCheck(),
+        workspace_diagnostics: [missing('projects/lib-c/node_modules')],
+      },
+      architecture: null,
+      duplication: null,
       health: null,
     };
     const project = {
-      total_issues: 0,
+      ...emptyCheck(),
       workspace_diagnostics: [missing(), missing()],
     };
     expect(
@@ -610,8 +671,8 @@ describe('degradedAnalyses (fallow workspace_diagnostics)', () => {
       degrades_analysis: true,
     };
     const passes = new Map([
-      ['web-app', { total_issues: 0, workspace_diagnostics: [missing(), malformed] }],
-      ['lib-b', { total_issues: 0, workspace_diagnostics: [missing()] }],
+      ['web-app', { ...emptyCheck(), workspace_diagnostics: [missing(), malformed] }],
+      ['lib-b', { ...emptyCheck(), workspace_diagnostics: [missing()] }],
     ]);
     const root = { kind: 'combined' as const, workspace_diagnostics: [] };
     const described = (without: Set<string>): string[] =>
@@ -640,7 +701,7 @@ describe('degradedAnalyses (fallow workspace_diagnostics)', () => {
     const later = { ...shallow, kind: 'some-later-kind' } as unknown as WorkspaceDiagnosticEntry;
     const kinds = degradedAnalyses(
       { kind: 'combined', workspace_diagnostics: [shallow, later] },
-      new Map([['web-app', { total_issues: 0, workspace_diagnostics: [shallow] }]]),
+      new Map([['web-app', { ...emptyCheck(), workspace_diagnostics: [shallow] }]]),
       projects,
     ).map((d) => `${d.project ?? 'root'} ${d.kind}`);
     expect(kinds).toEqual(['root some-later-kind']);
@@ -648,12 +709,17 @@ describe('degradedAnalyses (fallow workspace_diagnostics)', () => {
 
   it('buildRollup records them under monorepo.degraded, and leaves the field out when there are none', () => {
     const input: BuildRollupInput = {
-      fallowVersion: '3.58.0',
+      fallowVersion: '4.1.0',
       gitSha: 'a'.repeat(40),
       changedSince: null,
       projectsFilter: null,
       projects,
-      rootPass: { kind: 'combined', check: emptyCheck(), workspace_diagnostics: [missing()] },
+      rootPass: {
+        kind: 'combined',
+        dead_code: emptyCheck(),
+        architecture: emptyCheck(),
+        workspace_diagnostics: [missing()],
+      },
       projectPasses: new Map([
         ['web-app', { ...emptyCheck(), workspace_diagnostics: [missing()] }],
       ]),

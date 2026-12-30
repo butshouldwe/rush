@@ -6,6 +6,7 @@ import { compareOrdinal } from './order.js';
 import type {
   BaseRun,
   DegradedAnalysis,
+  FallowCheckFinding,
   FallowCheckSection,
   FallowCombinedOutput,
   FallowDeadCodeOutput,
@@ -125,210 +126,293 @@ function normalizePath(filePath: string): string {
   return filePath.includes('\\') ? filePath.replaceAll('\\', '/') : filePath;
 }
 
-/** Check categories `findingsFromCheck` turns into attributed findings.
- * Every other category in {@link checkCategories} is unsupported: counted
- * and listed in `monorepo.unsupported`, never silently dropped. */
+/** Rules `findingsFromCheck` turns into attributed findings. Every other rule
+ * in {@link checkCategories} is unsupported: counted and listed in
+ * `monorepo.unsupported`, never silently dropped. */
 export const MAPPED_CHECK_CATEGORIES: ReadonlySet<string> = new Set([
-  'unused_files',
-  'unused_exports',
-  'unused_types',
-  'unused_class_members',
-  'unresolved_imports',
-  'duplicate_exports',
-  'unused_dependencies',
-  'unused_dev_dependencies',
-  'unused_optional_dependencies',
-  'unlisted_dependencies',
-  'dev_dependencies_in_production',
-  'circular_dependencies',
-  'boundary_violations',
+  'unused-file',
+  'unused-export',
+  'unused-type',
+  'unused-class-member',
+  'unresolved-import',
+  'duplicate-export',
+  'unused-dependency',
+  'unused-dev-dependency',
+  'unused-optional-dependency',
+  'unlisted-dependency',
+  'dev-dependency-in-production',
+  'circular-dependency',
+  'boundary-violation',
 ]);
 
-function entriesOf(check: FallowCheckSection, category: string): unknown[] {
-  const entries = check[category];
-  return Array.isArray(entries) ? entries : [];
+let cachedKnownRules: ReadonlySet<string> | undefined;
+function knownRuleSet(): ReadonlySet<string> {
+  cachedKnownRules ??= new Set(checkCategories());
+  return cachedKnownRules;
+}
+
+function findingsOfSection(check: FallowCheckSection): FallowCheckFinding[] {
+  return Array.isArray(check.findings) ? check.findings : [];
 }
 
 /**
- * The accounting invariant: every finding fallow counted in `total_issues` is
- * an entry in one of the categories the pinned engine's registry lists. If
- * not, part of the output is invisible to this plugin, and a report built
- * from the rest would pass a gate it should fail.
+ * The accounting invariant: every finding fallow counted in `total_findings`
+ * appears in `findings[]` under a rule the pinned engine's `rule-registry.json`
+ * lists (and `summary.total_findings`, when present, agrees). If not, part of
+ * the output is invisible to this plugin, and a report built from the rest
+ * would pass a gate it should fail.
  */
 function assertAccountable(check: FallowCheckSection, where: string): void {
-  const universe = checkCategories();
-  const counted = universe.reduce((sum, category) => sum + entriesOf(check, category).length, 0);
-  if (counted === check.total_issues) return;
-  const known = new Set(universe);
-  const strays = Object.entries(check)
-    .filter(([key, value]) => Array.isArray(value) && value.length > 0 && !known.has(key))
-    .map(([key, value]) => `${key} (${(value as unknown[]).length})`);
+  const known = knownRuleSet();
+  const rows = findingsOfSection(check);
+  let knownCount = 0;
+  const unknownRules = new Map<string, number>();
+  for (const row of rows) {
+    const rule = typeof row?.rule === 'string' ? row.rule : '<missing-rule>';
+    if (known.has(rule)) {
+      knownCount += 1;
+    } else {
+      unknownRules.set(rule, (unknownRules.get(rule) ?? 0) + 1);
+    }
+  }
+  const summaryTotal = check.summary?.total_findings;
+  const summaryMismatch = typeof summaryTotal === 'number' && summaryTotal !== check.total_findings;
+  if (
+    knownCount === check.total_findings &&
+    rows.length === check.total_findings &&
+    unknownRules.size === 0 &&
+    !summaryMismatch
+  ) {
+    return;
+  }
+  const strays = [...unknownRules.entries()].map(([rule, count]) => `${rule} (${count})`);
+  const summaryNote = summaryMismatch
+    ? `; summary.total_findings says ${String(summaryTotal)}`
+    : '';
   throw new FallowRushError(
     'FALLOW_RUSH_ACCOUNTING_MISMATCH',
-    `${where}: fallow counted ${String(check.total_issues)} finding(s), but its categories hold ` +
-      `${counted}${strays.length > 0 ? `; other arrays in the output: ${strays.join(', ')}` : ''}. ` +
+    `${where}: fallow counted ${String(check.total_findings)} finding(s), but its known rules hold ` +
+      `${knownCount}${strays.length > 0 ? `; unknown rules in findings: ${strays.join(', ')}` : ''}${summaryNote}. ` +
       'A report built from what is readable would be incomplete, so none was written. ' +
       'Check that the installed fallow matches the version this plugin pins.',
   );
 }
 
-/** Flatten fallow's check section into attributed findings. */
+function stringField(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function findingPath(finding: FallowCheckFinding): string {
+  const details = finding.details ?? {};
+  return normalizePath(stringField(details, 'path') ?? finding.location?.path ?? '');
+}
+
+/** Flatten fallow's v4 `findings[]` section into attributed findings. */
 export function findingsFromCheck(
   check: FallowCheckSection,
   projects: RushProject[],
   source: Finding['source'],
 ): Finding[] {
+  const index = getProjectPathIndex(projects);
   const findings: Finding[] = [];
 
-  for (const entry of check.unused_files ?? []) {
-    const filePath = normalizePath(typeof entry === 'string' ? entry : entry.path);
-    findings.push({
-      type: 'unused-file',
-      project: attributePath(filePath, projects),
-      path: filePath,
-      detail: formatDetail(T['unused-file'][0], []),
-      source,
-    });
-  }
+  for (const entry of findingsOfSection(check)) {
+    const details = entry.details ?? {};
+    switch (entry.rule) {
+      case 'unused-file': {
+        const filePath = findingPath(entry);
+        findings.push({
+          type: 'unused-file',
+          project: attributeWithIndex(filePath, index),
+          path: filePath,
+          detail: formatDetail(T['unused-file'][0], []),
+          source,
+        });
+        break;
+      }
 
-  for (const entry of check.unused_exports ?? []) {
-    findings.push({
-      type: 'unused-export',
-      project: attributePath(entry.path, projects),
-      path: entry.path,
-      detail: formatDetail(T['unused-export'][0], [entry.export_name]),
-      source,
-    });
-  }
+      case 'unused-export': {
+        const filePath = findingPath(entry);
+        findings.push({
+          type: 'unused-export',
+          project: attributeWithIndex(filePath, index),
+          path: filePath,
+          detail: formatDetail(T['unused-export'][0], [stringField(details, 'export_name') ?? '']),
+          source,
+        });
+        break;
+      }
 
-  for (const entry of check.unused_types ?? []) {
-    findings.push({
-      type: 'unused-type',
-      project: attributePath(entry.path, projects),
-      path: entry.path,
-      detail: formatDetail(T['unused-type'][0], [entry.export_name ?? '?']),
-      source,
-    });
-  }
+      case 'unused-type': {
+        const filePath = findingPath(entry);
+        findings.push({
+          type: 'unused-type',
+          project: attributeWithIndex(filePath, index),
+          path: filePath,
+          detail: formatDetail(T['unused-type'][0], [stringField(details, 'export_name') ?? '?']),
+          source,
+        });
+        break;
+      }
 
-  for (const entry of check.unused_class_members ?? []) {
-    findings.push({
-      type: 'unused-class-member',
-      project: attributePath(entry.path, projects),
-      path: entry.path,
-      detail: formatDetail(T['unused-class-member'][0], [
-        `${entry.parent_name}.${entry.member_name}`,
-      ]),
-      source,
-    });
-  }
+      case 'unused-class-member': {
+        const filePath = findingPath(entry);
+        const parentName = stringField(details, 'parent_name') ?? '';
+        const memberName = stringField(details, 'member_name') ?? '';
+        findings.push({
+          type: 'unused-class-member',
+          project: attributeWithIndex(filePath, index),
+          path: filePath,
+          detail: formatDetail(T['unused-class-member'][0], [`${parentName}.${memberName}`]),
+          source,
+        });
+        break;
+      }
 
-  for (const entry of check.unresolved_imports ?? []) {
-    findings.push({
-      type: 'unresolved-import',
-      project: attributePath(entry.path, projects),
-      path: entry.path,
-      detail: formatDetail(T['unresolved-import'][0], [entry.specifier]),
-      source,
-    });
-  }
+      case 'unresolved-import': {
+        const filePath = findingPath(entry);
+        findings.push({
+          type: 'unresolved-import',
+          project: attributeWithIndex(filePath, index),
+          path: filePath,
+          detail: formatDetail(T['unresolved-import'][0], [
+            stringField(details, 'specifier') ?? '',
+          ]),
+          source,
+        });
+        break;
+      }
 
-  for (const entry of check.duplicate_exports ?? []) {
-    const files = entry.locations.map((location) => normalizePath(location.path));
-    const involved = [...new Set(files.map((file) => attributePath(file, projects)))].toSorted(
-      compareOrdinal,
-    );
-    for (const project of involved) {
-      findings.push({
-        type: 'duplicate-export',
-        project,
-        path: files.join(' ⇄ '),
-        detail: formatDetail(T['duplicate-export'][0], [entry.export_name, files.join(', ')]),
-        source,
-        crossProject: involved.length > 1 ? involved : undefined,
-      });
+      case 'duplicate-export': {
+        const rawLocations = Array.isArray(details.locations) ? details.locations : [];
+        const files = rawLocations
+          .map((loc) =>
+            typeof loc === 'object' &&
+            loc !== null &&
+            typeof (loc as { path?: unknown }).path === 'string'
+              ? normalizePath((loc as { path: string }).path)
+              : undefined,
+          )
+          .filter((file): file is string => file !== undefined);
+        if (files.length === 0) break;
+        const involved = [
+          ...new Set(files.map((file) => attributeWithIndex(file, index))),
+        ].toSorted(compareOrdinal);
+        const joinedPath = files.join(' ⇄ ');
+        const detail = formatDetail(T['duplicate-export'][0], [
+          stringField(details, 'export_name') ?? '',
+          files.join(', '),
+        ]);
+        const crossProject = involved.length > 1 ? involved : undefined;
+        for (const project of involved) {
+          findings.push({
+            type: 'duplicate-export',
+            project,
+            path: joinedPath,
+            detail,
+            source,
+            ...(crossProject ? { crossProject } : {}),
+          });
+        }
+        break;
+      }
+
+      case 'unused-dependency':
+      case 'unused-dev-dependency':
+      case 'unused-optional-dependency':
+      case 'dev-dependency-in-production': {
+        const filePath = findingPath(entry);
+        findings.push({
+          type: entry.rule,
+          project: attributeWithIndex(filePath, index),
+          path: filePath,
+          detail: formatDetail(T[entry.rule][0], [stringField(details, 'package_name') ?? '']),
+          source,
+        });
+        break;
+      }
+
+      case 'unlisted-dependency': {
+        // fallow locates an unlisted dependency by where it is imported, not by
+        // a manifest: attribute it to its first import site.
+        const rawSites = Array.isArray(details.imported_from) ? details.imported_from : [];
+        const sites = rawSites
+          .map((site) =>
+            typeof site === 'object' &&
+            site !== null &&
+            typeof (site as { path?: unknown }).path === 'string'
+              ? normalizePath((site as { path: string }).path)
+              : undefined,
+          )
+          .filter((file): file is string => file !== undefined);
+        const first = sites[0] ?? '';
+        const pkgName = stringField(details, 'package_name') ?? '';
+        findings.push({
+          type: 'unlisted-dependency',
+          project: attributeWithIndex(first, index),
+          path: first,
+          detail:
+            sites.length > 1
+              ? formatDetail(T['unlisted-dependency'][1], [pkgName, sites.length])
+              : formatDetail(T['unlisted-dependency'][0], [pkgName]),
+          source,
+        });
+        break;
+      }
+
+      case 'circular-dependency': {
+        const rawFiles = Array.isArray(details.files) ? details.files : [];
+        const files = rawFiles.filter((f): f is string => typeof f === 'string').map(normalizePath);
+        if (files.length === 0) break;
+        const involved = [...new Set(files.map((f) => attributeWithIndex(f, index)))].toSorted(
+          compareOrdinal,
+        );
+        const joinedPath = files.join(' ⇄ ');
+        const detail = formatDetail(
+          T['circular-dependency'][details.is_cross_package === true ? 1 : 0],
+          [files.join(' → ')],
+        );
+        const crossProject = involved.length > 1 ? involved : undefined;
+        for (const project of involved) {
+          findings.push({
+            type: 'circular-dependency',
+            project,
+            path: joinedPath,
+            detail,
+            source,
+            ...(crossProject ? { crossProject } : {}),
+          });
+        }
+        break;
+      }
+
+      case 'boundary-violation': {
+        const fromPath = normalizePath(
+          stringField(details, 'from_path') ?? entry.location?.path ?? '',
+        );
+        const toPath = normalizePath(stringField(details, 'to_path') ?? '');
+        findings.push({
+          type: 'boundary-violation',
+          project: attributeWithIndex(fromPath, index),
+          path: fromPath,
+          detail: formatDetail(T['boundary-violation'][0], [
+            stringField(details, 'from_zone') ?? '',
+            stringField(details, 'to_zone') ?? '',
+            stringField(details, 'import_specifier') ?? '',
+            toPath,
+          ]),
+          source,
+        });
+        break;
+      }
+
+      default:
+        break;
     }
   }
 
-  const declared = [
-    ['unused-dependency', check.unused_dependencies],
-    ['unused-dev-dependency', check.unused_dev_dependencies],
-    ['unused-optional-dependency', check.unused_optional_dependencies],
-  ] as const;
-  for (const [type, entries] of declared) {
-    for (const entry of entries ?? []) {
-      findings.push({
-        type,
-        project: attributePath(entry.path, projects),
-        path: entry.path,
-        detail: formatDetail(T[type][0], [entry.package_name]),
-        source,
-      });
-    }
-  }
-
-  for (const entry of check.unlisted_dependencies ?? []) {
-    // fallow locates an unlisted dependency by where it is imported, not by
-    // a manifest: attribute it to its first import site.
-    const sites = (entry.imported_from ?? []).map((site) => normalizePath(site.path));
-    const first = sites[0] ?? '';
-    findings.push({
-      type: 'unlisted-dependency',
-      project: attributePath(first, projects),
-      path: first,
-      detail:
-        sites.length > 1
-          ? formatDetail(T['unlisted-dependency'][1], [entry.package_name, sites.length])
-          : formatDetail(T['unlisted-dependency'][0], [entry.package_name]),
-      source,
-    });
-  }
-
-  for (const entry of check.dev_dependencies_in_production ?? []) {
-    findings.push({
-      type: 'dev-dependency-in-production',
-      project: attributePath(entry.path, projects),
-      path: entry.path,
-      detail: formatDetail(T['dev-dependency-in-production'][0], [entry.package_name]),
-      source,
-    });
-  }
-
-  for (const cycle of check.circular_dependencies ?? []) {
-    const files = (cycle.files ?? []).map(normalizePath);
-    const involved = [...new Set(files.map((f) => attributePath(f, projects)))].toSorted(
-      compareOrdinal,
-    );
-    for (const project of involved) {
-      findings.push({
-        type: 'circular-dependency',
-        project,
-        path: files.join(' ⇄ '),
-        detail: formatDetail(T['circular-dependency'][cycle.is_cross_package ? 1 : 0], [
-          files.join(' → '),
-        ]),
-        source,
-        crossProject: involved.length > 1 ? involved : undefined,
-      });
-    }
-  }
-
-  for (const entry of check.boundary_violations ?? []) {
-    findings.push({
-      type: 'boundary-violation',
-      project: attributePath(entry.from_path, projects),
-      path: entry.from_path,
-      detail: formatDetail(T['boundary-violation'][0], [
-        entry.from_zone,
-        entry.to_zone,
-        entry.import_specifier,
-        normalizePath(entry.to_path),
-      ]),
-      source,
-    });
-  }
-
-  return findings.map((f) => ({ ...f, path: normalizePath(f.path) }));
+  return findings;
 }
 
 /**
@@ -362,20 +446,20 @@ export interface BuildRollupInput {
   /** Project narrowing in effect (--project), or null for a full-repo run. */
   projectsFilter: string[] | null;
   projects: RushProject[];
-  /** Combined output of the monorepo-aware root pass. */
+  /** Combined output of the monorepo-aware root pass (or a standalone check section). */
   rootPass: FallowCombinedOutput;
   /** Per-project `fallow dead-code` outputs, keyed by Rush package name. Only
-   * the dependency categories are taken from them. */
+   * the dependency rules are taken from them. */
   projectPasses: ReadonlyMap<string, FallowDeadCodeOutput>;
-  /** Repo-relative paths of the files the root pass discovers (`fallow list
-   * --files` at the root), which honour the root config's ignores. When
+  /** Repo-relative paths of the files the root pass discovers (`fallow project
+   * info --files` at the root), which honour the root config's ignores. When
    * given, a project-pass use site outside this set is out of scope. Needed
    * only when {@link projectPassNeedsRootFiles} is true for some pass;
    * without it every use site is kept. */
   rootFiles?: ReadonlySet<string>;
   /** Set for an introduced-only run: every pass is a `fallow audit` against
-   * `mergeBase`, each entry carries `introduced`, and only introduced entries
-   * become findings. The others are counted as inherited. */
+   * `mergeBase`, each finding carries `details.introduced`, and only introduced
+   * findings become rollup findings. The others are counted as inherited. */
   base?: BaseRun | null;
   /** Rush package names whose package.json declares no dependency of any kind. pnpm creates no
    * node_modules for such a project, so fallow's `node-modules-missing` there is expected. */
@@ -383,11 +467,11 @@ export interface BuildRollupInput {
 }
 
 /**
- * Count an audit pass's entries the change introduced and the ones the base
- * already had, over every registry category. An entry without a boolean
- * `introduced` cannot be told apart from an inherited one, so the pass
- * fails instead of guessing. fallow omits the flag when it compares nothing
- * against a base, for example under `audit.gate: "all"`.
+ * Count an audit pass's findings the change introduced and the ones the base
+ * already had. A finding without a boolean `details.introduced` cannot be told
+ * apart from an inherited one, so the pass fails instead of guessing. fallow
+ * omits the flag when it compares nothing against a base, for example under
+ * `audit.gate: "all"`.
  */
 export function introducedCounts(
   check: FallowCheckSection,
@@ -395,35 +479,33 @@ export function introducedCounts(
 ): { introduced: number; inherited: number } {
   let introduced = 0;
   let inherited = 0;
-  for (const category of checkCategories()) {
-    for (const entry of entriesOf(check, category)) {
-      const flag = (entry as { introduced?: unknown } | null)?.introduced;
-      if (typeof flag !== 'boolean') {
-        throw new FallowRushError(
-          'FALLOW_RUSH_ENGINE_ERROR',
-          `${where}: a "${category}" entry has no "introduced" flag, so it cannot be told apart ` +
-            'from a finding the base already had. No report was written.',
-        );
-      }
-      if (flag) introduced += 1;
-      else inherited += 1;
+  for (const entry of findingsOfSection(check)) {
+    const flag = (entry.details as { introduced?: unknown } | undefined)?.introduced;
+    if (typeof flag !== 'boolean') {
+      throw new FallowRushError(
+        'FALLOW_RUSH_ENGINE_ERROR',
+        `${where}: a "${entry.rule}" entry has no "introduced" flag, so it cannot be told apart ` +
+          'from a finding the base already had. No report was written.',
+      );
     }
+    if (flag) introduced += 1;
+    else inherited += 1;
   }
   return { introduced, inherited };
 }
 
-function isIntroduced(entry: unknown): boolean {
-  return (entry as { introduced?: unknown } | null)?.introduced === true;
+function isIntroduced(entry: FallowCheckFinding): boolean {
+  return (entry.details as { introduced?: unknown } | undefined)?.introduced === true;
 }
 
 /** A project pass's own manifest, relative to the project folder. */
 const OWN_MANIFEST = 'package.json';
 
-/** Project-pass categories located by use sites (the member holding them)
- * rather than by the declaring manifest in `path`. */
+/** Project-pass rules located by use sites (the details member holding them)
+ * rather than by the declaring manifest in `details.path`. */
 const SITE_LOCATED: Readonly<Record<string, string>> = {
-  unlisted_dependencies: 'imported_from',
-  unlisted_binaries: 'used_in',
+  'unlisted-dependency': 'imported_from',
+  'unlisted-binary': 'used_in',
 };
 
 function sitePath(site: unknown): string | undefined {
@@ -434,40 +516,40 @@ function sitePath(site: unknown): string | undefined {
 /** Whether a project pass has a use site outside its own manifest, so
  * {@link buildRollup} needs `rootFiles` to decide whether it is in scope. */
 export function projectPassNeedsRootFiles(output: FallowDeadCodeOutput): boolean {
-  return Object.entries(SITE_LOCATED).some(([category, member]) =>
-    entriesOf(output, category).some((entry) => {
-      const sites = (entry as Record<string, unknown>)[member];
-      return Array.isArray(sites) && sites.some((site) => sitePath(site) !== OWN_MANIFEST);
-    }),
-  );
+  return findingsOfSection(output).some((entry) => {
+    const member = SITE_LOCATED[entry.rule];
+    if (member === undefined) return false;
+    const sites = (entry.details ?? {})[member];
+    return Array.isArray(sites) && sites.some((site) => sitePath(site) !== OWN_MANIFEST);
+  });
 }
 
 /**
- * Root-config fidelity for one project-pass entry. fallow, run from a project
- * folder, reads the root config but matches its root-relative path globs
- * against project-relative paths, so `ignorePatterns` stop matching. An entry
- * is kept only where the root pass would see it: declared in the project's
- * own package.json (not a nested one), or used in a file the root pass
- * discovers. Returns the entry (with out-of-scope sites removed), or
+ * Root-config fidelity for one project-pass finding. fallow, run from a
+ * project folder, reads the root config but matches its root-relative path
+ * globs against project-relative paths, so `ignorePatterns` stop matching. A
+ * finding is kept only where the root pass would see it: declared in the
+ * project's own package.json (not a nested one), or used in a file the root
+ * pass discovers. Returns the finding (with out-of-scope sites removed), or
  * undefined when nothing of it is in scope. Malformed entries are kept.
  */
 function inProjectScope(
-  category: string,
-  entry: unknown,
+  entry: FallowCheckFinding,
   fileInScope: (projectRelative: string) => boolean,
-): unknown {
-  const member = SITE_LOCATED[category];
+): FallowCheckFinding | undefined {
+  const details = entry.details ?? {};
+  const member = SITE_LOCATED[entry.rule];
   if (member === undefined) {
-    const manifest = sitePath(entry);
+    const manifest = sitePath(details) ?? sitePath(entry.location);
     return manifest === undefined || manifest === OWN_MANIFEST ? entry : undefined;
   }
-  const sites = (entry as Record<string, unknown>)[member];
+  const sites = details[member];
   if (!Array.isArray(sites)) return entry;
   const kept = sites.filter((site) => {
     const where = sitePath(site);
     return where === undefined || where === OWN_MANIFEST || fileInScope(where);
   });
-  return kept.length > 0 ? { ...(entry as object), [member]: kept } : undefined;
+  return kept.length > 0 ? { ...entry, details: { ...details, [member]: kept } } : undefined;
 }
 
 function emptyAccounting(total = 0): PassAccounting {
@@ -486,23 +568,34 @@ function addCount(counts: Map<string, number>, category: string, count: number):
   if (count > 0) counts.set(category, (counts.get(category) ?? 0) + count);
 }
 
-/**
- * Sort `entries` into what the pass reports: all of them, or for an
- * introduced-only run the introduced ones, with the rest counted as
- * inherited. The entries have been checked by {@link introducedCounts}.
- */
-function takeEntries(
-  entries: unknown[],
-  introducedOnly: boolean,
-  accounting: PassAccounting,
-): unknown[] {
-  if (!introducedOnly) return entries;
-  const taken = entries.filter(isIntroduced);
-  accounting.inherited += entries.length - taken.length;
-  return taken;
+/** Merge root `dead_code` and `architecture` sections after checking each present section's accounting. */
+function rootCheckOf(rootPass: FallowCombinedOutput): FallowCheckSection {
+  const deadCode = rootPass.dead_code ?? undefined;
+  const architecture = rootPass.architecture ?? undefined;
+  if (deadCode === undefined && architecture === undefined) {
+    return rootPass as unknown as FallowCheckSection;
+  }
+  if (deadCode !== undefined) assertAccountable(deadCode, 'root pass');
+  if (architecture !== undefined) assertAccountable(architecture, 'root pass (architecture)');
+  if (architecture === undefined || architecture.findings.length === 0) {
+    const total = (deadCode?.total_findings ?? 0) + (architecture?.total_findings ?? 0);
+    return deadCode !== undefined && total === deadCode.total_findings
+      ? deadCode
+      : { total_findings: total, findings: deadCode?.findings ?? [] };
+  }
+  if (deadCode === undefined || deadCode.findings.length === 0) {
+    const total = (deadCode?.total_findings ?? 0) + architecture.total_findings;
+    return total === architecture.total_findings
+      ? architecture
+      : { total_findings: total, findings: architecture.findings };
+  }
+  return {
+    total_findings: deadCode.total_findings + architecture.total_findings,
+    findings: [...deadCode.findings, ...architecture.findings],
+  };
 }
 
-/** Root pass: every category is mapped or unsupported (or, introduced-only,
+/** Root pass: every rule is mapped or unsupported (or, introduced-only,
  * inherited). Returns the check section to map. */
 function accountRootPass(
   rootCheck: FallowCheckSection,
@@ -511,23 +604,29 @@ function accountRootPass(
 ): { check: FallowCheckSection; accounting: PassAccounting } {
   assertAccountable(rootCheck, 'root pass');
   if (introducedOnly) introducedCounts(rootCheck, 'root pass');
-  const accounting = emptyAccounting(rootCheck.total_issues);
-  const check: FallowCheckSection = { total_issues: rootCheck.total_issues };
-  for (const category of checkCategories()) {
-    const taken = takeEntries(entriesOf(rootCheck, category), introducedOnly, accounting);
-    if (MAPPED_CHECK_CATEGORIES.has(category)) {
-      accounting.mapped += taken.length;
-      check[category] = taken;
+  const accounting = emptyAccounting(rootCheck.total_findings);
+  const kept: FallowCheckFinding[] = [];
+  for (const entry of findingsOfSection(rootCheck)) {
+    if (introducedOnly && !isIntroduced(entry)) {
+      accounting.inherited += 1;
+      continue;
+    }
+    if (MAPPED_CHECK_CATEGORIES.has(entry.rule)) {
+      accounting.mapped += 1;
+      kept.push(entry);
     } else {
-      accounting.unsupported += taken.length;
-      addCount(unsupported, category, taken.length);
+      accounting.unsupported += 1;
+      addCount(unsupported, entry.rule, 1);
     }
   }
-  return { check, accounting };
+  return {
+    check: { total_findings: kept.length, findings: kept },
+    accounting,
+  };
 }
 
-/** Project pass: keep the in-scope dependency entries; everything else is
- * excluded (and counted), and introduced-only, an in-scope entry the base
+/** Project pass: keep the in-scope dependency findings; everything else is
+ * excluded (and counted), and introduced-only, an in-scope finding the base
  * already had is inherited. Returns the check section to map. */
 function accountProjectPass(
   output: FallowDeadCodeOutput,
@@ -542,41 +641,48 @@ function accountProjectPass(
   const folder = normalizePath(project.projectFolder);
   const fileInScope = (file: string): boolean =>
     rootFiles === undefined || rootFiles.has(path.posix.join(folder, file));
-  const accounting = emptyAccounting(output.total_issues);
-  const check: FallowCheckSection = { total_issues: output.total_issues };
-  for (const category of checkCategories()) {
-    const entries = entriesOf(output, category);
-    if (entries.length === 0) continue;
-    if (!PROJECT_PASS_CATEGORIES.has(category)) {
-      // Reachability: the root pass reports it with the monorepo view.
-      accounting.excluded += entries.length;
+  const accounting = emptyAccounting(output.total_findings);
+  const kept: FallowCheckFinding[] = [];
+  for (const entry of findingsOfSection(output)) {
+    if (!PROJECT_PASS_CATEGORIES.has(entry.rule)) {
+      // Reachability or architecture: the root pass reports it with the monorepo view.
+      accounting.excluded += 1;
       continue;
     }
-    const inScope = entries
-      .map((entry) => inProjectScope(category, entry, fileInScope))
-      .filter((entry) => entry !== undefined);
-    accounting.excluded += entries.length - inScope.length;
-    const taken = takeEntries(inScope, introducedOnly, accounting);
-    if (MAPPED_CHECK_CATEGORIES.has(category)) {
-      accounting.mapped += taken.length;
-      check[category] = taken;
+    const scoped = inProjectScope(entry, fileInScope);
+    if (scoped === undefined) {
+      accounting.excluded += 1;
+      continue;
+    }
+    if (introducedOnly && !isIntroduced(scoped)) {
+      accounting.inherited += 1;
+      continue;
+    }
+    if (MAPPED_CHECK_CATEGORIES.has(scoped.rule)) {
+      accounting.mapped += 1;
+      kept.push(scoped);
     } else {
-      accounting.unsupported += taken.length;
-      addCount(unsupported, category, taken.length);
+      accounting.unsupported += 1;
+      addCount(unsupported, scoped.rule, 1);
     }
   }
-  return { check, accounting };
+  return {
+    check: { total_findings: kept.length, findings: kept },
+    accounting,
+  };
 }
 
 /** fallow's diagnostics in one pass's document, wherever that document kind carries them: at
- * the top of a combined or dead-code document, in an audit's dead-code section. */
+ * the top of a combined, dead-code, or audit document, or inside its `dead_code` / `architecture` sections. */
 function diagnosticsOf(document: {
   workspace_diagnostics?: WorkspaceDiagnosticEntry[];
-  check?: { workspace_diagnostics?: WorkspaceDiagnosticEntry[] } | null;
+  dead_code?: { workspace_diagnostics?: WorkspaceDiagnosticEntry[] } | null;
+  architecture?: { workspace_diagnostics?: WorkspaceDiagnosticEntry[] } | null;
 }): WorkspaceDiagnosticEntry[] {
   return [
     ...(document.workspace_diagnostics ?? []),
-    ...(document.check?.workspace_diagnostics ?? []),
+    ...(document.dead_code?.workspace_diagnostics ?? []),
+    ...(document.architecture?.workspace_diagnostics ?? []),
   ];
 }
 
@@ -650,7 +756,7 @@ export function buildRollup(input: BuildRollupInput): Rollup {
   const introducedOnly = base !== null;
   const unsupportedCounts = new Map<string, number>();
   const { check: rootCheck, accounting: rootAccounting } = accountRootPass(
-    input.rootPass.check ?? (input.rootPass as unknown as FallowCheckSection),
+    rootCheckOf(input.rootPass),
     unsupportedCounts,
     introducedOnly,
   );
@@ -727,10 +833,9 @@ export function buildRollup(input: BuildRollupInput): Rollup {
     })
     .toSorted((a, b) => compareOrdinal(a.project, b.project));
 
-  // fallow's dupes section has no `summary` (confirmed unchanged through
-  // 3.58.0); the numbers live in dupes.stats. Whitelist the metrics that
-  // describe found duplication
-  // (total_files/total_lines etc. are corpus size, not findings).
+  // fallow 4.0+ renamed `dupes` to `duplication`; aggregate corpus clone counts
+  // live in `duplication.stats`. Whitelist the metrics that describe found
+  // duplication (total_files/total_lines etc. are corpus size, not findings).
   const DUPE_METRICS = [
     'clone_groups',
     'clone_instances',
@@ -739,14 +844,14 @@ export function buildRollup(input: BuildRollupInput): Rollup {
     'duplication_percentage',
   ];
   const dupes: Record<string, number> = {};
-  const stats = input.rootPass.dupes?.stats ?? {};
+  const stats = input.rootPass.duplication?.stats ?? {};
   for (const key of DUPE_METRICS) {
     const value = stats[key];
     if (typeof value === 'number' && value > 0) dupes[kebab(key)] = value;
   }
 
-  // health.summary mixes finding metrics with config echoes (max_*_threshold)
-  // and strings (coverage_model) — keep only the numeric metrics.
+  // health.summary mixes finding metrics with config echoes (max_*_threshold),
+  // by_rule maps, and strings (coverage_model) — keep only numeric metrics.
   const health: Record<string, number> = {};
   for (const [key, value] of Object.entries(input.rootPass.health?.summary ?? {})) {
     if (typeof value !== 'number' || value <= 0 || key.includes('threshold')) continue;

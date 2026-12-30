@@ -14,8 +14,8 @@ export interface RushRepo {
 
 /** One attributed finding in the rollup. */
 export interface Finding {
-  /** fallow's snake_case category, kebab-cased and singular (e.g.
-   * "unused-export", "unused-dev-dependency"). */
+  /** fallow's singular kebab-case rule code (e.g. "unused-export",
+   * "unused-dev-dependency"). */
   type: string;
   /** Rush package name, "(rush)" for Rush plumbing, or "(repo)" for unattributed paths. */
   project: string;
@@ -36,22 +36,22 @@ export interface ProjectRollup {
 
 /**
  * How a pass's findings were handled, counted in fallow's own units (one
- * entry in a category array). The scan fails with
+ * entry in `findings[]`). The scan fails with
  * FALLOW_RUSH_ACCOUNTING_MISMATCH unless, for every pass,
  * `mapped + unsupported + excluded + inherited === total`, and `total` is
- * fallow's own `total_issues` for that pass.
+ * fallow's own `total_findings` for that pass.
  */
 export interface PassAccounting {
-  /** fallow's `total_issues`. */
+  /** fallow's `total_findings`. */
   total: number;
   /** Turned into findings (including Rush plumbing and unattributed ones). */
   mapped: number;
-  /** In a category this plugin does not map; listed in `monorepo.unsupported`. */
+  /** In a rule this plugin does not map; listed in `monorepo.unsupported`. */
   unsupported: number;
   /** Deliberately not taken from this pass. Root pass: always 0. Project
    * pass: findings outside the project under the root config (another
    * manifest, or only in files the root config does not discover), and
-   * reachability categories, which the root pass owns. */
+   * reachability/architecture rules, which the root pass owns. */
   excluded: number;
   /** With `--base` only: findings fallow also found at the merge base, so the
    * change did not introduce them. Counted, never reported. Always 0 without
@@ -98,8 +98,8 @@ export interface Rollup {
   changedSince: string | null;
   /** Set by an introduced-only run (`--base`), else null. Every finding in
    * the rollup is then one that fallow did not find at `mergeBase`; the ones
-   * it did are counted in `accounting.*.inherited`. Dupes and health are not
-   * computed in this mode, and project passes run only where the change
+   * it did are counted in `accounting.*.inherited`. Duplication and health are
+   * not computed in this mode, and project passes run only where the change
    * touches a file (`base.scope`). */
   base: BaseRun | null;
   /** Project narrowing in effect (--project), or null for a full-repo run.
@@ -112,15 +112,15 @@ export interface Rollup {
      * here and in byType. With `base` set, introduced findings only. */
     totalFindings: number;
     byType: Record<string, number>;
-    /** Duplication metrics from fallow's dupes.stats (monorepo-wide). Empty in a
-     * narrowed run (projectsFilter set) and an introduced-only run (base set),
-     * which do not compute duplication. */
+    /** Duplication metrics from fallow's duplication.stats (monorepo-wide).
+     * Empty in a narrowed run (projectsFilter set) and an introduced-only run
+     * (base set), which do not compute duplication. */
     dupes: Record<string, number>;
     /** Numeric health metrics from fallow's health.summary (monorepo-wide;
      * config thresholds and strings dropped). Empty in a narrowed or an
      * introduced-only run, which do not compute health. */
     health: Record<string, number>;
-    /** Nonempty Fallow categories this plugin does not yet map into attributed findings. */
+    /** Nonempty Fallow rules this plugin does not yet map into attributed findings. */
     unsupported: Array<{ category: string; count: number }>;
     /** Findings in Rush plumbing (common/*) — reported, never attributed to a project. */
     rushPlumbing: Finding[];
@@ -144,81 +144,113 @@ type Slice<T, R extends keyof T, O extends keyof T = never> = Pick<T, R> & Parti
 
 type SiteSlice = Slice<Fallow.ImportSite, 'path', 'line' | 'col'>;
 
-export type UnusedFileEntry = Slice<Fallow.UnusedFileFinding, 'path'>;
-export type UnusedExportEntry = Slice<Fallow.UnusedExportFinding, 'path' | 'export_name', 'line'>;
-export type UnusedTypeEntry = Slice<Fallow.UnusedTypeFinding, 'path', 'export_name' | 'line'>;
+export type UnusedFileEntry = Slice<Fallow.UnusedFileFindingDetails, 'path', 'introduced'>;
+export type UnusedExportEntry = Slice<
+  Fallow.UnusedExportFindingDetails,
+  'path' | 'export_name',
+  'line' | 'introduced'
+>;
+export type UnusedTypeEntry = Slice<
+  Fallow.UnusedTypeFindingDetails,
+  'path',
+  'export_name' | 'line' | 'introduced'
+>;
 export type UnusedClassMemberEntry = Slice<
-  Fallow.UnusedClassMemberFinding,
+  Fallow.UnusedClassMemberFindingDetails,
   'path' | 'parent_name' | 'member_name',
-  'kind' | 'line' | 'col'
+  'kind' | 'line' | 'col' | 'introduced'
 >;
 export type UnresolvedImportEntry = Slice<
-  Fallow.UnresolvedImportFinding,
+  Fallow.UnresolvedImportFindingDetails,
   'path' | 'specifier',
-  'line' | 'col' | 'specifier_col'
+  'line' | 'col' | 'specifier_col' | 'introduced'
 >;
-export type DuplicateExportEntry = Pick<Fallow.DuplicateExportFinding, 'export_name'> & {
+export type DuplicateExportEntry = Pick<Fallow.DuplicateExportFindingDetails, 'export_name'> & {
   locations: Array<Slice<Fallow.DuplicateLocation, 'path', 'line' | 'col'>>;
+  introduced?: boolean | null;
 };
 /** `path` is the declaring package.json, relative to the analysed root. */
 export type UnusedDependencyEntry = Slice<
-  Fallow.UnusedDependencyFinding,
+  Fallow.UnusedDependencyFindingDetails,
   'package_name' | 'path',
-  'location' | 'line'
+  'location' | 'line' | 'introduced'
 >;
 export type UnusedDevDependencyEntry = Slice<
-  Fallow.UnusedDevDependencyFinding,
+  Fallow.UnusedDevDependencyFindingDetails,
   'package_name' | 'path',
-  'location' | 'line'
+  'location' | 'line' | 'introduced'
 >;
 export type UnusedOptionalDependencyEntry = Slice<
-  Fallow.UnusedOptionalDependencyFinding,
+  Fallow.UnusedOptionalDependencyFindingDetails,
   'package_name' | 'path',
-  'location' | 'line'
+  'location' | 'line' | 'introduced'
 >;
 /** No `path`: an unlisted dependency is located by its import sites. */
-export type UnlistedDependencyEntry = Pick<Fallow.UnlistedDependencyFinding, 'package_name'> & {
+export type UnlistedDependencyEntry = Pick<
+  Fallow.UnlistedDependencyFindingDetails,
+  'package_name'
+> & {
   imported_from: SiteSlice[];
+  introduced?: boolean | null;
+};
+export type UnlistedBinaryEntry = Pick<Fallow.UnlistedBinaryFindingDetails, 'binary_name'> & {
+  used_in: SiteSlice[];
+  introduced?: boolean | null;
 };
 export type DevDependencyInProductionEntry = Slice<
-  Fallow.DevDependencyInProductionFinding,
+  Fallow.DevDependencyInProductionFindingDetails,
   'package_name' | 'path',
-  'line'
+  'line' | 'introduced'
 >;
 export type CircularDependencyEntry = Slice<
-  Fallow.CircularDependencyFinding,
+  Fallow.CircularDependencyFindingDetails,
   'files',
-  'is_cross_package'
+  'is_cross_package' | 'introduced'
 >;
 export type BoundaryViolationEntry = Slice<
-  Fallow.BoundaryViolationFinding,
+  Fallow.BoundaryViolationFindingDetails,
   'from_path' | 'to_path' | 'from_zone' | 'to_zone' | 'import_specifier',
-  'line' | 'col'
+  'line' | 'col' | 'introduced'
+>;
+
+export type FallowFindingLocation = Slice<Fallow.FindingLocation, 'path', 'line' | 'col'>;
+
+/** One unified v4 finding row inside `dead_code.findings` or `architecture.findings`. */
+export interface FallowCheckFinding {
+  rule: string;
+  finding_id?: string;
+  severity?: Fallow.EffectiveSeverity;
+  location?: FallowFindingLocation;
+  details: Record<string, unknown>;
+  actions?: unknown[];
+  attribution?: Record<string, unknown>;
+}
+
+/** Unified v4 rule-count summary (`summary.by_rule`). */
+export interface FallowRuleSummary {
+  total_findings?: number;
+  by_rule?: Record<string, number>;
+  [key: string]: unknown;
+}
+
+/** One skipped analysis record in `combined.skipped` or `audit.skipped`. */
+export type FallowSkippedAnalysis = Slice<
+  Fallow.SkippedAnalysis,
+  'analysis' | 'reason',
+  'config_key'
 >;
 
 /**
- * The slice of fallow's dead-code section the plugin consumes (check
- * schema_version 13 as of fallow 3.57.0): the `check` member of the combined
- * output, or the whole `fallow dead-code` document. Every other category is
- * still counted (see categories.ts), just not mapped into findings.
+ * The slice of fallow's v4 `dead_code` or `architecture` section the plugin
+ * consumes (protocol_version 1, schema_version 1 as of fallow 4.1.0). Every
+ * rule in `findings[]` is either mapped into attributed findings or counted
+ * under `monorepo.unsupported` (see categories.ts).
  */
 export interface FallowCheckSection {
-  total_issues: Fallow.CheckOutput['total_issues'];
-  summary?: Record<string, number>;
-  unused_files?: Array<UnusedFileEntry | string>;
-  unused_exports?: UnusedExportEntry[];
-  unused_types?: UnusedTypeEntry[];
-  unused_class_members?: UnusedClassMemberEntry[];
-  unresolved_imports?: UnresolvedImportEntry[];
-  duplicate_exports?: DuplicateExportEntry[];
-  unused_dependencies?: UnusedDependencyEntry[];
-  unused_dev_dependencies?: UnusedDevDependencyEntry[];
-  unused_optional_dependencies?: UnusedOptionalDependencyEntry[];
-  unlisted_dependencies?: UnlistedDependencyEntry[];
-  dev_dependencies_in_production?: DevDependencyInProductionEntry[];
-  circular_dependencies?: CircularDependencyEntry[];
-  boundary_violations?: BoundaryViolationEntry[];
-  /** In a `fallow audit` dead-code section, the section's own diagnostics. */
+  schema_version?: number;
+  total_findings: Fallow.CheckOutput['total_findings'];
+  summary?: FallowRuleSummary;
+  findings: FallowCheckFinding[];
   workspace_diagnostics?: WorkspaceDiagnosticEntry[];
   [key: string]: unknown;
 }
@@ -226,12 +258,15 @@ export interface FallowCheckSection {
 /** Envelope fields every fallow JSON document the plugin reads carries. */
 export interface FallowEnvelope {
   kind?: string;
+  protocol_version?: number;
   schema_version?: number;
   version?: string;
   /** What fallow did with each request (e.g. `changed-since`). */
   request_outcomes?: Fallow.RequestOutcomes | null;
   /** Notes about the run; `degrades_analysis` marks the ones that say its results are degraded. */
   workspace_diagnostics?: WorkspaceDiagnosticEntry[];
+  /** Analyses skipped by CLI flags or config (`dead-code`, `architecture`, `duplication`, `health`). */
+  skipped?: FallowSkippedAnalysis[];
 }
 
 export type WorkspaceDiagnosticEntry = Slice<
@@ -252,43 +287,59 @@ export interface DegradedAnalysis {
   message: string;
 }
 
-/** `fallow --format json` (kind "combined", schema_version 16 as of 3.57.0). */
+/** `fallow --report-only --format json` (kind "combined", schema_version 1 as of 4.0.0). */
 export interface FallowCombinedOutput extends FallowEnvelope {
-  check?: FallowCheckSection | null;
-  /** Real shape through fallow 3.58.0: no `summary`; numbers live in `stats`
-   * (see __fixtures__/fallow-3.58.0-combined.json). */
-  dupes?: {
-    clone_groups?: unknown[];
+  summary?: FallowRuleSummary;
+  dead_code?: FallowCheckSection | null;
+  architecture?: FallowCheckSection | null;
+  /** Renamed from `dupes` in fallow 4.0.0; numbers live in `duplication.stats`
+   * (see __fixtures__/fallow-4.1.0-combined.json). */
+  duplication?: {
+    schema_version?: number;
+    near_clone_groups?: unknown[];
     clone_families?: unknown[];
+    findings?: unknown[];
+    summary?: FallowRuleSummary;
     stats?: Record<string, unknown>;
     [key: string]: unknown;
   } | null;
-  /** health.summary mixes numeric metrics, config threshold echoes, and
-   * strings (e.g. coverage_model). */
-  health?: { summary?: Record<string, unknown>; [key: string]: unknown } | null;
+  /** health.summary mixes numeric metrics, config threshold echoes, `by_rule`,
+   * and strings (e.g. coverage_model). */
+  health?: {
+    schema_version?: number;
+    summary?: Record<string, unknown>;
+    findings?: unknown[];
+    [key: string]: unknown;
+  } | null;
   [key: string]: unknown;
 }
 
-/** `fallow dead-code --format json` (kind "dead-code"): the check section's
- * fields at the top level. */
+/** `fallow dead-code --report-only --format json` (kind "dead-code", schema_version 1). */
 export type FallowDeadCodeOutput = FallowEnvelope & FallowCheckSection;
 
 /**
- * `fallow audit --format json` (kind "audit", schema_version 15 as of
- * 3.57.0): the slice an introduced-only run reads. Each entry in `dead_code`
- * carries `introduced` (true when the base did not report it).
+ * `fallow audit --report-only --format json` (kind "audit", schema_version 1
+ * as of 4.0.0): the slice an introduced-only run reads. Each entry in
+ * `dead_code.findings` and `architecture.findings` carries `details.introduced`
+ * (true when the base did not report it).
  */
 export interface FallowAuditOutput extends FallowEnvelope {
   changed_files_count: Fallow.AuditOutput['changed_files_count'];
   base_ref: Fallow.AuditOutput['base_ref'];
   base_snapshot_skipped?: Fallow.AuditOutput['base_snapshot_skipped'];
-  summary: Slice<Fallow.AuditSummary, 'dead_code_issues', 'dead_code_skipped'>;
+  summary: Slice<
+    Fallow.AuditSummary,
+    'dead_code_findings',
+    'dead_code_skipped' | 'total_findings' | 'by_rule'
+  >;
   attribution: Slice<
     Fallow.AuditAttribution,
     'gate' | 'dead_code_introduced' | 'dead_code_inherited'
   >;
-  /** Absent when no file changed. */
-  dead_code?: (FallowCheckSection & { schema_version?: number }) | null;
+  /** Absent when `changed_files_count` is 0 or `skipped` names `dead-code`. */
+  dead_code?: FallowCheckSection | null;
+  /** Absent when `changed_files_count` is 0 or `skipped` names `architecture`. */
+  architecture?: FallowCheckSection | null;
 }
 
 /** fallow's `--format json` failure document (no `kind`, `error: true`). */

@@ -163,12 +163,12 @@ function holdsExactly(file: string, content: string): boolean {
   );
 }
 
-/** `fallow config --path`: the config file fallow loads from `cwd`. */
-export const CONFIG_PATH_ARGS: readonly string[] = ['config', '--path'];
-/** `fallow config`: the resolved config, as JSON with the runner's JSON args. */
-export const RESOLVED_CONFIG_ARGS: readonly string[] = ['config'];
+/** `fallow config show --path`: the config file fallow loads from `cwd`. */
+export const CONFIG_PATH_ARGS: readonly string[] = ['config', 'show', '--path'];
+/** `fallow config show`: the resolved config, as JSON with the runner's JSON args. */
+export const RESOLVED_CONFIG_ARGS: readonly string[] = ['config', 'show'];
 
-/** What a `fallow config --path` run returned. */
+/** What a `fallow config show --path` run returned. */
 export interface ConfigPathResult {
   status: number | null;
   stdout: string;
@@ -179,8 +179,9 @@ export interface ConfigPathResult {
 }
 
 /**
- * Read `fallow config --path`: exit 0 prints the path, exit 3 means there is
- * no config file. Anything else fails the scan, because the root pass would
+ * Read `fallow config show --path`: exit 0 prints the path, exit 3 means there
+ * is no config file, exit 2 means fallow refused an invalid repository config.
+ * Anything other than 0 or 3 fails the scan, because the root pass would
  * otherwise run without the repository's config.
  */
 export function repoConfigPath(result: ConfigPathResult, cwd: string): string | undefined {
@@ -206,6 +207,13 @@ export function repoConfigPath(result: ConfigPathResult, cwd: string): string | 
     );
   }
   if (result.status === 3) return undefined;
+  if (result.status === 2) {
+    const detail = (result.stderr || result.stdout).trim().slice(0, 400);
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `${what} failed in ${cwd} (exit 2)${detail ? `: ${detail}` : ''}`,
+    );
+  }
   const printed = result.stdout.trim();
   if (result.status !== 0 || printed === '' || printed.includes('\n')) {
     throw new FallowRushError(
@@ -217,13 +225,13 @@ export function repoConfigPath(result: ConfigPathResult, cwd: string): string | 
   return path.resolve(cwd, printed);
 }
 
-/** The `framework` list of fallow's resolved config (`fallow config`). */
+/** The `framework` list of fallow's resolved config (`fallow config show`). */
 export function resolvedFramework(document: Record<string, unknown>, cwd: string): unknown[] {
   const framework = document.framework ?? [];
   if (!Array.isArray(framework)) {
     throw new FallowRushError(
       'FALLOW_RUSH_ENGINE_ERROR',
-      `fallow config returned a "framework" that is not a list in ${cwd}`,
+      `fallow config show returned a "framework" that is not a list in ${cwd}`,
     );
   }
   return framework;

@@ -226,10 +226,16 @@ describe('--stall-timeout given to Rush', () => {
   };
   const COMBINED = JSON.stringify({
     kind: 'combined',
-    schema_version: 16,
-    check: { total_issues: 0 },
+    schema_version: 1,
+    dead_code: { schema_version: 1, total_findings: 0, findings: [] },
+    architecture: { schema_version: 1, total_findings: 0, findings: [] },
   });
-  const DEAD_CODE = JSON.stringify({ kind: 'dead-code', schema_version: 13, total_issues: 0 });
+  const DEAD_CODE = JSON.stringify({
+    kind: 'dead-code',
+    schema_version: 1,
+    total_findings: 0,
+    findings: [],
+  });
 
   it.each([
     ['60', { stallMs: 60_000 }],

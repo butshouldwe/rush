@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   baseScope,
   DEAD_CODE_ONLY_ARGS,
+  REPORT_ONLY_ARGS,
   scan,
   scanPooled,
   type AsyncProcessRunner,
@@ -14,7 +15,7 @@ import type { NativeEngine } from './engine.js';
 import { PROJECT_PASS_FILTER_ARGS } from './categories.js';
 import { FallowRushError } from './errors.js';
 import { fallowBin } from './fallowBin.js';
-import type { RushRepo } from './types.js';
+import type { FallowCheckFinding, RushRepo } from './types.js';
 import { noRepoConfig, ROOT_PASS_CONFIG } from './testing/fallowConfig.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 
@@ -43,14 +44,10 @@ afterEach(() => {
   for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** Fake fallow: root pass reports a cross-package cycle + one unused export;
+/** Fake fallow 4.1.0: root pass reports a cross-package cycle + one unused export;
  * per-project passes report one unused dependency for web-app only. */
 const fakeExec: ProcessRunner = (bin, args, cwd) => {
   if (bin === 'git') return { status: 0, stdout: 'c'.repeat(40), stderr: '' };
-  // fallow's own bin is a Node-shebang launcher script; on Windows a direct
-  // shell:false spawn of it fails (shebangs are POSIX-only), so runFallow
-  // launches it through node itself: bin becomes process.execPath and the
-  // launcher script path is prepended to args.
   expect(bin).toBe(process.execPath);
   expect(args[0]).toBe(fallowBin());
   const config = noRepoConfig(args);
@@ -58,18 +55,24 @@ const fakeExec: ProcessRunner = (bin, args, cwd) => {
   if (args[1] === 'dead-code') {
     const isWebApp = cwd.endsWith('web-app');
     return {
-      status: isWebApp ? 1 : 0,
+      status: 0,
       stdout: JSON.stringify({
         kind: 'dead-code',
-        schema_version: 13,
-        total_issues: isWebApp ? 1 : 0,
-        summary: {},
-        unused_files: [],
-        unused_exports: [],
-        unused_dependencies: isWebApp
-          ? [{ package_name: 'mri', path: 'package.json', location: 'dependencies' }]
+        protocol_version: 1,
+        schema_version: 1,
+        total_findings: isWebApp ? 1 : 0,
+        summary: {
+          total_findings: isWebApp ? 1 : 0,
+          by_rule: isWebApp ? { 'unused-dependency': 1 } : {},
+        },
+        findings: isWebApp
+          ? [
+              {
+                rule: 'unused-dependency',
+                details: { package_name: 'mri', path: 'package.json', location: 'dependencies' },
+              },
+            ]
           : [],
-        circular_dependencies: [],
       }),
       stderr: '',
     };
@@ -78,23 +81,43 @@ const fakeExec: ProcessRunner = (bin, args, cwd) => {
     status: 0,
     stdout: JSON.stringify({
       kind: 'combined',
-      schema_version: 16,
-      check: {
-        total_issues: 2,
-        summary: {},
-        unused_files: [],
-        unused_exports: [{ path: 'projects/lib-c/src/index.js', export_name: 'dead' }],
-        unused_dependencies: [],
-        circular_dependencies: [
+      protocol_version: 1,
+      schema_version: 1,
+      dead_code: {
+        schema_version: 1,
+        total_findings: 1,
+        summary: { total_findings: 1, by_rule: { 'unused-export': 1 } },
+        findings: [
           {
-            files: ['projects/lib-c/src/index.js', 'projects/lib-d/src/index.js'],
-            is_cross_package: true,
+            rule: 'unused-export',
+            details: { path: 'projects/lib-c/src/index.js', export_name: 'dead' },
           },
         ],
       },
-      dupes: { stats: { clone_groups: 2, duplication_percentage: 12.5 } },
+      architecture: {
+        schema_version: 1,
+        total_findings: 1,
+        summary: { total_findings: 1, by_rule: { 'circular-dependency': 1 } },
+        findings: [
+          {
+            rule: 'circular-dependency',
+            details: {
+              files: ['projects/lib-c/src/index.js', 'projects/lib-d/src/index.js'],
+              is_cross_package: true,
+            },
+          },
+        ],
+      },
+      duplication: { schema_version: 1, stats: { clone_groups: 2, duplication_percentage: 12.5 } },
       health: {
-        summary: { files_analyzed: 9, coverage_model: 'static_estimated', max_crap_threshold: 30 },
+        schema_version: 1,
+        summary: {
+          files_analyzed: 9,
+          coverage_model: 'static_estimated',
+          max_crap_threshold: 30,
+          by_rule: {},
+          total_findings: 0,
+        },
       },
     }),
     stderr: '',
@@ -107,7 +130,7 @@ function pair(args: string[], flag: string): string[] {
 }
 
 describe('scan (orchestration via injected runner)', () => {
-  it('full run: distinct-problem aggregates, real dupes/health shapes, null filter', () => {
+  it('full run: distinct-problem aggregates, real duplication/health shapes, null filter', () => {
     const rollup = scan(repoFixture(), {}, fakeExec);
     expect(rollup.projectsFilter).toBeNull();
     // 1 unused export + 1 cycle (distinct) + 1 unused dep
@@ -130,7 +153,7 @@ describe('scan (orchestration via injected runner)', () => {
     expect(rollup.monorepo.health).toEqual({});
   });
 
-  it('a narrowed root pass asks fallow for dead code only; a full one for everything', () => {
+  it('a narrowed root pass asks fallow for dead-code,architecture with --report-only; a full one asks for everything with --report-only', () => {
     const rootArgs = (filter: string[] | undefined, changedSince?: string): string[] => {
       const seen: string[][] = [];
       const applied = changedSince
@@ -138,7 +161,7 @@ describe('scan (orchestration via injected runner)', () => {
         : undefined;
       const runner: ProcessRunner = (bin, args, cwd) => {
         const result = fakeExec(bin, args, cwd);
-        if (bin === 'git' || noRepoConfig(args) || args[1] === 'list') return result;
+        if (bin === 'git' || noRepoConfig(args) || args[1] === 'project') return result;
         if (args[1] !== 'dead-code') seen.push(args.slice(1));
         if (!applied) return result;
         const document = JSON.parse(result.stdout) as Record<string, unknown>;
@@ -148,10 +171,17 @@ describe('scan (orchestration via injected runner)', () => {
       expect(seen).toHaveLength(1);
       return seen[0]!;
     };
-    expect(pair(rootArgs(['web-app']), '--only')).toEqual([...DEAD_CODE_ONLY_ARGS]);
-    expect(rootArgs(undefined)).not.toContain('--only');
+    const narrowed = rootArgs(['web-app']);
+    expect(pair(narrowed, '--only-analyses')).toEqual([...DEAD_CODE_ONLY_ARGS]);
+    expect(narrowed).toContain('--report-only');
+    const full = rootArgs(undefined);
+    expect(full).not.toContain('--only-analyses');
+    expect(full).toContain('--report-only');
     const narrowedSince = rootArgs(['web-app'], 'HEAD');
-    expect(pair(narrowedSince, '--only')).toEqual(['--only', 'dead-code']);
+    expect(pair(narrowedSince, '--only-analyses')).toEqual([
+      '--only-analyses',
+      'dead-code,architecture',
+    ]);
     expect(pair(narrowedSince, '--changed-since')).toEqual(['--changed-since', 'HEAD']);
   });
 
@@ -270,7 +300,7 @@ function scanError(run: () => unknown): FallowRushError {
 }
 
 describe('scan fails closed on what fallow reports', () => {
-  it('rejects fallow’s error document instead of reading it as zero findings', () => {
+  it('rejects fallow’s exit 2 error document instead of reading it as zero findings', () => {
     const error = scanError(() =>
       scan(
         repoFixture(),
@@ -278,11 +308,14 @@ describe('scan fails closed on what fallow reports', () => {
         rootReturns({
           status: 2,
           stdout: JSON.stringify({
+            protocol_version: 1,
+            schema_version: 1,
             error: true,
-            message: 'invalid type: integer, expected a sequence in /repo/.fallowrc.json',
+            message:
+              "unknown rule 'test-only-exports' in rules of /repo/.fallowrc.json. Use 'test-only-export'.",
             exit_code: 2,
             code: 'FALLOW_CONFIG_INVALID',
-            help: 'Fix the config.',
+            help: 'Run `fallow migrate v4 --write`.',
           }),
           stderr: '',
         }),
@@ -291,9 +324,9 @@ describe('scan fails closed on what fallow reports', () => {
     expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
     expect(error.exitCode).toBe(1);
     expect(error.message).toMatch(
-      /failed in .* \(exit 2\) \[FALLOW_CONFIG_INVALID\]: invalid type/,
+      /failed in .* \(exit 2\) \[FALLOW_CONFIG_INVALID\]: unknown rule 'test-only-exports'/,
     );
-    expect(error.message).toContain('Fix the config.');
+    expect(error.message).toContain('fallow migrate v4 --write');
   });
 
   it('rejects an error document even when fallow exits 0', () => {
@@ -312,7 +345,11 @@ describe('scan fails closed on what fallow reports', () => {
       scan(
         repoFixture(),
         {},
-        rootReturns({ status: 101, stdout: '{"kind":"combined","check":{}}', stderr: 'panicked' }),
+        rootReturns({
+          status: 101,
+          stdout: '{"kind":"combined","schema_version":1}',
+          stderr: 'panicked',
+        }),
       ),
     );
     expect(error.message).toMatch(/exited 101 .*only exit codes 0 and 1 carry a result.*panicked/s);
@@ -342,39 +379,101 @@ describe('scan fails closed on what fallow reports', () => {
       scan(
         repoFixture(),
         {},
-        rootReturns({ status: 0, stdout: '{"kind":"health","check":{}}', stderr: '' }),
+        rootReturns({ status: 0, stdout: '{"kind":"health","schema_version":1}', stderr: '' }),
       ),
     );
     expect(error.message).toContain('returned a "health" document');
     expect(error.message).toContain('expected "combined"');
   });
 
-  it('rejects a combined report without a dead-code section', () => {
+  it('rejects a combined report without dead_code or architecture sections, or when skipped names them', () => {
+    const missingDeadCode = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({ status: 0, stdout: '{"kind":"combined","schema_version":1}', stderr: '' }),
+      ),
+    );
+    expect(missingDeadCode.message).toContain('no dead-code section');
+
+    const missingArchitecture = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({
+          status: 0,
+          stdout: JSON.stringify({
+            kind: 'combined',
+            schema_version: 1,
+            dead_code: { schema_version: 1, total_findings: 0, findings: [] },
+          }),
+          stderr: '',
+        }),
+      ),
+    );
+    expect(missingArchitecture.message).toContain('no architecture section');
+
+    const skippedArchitecture = scanError(() =>
+      scan(
+        repoFixture(),
+        {},
+        rootReturns({
+          status: 0,
+          stdout: JSON.stringify({
+            kind: 'combined',
+            schema_version: 1,
+            skipped: [{ analysis: 'architecture', reason: 'not-requested' }],
+            dead_code: { schema_version: 1, total_findings: 0, findings: [] },
+          }),
+          stderr: '',
+        }),
+      ),
+    );
+    expect(skippedArchitecture.message).toContain(
+      'skipped the architecture analysis (not-requested)',
+    );
+  });
+
+  it('rejects a report whose findings violate the Zod v4 schema', () => {
     const error = scanError(() =>
       scan(
         repoFixture(),
         {},
-        rootReturns({ status: 0, stdout: '{"kind":"combined","schema_version":16}', stderr: '' }),
+        rootReturns({
+          status: 0,
+          stdout: JSON.stringify({
+            kind: 'combined',
+            schema_version: 1,
+            dead_code: {
+              schema_version: 1,
+              total_findings: 1,
+              findings: [{ rule: 123, details: 'not-an-object' }],
+            },
+            architecture: { schema_version: 1, total_findings: 0, findings: [] },
+          }),
+          stderr: '',
+        }),
       ),
     );
-    expect(error.message).toContain('no dead-code section');
+    expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect(error.message).toContain('invalid combined document');
   });
 
-  it('rejects a report at a schema version this build does not read', () => {
+  it('rejects a report at a schema version this build does not read (including legacy fallow 3.x)', () => {
     const rootError = scanError(() =>
       scan(
         repoFixture(),
         {},
         rootReturns({
           status: 0,
-          stdout: '{"kind":"combined","schema_version":17,"check":{"total_issues":0}}',
+          stdout: '{"kind":"combined","schema_version":16,"check":{"total_issues":0}}',
           stderr: '',
         }),
       ),
     );
     expect(rootError.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
     expect(rootError.message).toMatch(
-      /"combined" report at schema_version 17 .*this build reads 16/,
+      /"combined" report at schema_version 16 .*this build reads 1/,
     );
 
     const projectError = scanError(() =>
@@ -388,45 +487,52 @@ describe('scan fails closed on what fallow reports', () => {
         return { ...base, stdout: JSON.stringify(document) };
       }),
     );
-    expect(projectError.message).toMatch(/"dead-code" report at schema_version null .*reads 13/);
-  });
+    expect(projectError.message).toMatch(/"dead-code" report at schema_version null .*reads 1/);
 
-  it("refuses fallow 3.55.0's dead-code schema (12): the plugin reads one schema per fallow pin", () => {
-    const error = scanError(() =>
+    const v3DeadCodeError = scanError(() =>
       scan(repoFixture(), {}, (bin, args, cwd) => {
         const base = fakeExec(bin, args, cwd);
         if (args[1] !== 'dead-code') return base;
         const document = JSON.parse(base.stdout) as Record<string, unknown>;
-        return { ...base, stdout: JSON.stringify({ ...document, schema_version: 12 }) };
+        return { ...base, stdout: JSON.stringify({ ...document, schema_version: 13 }) };
       }),
     );
-    expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
-    expect(error.message).toMatch(/"dead-code" report at schema_version 12 .*this build reads 13/);
+    expect(v3DeadCodeError.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect(v3DeadCodeError.message).toMatch(
+      /"dead-code" report at schema_version 13 .*this build reads 1/,
+    );
   });
 
-  it('a --changed-since ref fallow did not apply exits 2 with fallow’s reason', () => {
-    const notApplied = {
-      'changed-since': {
-        status: 'not-applied',
-        affects: 'scope',
-        requested: 'origin/main',
-        reason: 'git-failed',
-        message: "--changed-since 'origin/main' was ignored because fatal: bad revision",
-      },
-    };
-    const runner: ProcessRunner = (bin, args, cwd) => {
-      const base = fakeExec(bin, args, cwd);
-      if (bin === 'git' || noRepoConfig(args)) return base;
-      const document = JSON.parse(base.stdout) as Record<string, unknown>;
-      return { ...base, stdout: JSON.stringify({ ...document, request_outcomes: notApplied }) };
-    };
-    const error = scanError(() => scan(repoFixture(), { changedSince: 'origin/main' }, runner));
-    expect(error.code).toBe('FALLOW_RUSH_REF_NOT_APPLIED');
-    expect(error.exitCode).toBe(2);
-    expect(error.message).toContain('"origin/main" was not applied (git-failed)');
-    expect(error.message).toContain('analysed the whole repository');
-    expect(error.message).toContain('bad revision');
-  });
+  it.each([0, 2])(
+    'a --changed-since ref fallow did not apply (exit %i) exits 2 with fallow’s reason',
+    (exitStatus) => {
+      const notApplied = {
+        'changed-since': {
+          status: 'not-applied',
+          affects: 'scope',
+          requested: 'origin/main',
+          reason: 'git-failed',
+          message: "--changed-since 'origin/main' was ignored because fatal: bad revision",
+        },
+      };
+      const runner: ProcessRunner = (bin, args, cwd) => {
+        const base = fakeExec(bin, args, cwd);
+        if (bin === 'git' || noRepoConfig(args)) return base;
+        const document = JSON.parse(base.stdout) as Record<string, unknown>;
+        return {
+          ...base,
+          status: exitStatus,
+          stdout: JSON.stringify({ ...document, request_outcomes: notApplied }),
+        };
+      };
+      const error = scanError(() => scan(repoFixture(), { changedSince: 'origin/main' }, runner));
+      expect(error.code).toBe('FALLOW_RUSH_REF_NOT_APPLIED');
+      expect(error.exitCode).toBe(2);
+      expect(error.message).toContain('"origin/main" was not applied (git-failed)');
+      expect(error.message).toContain('analysed the whole repository');
+      expect(error.message).toContain('bad revision');
+    },
+  );
 
   it('a requested --changed-since that fallow says nothing about fails closed', () => {
     const error = scanError(() => scan(repoFixture(), { changedSince: 'HEAD' }, fakeExec));
@@ -434,7 +540,7 @@ describe('scan fails closed on what fallow reports', () => {
     expect(error.message).toContain('did not report whether --changed-since was applied');
   });
 
-  it('restricts the project pass to dependency hygiene and forwards --changed-since', () => {
+  it('restricts the project pass to dependency hygiene via --only-rules and forwards --changed-since + --report-only', () => {
     const applied = { 'changed-since': { status: 'applied', affects: 'scope', requested: 'HEAD' } };
     const projectArgs: string[][] = [];
     const runner: ProcessRunner = (bin, args, cwd) => {
@@ -452,6 +558,7 @@ describe('scan fails closed on what fallow reports', () => {
         ...PROJECT_PASS_FILTER_ARGS,
         '--changed-since',
         'HEAD',
+        ...REPORT_ONLY_ARGS,
         '--format',
         'json',
         '--quiet',
@@ -459,29 +566,45 @@ describe('scan fails closed on what fallow reports', () => {
     ]);
   });
 
-  it('lists the root files only when a project pass points at a source file', () => {
-    const calls: string[] = [];
+  it('lists the root files via `project info --files` only when a project pass points at a source file', () => {
+    const calls: string[][] = [];
     const runner: ProcessRunner = (bin, args, cwd) => {
-      if (bin !== 'git') calls.push(args[1] ?? '');
-      if (args[1] === 'list') {
+      if (bin !== 'git') calls.push(args.slice(1));
+      if (args[1] === 'project' && args[2] === 'info') {
         return {
           status: 0,
-          stdout: JSON.stringify({ file_count: 1, files: ['projects/web-app/src/index.js'] }),
+          stdout: JSON.stringify({
+            kind: 'project-info',
+            protocol_version: 1,
+            schema_version: 1,
+            file_count: 1,
+            files: ['projects/web-app/src/index.js'],
+          }),
           stderr: '',
         };
       }
       if (args[1] === 'dead-code' && cwd.endsWith('web-app')) {
         return {
-          status: 1,
+          status: 0,
           stdout: JSON.stringify({
             kind: 'dead-code',
-            schema_version: 13,
-            total_issues: 2,
-            unlisted_dependencies: [
-              { package_name: 'kept', imported_from: [{ path: 'src/index.js', line: 1, col: 0 }] },
+            protocol_version: 1,
+            schema_version: 1,
+            total_findings: 2,
+            findings: [
               {
-                package_name: 'ignored',
-                imported_from: [{ path: 'fixtures/x/index.js', line: 1, col: 0 }],
+                rule: 'unlisted-dependency',
+                details: {
+                  package_name: 'kept',
+                  imported_from: [{ path: 'src/index.js', line: 1, col: 0 }],
+                },
+              },
+              {
+                rule: 'unlisted-dependency',
+                details: {
+                  package_name: 'ignored',
+                  imported_from: [{ path: 'fixtures/x/index.js', line: 1, col: 0 }],
+                },
               },
             ],
           }),
@@ -491,7 +614,9 @@ describe('scan fails closed on what fallow reports', () => {
       return fakeExec(bin, args, cwd);
     };
     const rollup = scan(repoFixture(), {}, runner);
-    expect(calls.filter((call) => call === 'list')).toHaveLength(1);
+    expect(calls.filter((call) => call[0] === 'project')).toEqual([
+      ['project', 'info', '--files', '--format', 'json', '--quiet'],
+    ]);
     const webApp = rollup.projects.find((p) => p.project === 'web-app')!;
     expect(webApp.findings.map((f) => f.detail)).toEqual([
       '`kept` is imported but not declared in package.json',
@@ -500,59 +625,88 @@ describe('scan fails closed on what fallow reports', () => {
 
     calls.length = 0;
     scan(repoFixture(), {}, fakeExec);
-    expect(calls).not.toContain('list');
+    expect(calls.filter((call) => call[0] === 'project')).toEqual([]);
   });
 });
 
 const MERGE_BASE = 'b'.repeat(40);
 
-/** An audit document as `fallow audit --base` writes it: introduced-only by
- * default, with fallow's own attribution counted from the entries. */
+/** An audit document as `fallow audit --base` writes it in v4: introduced-only by
+ * default, with fallow's own attribution counted from `dead_code` + `architecture` entries. */
 function auditDocument(
-  deadCode: Record<string, unknown> | null,
+  deadCodeFindings: FallowCheckFinding[] | null,
   overrides: Record<string, unknown> = {},
+  architectureFindings: FallowCheckFinding[] = [],
 ): Record<string, unknown> {
-  const entries = Object.values(deadCode ?? {})
-    .filter(Array.isArray)
-    .flat() as Array<{
-    introduced?: boolean;
-  }>;
+  const all = [...(deadCodeFindings ?? []), ...architectureFindings];
   return {
     kind: 'audit',
-    schema_version: 15,
+    protocol_version: 1,
+    schema_version: 1,
     base_ref: MERGE_BASE,
-    changed_files_count: deadCode === null ? 0 : 1,
-    summary: { dead_code_issues: entries.length },
+    changed_files_count: deadCodeFindings === null ? 0 : 1,
+    summary: { dead_code_findings: all.length },
     attribution: {
       gate: 'new-only',
-      dead_code_introduced: entries.filter((e) => e.introduced === true).length,
-      dead_code_inherited: entries.filter((e) => e.introduced === false).length,
+      dead_code_introduced: all.filter((e) => e.details.introduced === true).length,
+      dead_code_inherited: all.filter((e) => e.details.introduced === false).length,
     },
-    ...(deadCode === null ? {} : { dead_code: { schema_version: 13, ...deadCode } }),
+    ...(deadCodeFindings === null
+      ? {}
+      : {
+          dead_code: {
+            schema_version: 1,
+            total_findings: deadCodeFindings.length,
+            findings: deadCodeFindings,
+          },
+          architecture: {
+            schema_version: 1,
+            total_findings: architectureFindings.length,
+            findings: architectureFindings,
+          },
+        }),
     ...overrides,
   };
 }
 
 /** The root audit: one export this change adds, one the merge base had. */
-const ROOT_DEAD_CODE = {
-  total_issues: 2,
-  unused_exports: [
-    { path: 'projects/lib-c/src/index.js', export_name: 'fresh', introduced: true },
-    { path: 'projects/lib-c/src/index.js', export_name: 'old', introduced: false },
-  ],
-  circular_dependencies: [],
-};
+const ROOT_DEAD_CODE: FallowCheckFinding[] = [
+  {
+    rule: 'unused-export',
+    details: { path: 'projects/lib-c/src/index.js', export_name: 'fresh', introduced: true },
+  },
+  {
+    rule: 'unused-export',
+    details: { path: 'projects/lib-c/src/index.js', export_name: 'old', introduced: false },
+  },
+];
 
 /** web-app's audit: a new and an old unused dependency, and an export the
  * project pass does not own. Other projects changed nothing. */
-const WEB_APP_DEAD_CODE = {
-  total_issues: 3,
-  unused_exports: [{ path: 'src/index.js', export_name: 'notMine', introduced: true }],
-  unused_dependencies: [
-    { package_name: 'mri', path: 'package.json', location: 'dependencies', introduced: true },
-    { package_name: 'is-odd', path: 'package.json', location: 'dependencies', introduced: false },
-  ],
-};
+const WEB_APP_DEAD_CODE: FallowCheckFinding[] = [
+  {
+    rule: 'unused-export',
+    details: { path: 'src/index.js', export_name: 'notMine', introduced: true },
+  },
+  {
+    rule: 'unused-dependency',
+    details: {
+      package_name: 'mri',
+      path: 'package.json',
+      location: 'dependencies',
+      introduced: true,
+    },
+  },
+  {
+    rule: 'unused-dependency',
+    details: {
+      package_name: 'is-odd',
+      path: 'package.json',
+      location: 'dependencies',
+      introduced: false,
+    },
+  },
+];
 
 interface BaseCalls {
   git: string[][];
@@ -575,10 +729,6 @@ const EVERY_PROJECT_CHANGED: Partial<Record<Listing, string[]>> = {
   committed: projects.map((p) => `${p.projectFolder}/package.json`),
 };
 
-/** A runner for an introduced-only scan. `root` and `project` replace the
- * audit documents; `mergeBase` replaces git's answer to `merge-base`;
- * `changed` replaces the files each git listing names, and `failing` makes one
- * listing fail. */
 function baseExec(
   calls: BaseCalls,
   replace: {
@@ -608,14 +758,14 @@ function baseExec(
     const config = noRepoConfig(args);
     if (config) return config;
     calls.fallow.push({ cwd, args: args.slice(1) });
-    if (args[1] === 'list') {
+    if (args[1] === 'project') {
       return { status: 0, stdout: JSON.stringify({ file_count: 0, files: [] }), stderr: '' };
     }
     const isProject = cwd.includes(`${path.sep}projects${path.sep}`);
     const document = isProject
       ? (replace.project ?? auditDocument(cwd.endsWith('web-app') ? WEB_APP_DEAD_CODE : null))
       : (replace.root ?? auditDocument(ROOT_DEAD_CODE));
-    return { status: 1, stdout: JSON.stringify(document), stderr: '' };
+    return { status: 0, stdout: JSON.stringify(document), stderr: '' };
   };
 }
 
@@ -624,15 +774,16 @@ function noCalls(): BaseCalls {
 }
 
 describe('scan --base: introduced findings only', () => {
-  it('audits every pass against the merge base and reports only what the change adds', () => {
+  it('audits every pass against the merge base with --only-analyses and --report-only, and reports only what the change adds', () => {
     const calls = noCalls();
     const rollup = scan(repoFixture(), { base: 'origin/main' }, baseExec(calls));
 
     expect(calls.git[0]).toEqual(['merge-base', 'origin/main', 'HEAD']);
-    const audit = ['audit', '--base', MERGE_BASE, '--gate', 'new-only', '--only'];
+    const audit = ['audit', '--base', MERGE_BASE, '--gate', 'new-only', '--only-analyses'];
     expect(calls.fallow[0]!.args).toEqual([
       ...audit,
       'dead-code,architecture',
+      '--report-only',
       '--config',
       expect.stringMatching(ROOT_PASS_CONFIG),
       '--format',
@@ -642,7 +793,7 @@ describe('scan --base: introduced findings only', () => {
     const projectArgs = calls.fallow.slice(1).filter(({ args }) => args[0] === 'audit');
     expect(projectArgs).toHaveLength(projects.length);
     for (const { args } of projectArgs) {
-      expect(args).toEqual([...audit, 'dead-code', '--format', 'json', '--quiet']);
+      expect(args).toEqual([...audit, 'dead-code', '--report-only', '--format', 'json', '--quiet']);
     }
 
     expect(rollup.base).toEqual({
@@ -675,6 +826,35 @@ describe('scan --base: introduced findings only', () => {
       mapped: 1,
       unsupported: 0,
       excluded: 1,
+      inherited: 1,
+    });
+  });
+
+  it('merges architecture findings in an audit pass and excludes them from project passes', () => {
+    const cycle: FallowCheckFinding = {
+      rule: 'circular-dependency',
+      details: {
+        files: ['projects/lib-c/src/index.js', 'projects/lib-d/src/index.js'],
+        is_cross_package: true,
+        introduced: true,
+      },
+    };
+    const rollup = scan(
+      repoFixture(),
+      { base: 'origin/main' },
+      baseExec(noCalls(), {
+        root: auditDocument(ROOT_DEAD_CODE, {}, [cycle]),
+        project: auditDocument(WEB_APP_DEAD_CODE, {}, [
+          { ...cycle, details: { ...cycle.details, introduced: false } },
+        ]),
+      }),
+    );
+    expect(rollup.monorepo.byType['circular-dependency']).toBe(1);
+    expect(rollup.monorepo.accounting.rootPass).toEqual({
+      total: 3,
+      mapped: 2,
+      unsupported: 0,
+      excluded: 0,
       inherited: 1,
     });
   });
@@ -743,9 +923,6 @@ describe('scan --base: introduced findings only', () => {
 
 const STUB_ENGINE: NativeEngine = { command: 'fallow', prefixArgs: [], verification: 'verified' };
 
-/** {@link baseExec} as the pooled scan's two runners. Fallow sits behind an async seam that logs
- * when each pass starts and ends, holds the root pass `rootMs` and a project pass 5 ms, and throws
- * from the passes `fail` names. */
 function pooledBase(
   log: string[],
   replace: Parameters<typeof baseExec>[1] = {},
@@ -753,9 +930,8 @@ function pooledBase(
 ): { gitExec: ProcessRunner; exec: AsyncProcessRunner } {
   const sync = baseExec(noCalls(), replace);
   const exec: AsyncProcessRunner = async (_command, args, cwd) => {
-    // baseExec reads fallow's arguments after the launcher the serial scan puts first.
     const result = sync(process.execPath, ['fallow', ...args], cwd);
-    if (noRepoConfig(args) || args[0] === 'list') return result;
+    if (noRepoConfig(args) || args[0] === 'project') return result;
     const project = cwd.includes(`${path.sep}projects${path.sep}`);
     const what = project ? `project ${path.basename(cwd)}` : 'root';
     log.push(`${what} start`);
@@ -844,16 +1020,25 @@ describe('scanPooled --base: the listing and the project passes run while the ro
       const log: string[] = [];
       const timings: StepTiming[] = [];
       const { exec } = pooledBase(log, {
-        root: { kind: 'combined', schema_version: 16, check: { total_issues: 0 } },
+        root: {
+          kind: 'combined',
+          schema_version: 1,
+          dead_code: { schema_version: 1, total_findings: 0, findings: [] },
+          architecture: { schema_version: 1, total_findings: 0, findings: [] },
+        },
       });
       const narrowedExec: AsyncProcessRunner = async (command, args, cwd, timeoutMs) => {
         const result = await exec(command, args, cwd, timeoutMs);
-        // A dead-code project pass, not an audit: answer as fallow's dead-code does.
         return args[0] === 'dead-code'
           ? {
               ...result,
               status: 0,
-              stdout: JSON.stringify({ kind: 'dead-code', schema_version: 13, total_issues: 0 }),
+              stdout: JSON.stringify({
+                kind: 'dead-code',
+                schema_version: 1,
+                total_findings: 0,
+                findings: [],
+              }),
             }
           : result;
       };
@@ -886,7 +1071,6 @@ describe('scanPooled --base: the listing and the project passes run while the ro
   });
 });
 
-/** The project folders whose audit ran, by package folder name, in the order they ran. */
 function projectAudits(calls: BaseCalls): string[] {
   return calls.fallow
     .filter(
@@ -916,10 +1100,8 @@ describe('scan --base: project passes only where the change is', () => {
       projectPasses: ['lib-c', 'web-app'],
       unclaimedFiles: ['common/config/rush/pnpm-config.json', 'tools/new.js'],
     });
-    // lib-d had no pass and is still in the rollup, with nothing found.
     expect(rollup.projects.map((p) => p.project)).toEqual(['lib-c', 'lib-d', 'web-app']);
     expect(rollup.projects.find((p) => p.project === 'lib-d')!.findings).toEqual([]);
-    // What the scanned passes found is reported as before.
     const details = rollup.projects.flatMap((p) => p.findings.map((f) => f.detail)).join('\n');
     expect(details).toContain('`mri`');
     expect(details).toContain('fresh');
@@ -1102,13 +1284,19 @@ describe('scan --base fails closed on what fallow audit reports', () => {
     expect(error.message).toContain('gated "all" instead of "new-only"');
   });
 
-  it('rejects an audit that skipped the dead-code analysis', () => {
+  it('rejects an audit that skipped the dead-code or architecture analysis', () => {
     const document = auditDocument(ROOT_DEAD_CODE);
-    const error = failure({
+    const skippedDeadCode = failure({
       ...document,
       summary: { ...(document.summary as object), dead_code_skipped: true },
     });
-    expect(error.message).toContain('skipped the dead-code analysis');
+    expect(skippedDeadCode.message).toContain('skipped the dead-code analysis');
+
+    const skippedArchitecture = failure({
+      ...document,
+      skipped: [{ analysis: 'architecture', reason: 'not-requested' }],
+    });
+    expect(skippedArchitecture.message).toContain('skipped the architecture analysis');
   });
 
   it('rejects changed files with no dead-code section', () => {
@@ -1117,8 +1305,8 @@ describe('scan --base fails closed on what fallow audit reports', () => {
     expect(error.message).toContain('no dead-code section for 3 changed file(s)');
   });
 
-  it.each([12, 14])(
-    'rejects a dead-code section at schema_version %i: this build reads only 13',
+  it.each([0, 13])(
+    'rejects a dead-code section at schema_version %i: this build reads only 1',
     (version) => {
       const document = auditDocument(ROOT_DEAD_CODE);
       const error = failure({
@@ -1127,17 +1315,19 @@ describe('scan --base fails closed on what fallow audit reports', () => {
       });
       expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
       expect(error.message).toContain(
-        `dead-code section at schema_version ${version}; this build reads 13`,
+        `dead-code section at schema_version ${version}; this build reads 1`,
       );
     },
   );
 
   it('rejects an entry with no introduced flag instead of reading it as either', () => {
     const error = failure(
-      auditDocument({
-        total_issues: 1,
-        unused_exports: [{ path: 'projects/lib-c/src/index.js', export_name: 'unflagged' }],
-      }),
+      auditDocument([
+        {
+          rule: 'unused-export',
+          details: { path: 'projects/lib-c/src/index.js', export_name: 'unflagged' },
+        },
+      ]),
     );
     expect(error.code).toBe('FALLOW_RUSH_ENGINE_ERROR');
     expect(error.message).toContain('has no "introduced" flag');

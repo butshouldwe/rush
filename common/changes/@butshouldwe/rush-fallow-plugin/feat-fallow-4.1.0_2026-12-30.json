@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@butshouldwe/rush-fallow-plugin",
+      "comment": "Upgrade pinned fallow engine from 3.58.0 to 4.1.0 (requires fallow >=4.1.0 <5.0.0). Update CLI invocations for Fallow v4 (`--report-only` on JSON collection passes, `--only-analyses dead-code,architecture` on narrowed root passes, `--only-rules unused-deps,misplaced-deps,unlisted-dependency,unlisted-binary` on per-project passes, `config show`, and `project info --files`), validate unified v4 report envelopes (`protocol_version: 1`, `schema_version: 1`, `findings[]`, `summary.by_rule`, `duplication`, `architecture`, and `skipped`) with Zod schemas, surface Fallow exit 2 config errors clearly, and align unsupported rule reporting with `rule-registry.json` singular rule IDs.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-fallow-plugin"
+}

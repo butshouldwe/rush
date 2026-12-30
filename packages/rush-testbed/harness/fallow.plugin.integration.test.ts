@@ -310,7 +310,7 @@ function projectInfo(command: string, args: string[], cwd: string): Promise<Proj
             jsonrpc: '2.0',
             id: 2,
             method: 'tools/call',
-            params: { name: 'project_info', arguments: {} },
+            params: { name: 'project', arguments: { kind: 'info', sections: ['files'] } },
           });
         } else if (message.id === 2) {
           clearTimeout(timer);

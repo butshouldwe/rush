@@ -85,8 +85,8 @@ beforeAll(() => {
         `export function dead${i}() {\n  return ${i};\n}\n`,
     );
   }
-  // A fixture the root config ignores: its manifest and its import must not
-  // be charged to p3 by either path.
+  // A fixture the root config ignores (p3), plus a nested manifest not ignored by
+  // root ignorePatterns (p4) so projectPasses.excluded is exercised too.
   write('projects/p3/fixtures/bad/package.json', {
     name: 'bad-fixture',
     version: '0.0.0',
@@ -96,6 +96,11 @@ beforeAll(() => {
     'projects/p3/fixtures/bad/index.js',
     "import pad from 'leftpad-missing';\nexport default pad;\n",
   );
+  write('projects/p4/nested/package.json', {
+    name: 'nested-fixture',
+    version: '0.0.0',
+    dependencies: { 'nested-unused-dep': '1.0.0' },
+  });
   git(root, ['init', '-q']);
   git(root, ['add', '-A']);
   git(root, ['commit', '-qm', 'base']);
@@ -191,10 +196,13 @@ describe('pooled scan parity with the serial reference (real fallow)', () => {
       'unused-optional-dependency': 4,
       'unlisted-dependency': 6,
     });
-    // The fixture's lodash and leftpad-missing are excluded, not reported.
-    expect(rollup.monorepo.accounting.projectPasses.excluded).toBeGreaterThanOrEqual(2);
+    // p3's root-ignored fixture (lodash, leftpad-missing) is skipped by fallow 4.1.0,
+    // and p4's nested manifest (nested-unused-dep) is excluded by the plugin and counted.
+    expect(rollup.monorepo.accounting.projectPasses.excluded).toBeGreaterThanOrEqual(1);
     const p3 = rollup.projects.find((p) => p.project === 'p3')!;
     expect(p3.findings.map((f) => f.detail).join('\n')).not.toMatch(/lodash|leftpad-missing/);
+    const p4 = rollup.projects.find((p) => p.project === 'p4')!;
+    expect(p4.findings.map((f) => f.detail).join('\n')).not.toContain('nested-unused-dep');
   }, 120_000);
 
   it('the --base comparison is not vacuous: it reports what HEAD~1..HEAD adds, and only that', async () => {

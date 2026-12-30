@@ -47,18 +47,22 @@ function run(bin, args, cwd) {
 
 // --- A: fallow root pass ---------------------------------------------------
 const fallowRoot = time(() =>
-  run(fallowBin, ['--format', 'json', '--quiet', '--no-cache'], fixtureRoot),
+  run(fallowBin, ['--report-only', '--format', 'json', '--quiet', '--no-cache'], fixtureRoot),
 );
 const fallowRootJson = JSON.parse(fallowRoot.out.stdout);
 
 // --- B: fallow full two-pass (what `rush fallow-report` does) ----------------------
 const fallowFull = time(() => {
-  const root = run(fallowBin, ['--format', 'json', '--quiet', '--no-cache'], fixtureRoot);
+  const root = run(
+    fallowBin,
+    ['--report-only', '--format', 'json', '--quiet', '--no-cache'],
+    fixtureRoot,
+  );
   const perProject = {};
   for (const project of projects) {
     perProject[project] = run(
       fallowBin,
-      ['dead-code', '--format', 'json', '--quiet', '--no-cache'],
+      ['dead-code', '--report-only', '--format', 'json', '--quiet', '--no-cache'],
       path.join(fixtureRoot, 'projects', project),
     );
   }
@@ -117,16 +121,18 @@ const knipPerProject = time(() => {
 });
 
 // --- parity ------------------------------------------------------------------
-const check = fallowRootJson.check ?? fallowRootJson;
-const fallowFindsDeadExport = (check.unused_exports ?? []).some(
-  (e) => e.export_name === 'deadHelper',
+const rootDeadCodeFindings = fallowRootJson.dead_code?.findings ?? [];
+const rootArchitectureFindings = fallowRootJson.architecture?.findings ?? [];
+const fallowFindsDeadExport = rootDeadCodeFindings.some(
+  (f) => f.rule === 'unused-export' && f.details?.export_name === 'deadHelper',
 );
 const fallowFullWebApp = JSON.parse(fallowFull.out.perProject['web-app'].stdout);
-const fallowWebAppCheck = fallowFullWebApp.check ?? fallowFullWebApp;
-const fallowFindsUnusedDep = (fallowWebAppCheck.unused_dependencies ?? []).some(
-  (d) => d.package_name === 'mri',
+const fallowFindsUnusedDep = (fallowFullWebApp.findings ?? []).some(
+  (f) => f.rule === 'unused-dependency' && f.details?.package_name === 'mri',
 );
-const fallowFindsCycle = (check.circular_dependencies ?? []).some((c) => c.is_cross_package);
+const fallowFindsCycle = rootArchitectureFindings.some(
+  (f) => f.rule === 'circular-dependency' && f.details?.is_cross_package,
+);
 
 const knipWsText = JSON.stringify(knipWorkspaceJson ?? {});
 const knipFindsDeadExport = knipWsText.includes('deadHelper');

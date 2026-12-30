@@ -102,11 +102,12 @@ describe('fallow-rush mcp (exec passthrough to fallow-mcp)', () => {
   it('answers the initialize handshake and lists tools over clean stdio', async () => {
     const { serverInfo, tools } = await mcpHandshake(mcpBin, ['mcp'], fixtureRoot);
     expect(serverInfo?.name).toBe('fallow-mcp');
-    expect(serverInfo?.version).toBe('3.58.0');
+    expect(serverInfo?.version).toBe('4.1.0');
     expect(tools).toContain('analyze');
-    expect(tools).toContain('trace_export');
-    expect(tools).toContain('trace_dependency');
-    expect(tools.length).toBeGreaterThanOrEqual(20);
+    expect(tools).toContain('trace');
+    expect(tools).toContain('inspect');
+    expect(tools).toContain('project');
+    expect(tools.length).toBeGreaterThanOrEqual(15);
   }, 60_000);
 });
 

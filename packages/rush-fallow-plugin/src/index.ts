@@ -3,6 +3,7 @@ export {
   scan,
   scanPooled,
   DEFAULT_PASS_TIMEOUT_MS,
+  SCHEMA_VERSIONS,
   type ScanOptions,
   type PoolOptions,
   type ProcessRunner,
@@ -28,6 +29,20 @@ export {
   ScopeConflictError,
   type WriteReportsOptions,
 } from './report.js';
+export {
+  fallowAuditOutputSchema,
+  fallowCheckFindingSchema,
+  fallowCheckSectionSchema,
+  fallowCombinedOutputSchema,
+  fallowDeadCodeOutputSchema,
+  fallowDuplicationSectionSchema,
+  fallowErrorOutputSchema,
+  fallowHealthSectionSchema,
+  fallowProjectInfoFilesSchema,
+  fallowRuleSummarySchema,
+  fallowSkippedAnalysisSchema,
+  fallowWorkspaceDiagnosticSchema,
+} from './schemas.js';
 export { findRushRepo, parseJsonc } from './rushRepo.js';
 export { fallowBin, fallowMcpBin, fallowVersion, fallowPackageDir } from './fallowBin.js';
 export { FallowRushError, type FallowRushErrorCode } from './errors.js';

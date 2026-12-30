@@ -597,12 +597,14 @@ describe('markdown tables', () => {
   it('sanitizes poisoned filenames in table cells and circular-dependency details', () => {
     const poisoned = 'apps/web/src/evil\n|`<script>.ts';
     const check: FallowCheckSection = {
-      total_issues: 1,
-      summary: { circular_dependencies: 1 },
-      unused_files: [],
-      unused_exports: [],
-      unused_dependencies: [],
-      circular_dependencies: [{ files: [poisoned, 'apps/web/src/other.ts'] }],
+      total_findings: 1,
+      summary: { by_rule: { 'circular-dependency': 1 } },
+      findings: [
+        {
+          rule: 'circular-dependency',
+          details: { files: [poisoned, 'apps/web/src/other.ts'] },
+        },
+      ],
     };
     const findings = findingsFromCheck(
       check,
@@ -779,21 +781,25 @@ describe('finding details: repository values are code spans, prose is text', () 
     ['template prose', '` cannot import ` via `` ('],
   ])('keeps %s out of the text of every detail', (_label, value) => {
     const check: FallowCheckSection = {
-      total_issues: 3,
-      unresolved_imports: [{ path: 'apps/web/src/a.ts', specifier: value }],
-      duplicate_exports: [
+      total_findings: 3,
+      findings: [
+        { rule: 'unresolved-import', details: { path: 'apps/web/src/a.ts', specifier: value } },
         {
-          export_name: value,
-          locations: [{ path: 'apps/web/src/a.ts' }, { path: `apps/web/src/${value}` }],
+          rule: 'duplicate-export',
+          details: {
+            export_name: value,
+            locations: [{ path: 'apps/web/src/a.ts' }, { path: `apps/web/src/${value}` }],
+          },
         },
-      ],
-      boundary_violations: [
         {
-          from_path: 'apps/web/src/a.ts',
-          to_path: `apps/web/src/${value}`,
-          from_zone: value,
-          to_zone: value,
-          import_specifier: value,
+          rule: 'boundary-violation',
+          details: {
+            from_path: 'apps/web/src/a.ts',
+            to_path: `apps/web/src/${value}`,
+            from_zone: value,
+            to_zone: value,
+            import_specifier: value,
+          },
         },
       ],
     };

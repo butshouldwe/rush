@@ -309,13 +309,15 @@ describe('root-config fidelity in the per-project pass (real fallow)', () => {
         detail: '`chalk-unlisted` is imported but not declared in package.json',
         source: 'project-pass',
       });
-      expect(run.rollup?.monorepo.accounting.projectPasses.excluded).toBe(2);
+      // Fallow 4.1.0 resolves root ignorePatterns relative to the config directory,
+      // so the project pass already skips projects/app/fixtures/** before rollup.
+      expect(run.rollup?.monorepo.accounting.projectPasses.excluded).toBe(0);
     },
     TIMEOUT,
   );
 
   it(
-    'negative control: without the root ignore, the nested source import is in scope',
+    'negative control: without the root ignore, the nested source import is in scope while the nested manifest is excluded',
     async () => {
       const run = await runCli(rushRepo(projects, withNestedFixture()), []);
       expect(run.status, run.stderr).toBe(0);
@@ -324,8 +326,9 @@ describe('root-config fidelity in the per-project pass (real fallow)', () => {
         .join('\n');
       // The root pass discovers fixtures/bad/index.js, so its import counts...
       expect(details).toContain('leftpad-missing');
-      // ...but the nested manifest is still not app's package.json.
+      // ...but the nested manifest is still not app's package.json, and is counted as excluded.
       expect(details).not.toContain('lodash');
+      expect(run.rollup?.monorepo.accounting.projectPasses.excluded).toBe(1);
     },
     TIMEOUT,
   );
@@ -444,9 +447,8 @@ describe('introduced-only gate: --base (real fallow)', () => {
         expect.stringContaining('plantedDead'),
       ]);
 
-      // Control: audited against the branch tip, fallow itself reads oldDead,
-      // which main removed, as introduced by this change. It runs the native
-      // binary under the same bound as a pass, so a stall here names itself too.
+      // Fallow 4.1.0 also resolves `audit --base main` to `git merge-base main HEAD`,
+      // matching the plugin's explicit merge-base resolution (1 introduced, not 2).
       const engine = resolveNativeEngine();
       const tip = await runProcessAsync(
         engine.command,
@@ -457,8 +459,9 @@ describe('introduced-only gate: --base (real fallow)', () => {
           'main',
           '--gate',
           'new-only',
-          '--only',
+          '--only-analyses',
           'dead-code',
+          '--report-only',
           '--format',
           'json',
           '--quiet',
@@ -467,8 +470,12 @@ describe('introduced-only gate: --base (real fallow)', () => {
         PASS_TIMEOUT_S * 1000,
       );
       expect(tip.timedOutAfterMs, `fallow audit --base main stalled in ${repo}`).toBeUndefined();
-      const tipAudit = JSON.parse(tip.stdout) as { attribution: { dead_code_introduced: number } };
-      expect(tipAudit.attribution.dead_code_introduced).toBe(2);
+      const tipAudit = JSON.parse(tip.stdout) as {
+        base_ref: string;
+        attribution: { dead_code_introduced: number };
+      };
+      expect(tipAudit.base_ref).toBe('main');
+      expect(tipAudit.attribution.dead_code_introduced).toBe(1);
     },
     TIMEOUT,
   );
@@ -870,21 +877,22 @@ function leftoverConfigs(repo: string): string[] {
     : [];
 }
 
-/** fallow's own combined analysis of the whole repository, as the root pass ran it before. */
+/** fallow's own combined analysis of the whole repository, as the root pass runs it. */
 async function fallowAlone(repo: string): Promise<string[]> {
   const engine = resolveNativeEngine();
   const result = await runProcessAsync(
     engine.command,
-    [...engine.prefixArgs, '--format', 'json', '--quiet'],
+    [...engine.prefixArgs, '--report-only', '--format', 'json', '--quiet'],
     repo,
     PASS_TIMEOUT_S * 1000,
   );
   expect(result.timedOutAfterMs, `fallow stalled in ${repo}`).toBeUndefined();
   const report = JSON.parse(result.stdout) as {
-    check: { unused_files?: Array<{ path: string } | string> };
+    dead_code: { findings?: Array<{ rule: string; details: { path?: string } }> };
   };
-  return (report.check.unused_files ?? [])
-    .map((entry) => (typeof entry === 'string' ? entry : entry.path))
+  return (report.dead_code.findings ?? [])
+    .filter((entry) => entry.rule === 'unused-file')
+    .map((entry) => entry.details.path ?? '')
     .map((file) => (path.isAbsolute(file) ? path.relative(repo, file) : file))
     .map((file) => file.split(path.sep).join('/'))
     .toSorted();
@@ -1058,8 +1066,9 @@ describe("the root pass reuses fallow's base snapshot (real fallow)", () => {
           gitOut(repo, ['rev-parse', 'HEAD']),
           '--gate',
           'new-only',
-          '--only',
+          '--only-analyses',
           'dead-code,architecture',
+          '--report-only',
           '--config',
           path.join(elsewhere, 'fallow-rush.json'),
           '--format',
@@ -1175,7 +1184,7 @@ describe('degraded analysis in a shallow clone (real fallow)', () => {
 
 describe('an opt-in Fallow rule the plugin does not map (real fallow)', () => {
   it(
-    "low-signal tests, once the repository's config turns the rule on, are counted as unsupported and fail --fail-on-findings",
+    "low-signal-test, once the repository's config turns the rule on, is counted as unsupported and fails --fail-on-findings",
     async () => {
       // One project with no other findings, so exit 3 can come only from the opt-in rule.
       const repo = rushRepo([{ packageName: 'lib', projectFolder: 'projects/lib' }], {
@@ -1198,16 +1207,97 @@ describe('an opt-in Fallow rule the plugin does not map (real fallow)', () => {
 
       fs.writeFileSync(
         path.join(repo, '.fallowrc.json'),
-        `${JSON.stringify({ rules: { 'low-signal-tests': 'warn' } })}\n`,
+        `${JSON.stringify({ rules: { 'low-signal-test': 'warn' } })}\n`,
       );
       const on = await runCli(repo, ['--fail-on-findings']);
       expect(on.status, on.stderr).toBe(3);
       expect(on.rollup?.monorepo.totalFindings).toBe(0);
-      expect(on.rollup?.monorepo.unsupported).toEqual([{ category: 'low_signal_tests', count: 1 }]);
+      expect(on.rollup?.monorepo.unsupported).toEqual([{ category: 'low-signal-test', count: 1 }]);
       expect(on.rollup?.monorepo.accounting.rootPass).toMatchObject({ total: 1, unsupported: 1 });
       expect(on.stderr).toContain(
-        'fallow-rush: unsupported Fallow finding categories: low_signal_tests (1)',
+        'fallow-rush: unsupported Fallow finding categories: low-signal-test (1)',
       );
+    },
+    TIMEOUT,
+  );
+});
+
+describe('fallow 4.1.0 CLI & config contract integration (real fallow)', () => {
+  it(
+    'surfaces fallow exit 2 config errors clearly on legacy v3 rules (test-only-exports) and duplication modes',
+    async () => {
+      const repo = rushRepo(projects, {
+        ...baseFiles(),
+        '.fallowrc.json': { rules: { 'test-only-exports': 'warn' } },
+      });
+      const run = await runCli(repo, ['--fail-on-findings', '--timings']);
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('FALLOW_RUSH_ENGINE_ERROR');
+      expect(run.stderr).toContain('(exit 2)');
+      expect(run.stderr).toContain("unknown rule 'test-only-exports'");
+      expect(run.stderr).toContain('test-only-export');
+      expect(run.stderr).toContain('fallow migrate v4');
+      expect(run.stderr).toContain('fallow-rush: timings (wall time)');
+      expect(run.rollup).toBeUndefined();
+
+      fs.writeFileSync(
+        path.join(repo, '.fallowrc.json'),
+        `${JSON.stringify({ duplication: { mode: 'strict' } })}\n`,
+      );
+      const dupRun = await runCli(repo, []);
+      expect(dupRun.status).toBe(1);
+      expect(dupRun.stderr).toContain('FALLOW_RUSH_ENGINE_ERROR');
+      expect(dupRun.stderr).toContain('(exit 2)');
+      expect(dupRun.rollup).toBeUndefined();
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'handles --project, full scan, --fail-on-findings, and --timings with planted unused file, export, and dependency',
+    async () => {
+      const repo = rushRepo(projects, {
+        ...baseFiles(),
+        '.fallowrc.json': {
+          includeEntryExports: true,
+          ignoreExports: [{ file: 'projects/app/src/index.js', exports: ['*'] }],
+        },
+        'projects/lib/src/index.js':
+          'export function used() {\n  return 1;\n}\nexport function unusedExportFn() {\n  return 99;\n}\n',
+        'projects/lib/src/unusedOrphan.js': 'export const deadFile = true;\n',
+      });
+
+      // 1. Narrowed --project lib with --fail-on-findings and --timings:
+      //    reports lib's planted unused-file and unused-export, skips duplication & health, exits 3.
+      const narrowed = await runCli(repo, ['--project', 'lib', '--fail-on-findings', '--timings']);
+      expect(narrowed.status, narrowed.stderr).toBe(3);
+      expect(narrowed.stderr).toContain('fallow-rush: timings (wall time)');
+      expect(narrowed.stderr).toContain('alongside the root pass');
+      expect(narrowed.rollup?.projectsFilter).toEqual(['lib']);
+      expect(narrowed.rollup?.monorepo.dupes).toEqual({});
+      expect(narrowed.rollup?.monorepo.health).toEqual({});
+      expect(
+        findingsOf(narrowed.rollup, 'lib')
+          .map((f) => `${f.type}:${f.path}`)
+          .toSorted(),
+      ).toEqual([
+        'unused-export:projects/lib/src/index.js',
+        'unused-file:projects/lib/src/unusedOrphan.js',
+      ]);
+
+      // 2. Full repo scan without --fail-on-findings exits 0 (thanks to --report-only on bare fallow)
+      //    and attributes both projects' findings plus health metrics.
+      const full = await runCli(repo, ['--timings']);
+      expect(full.status, full.stderr).toBe(0);
+      expect(full.rollup?.projectsFilter).toBeNull();
+      expect(full.rollup?.monorepo.byType).toEqual({
+        'unlisted-dependency': 1,
+        'unused-dependency': 1,
+        'unused-export': 1,
+        'unused-file': 1,
+      });
+      expect(full.rollup?.monorepo.health['files-analyzed']).toBeGreaterThanOrEqual(3);
+      expect(full.stderr).toContain('reports written');
     },
     TIMEOUT,
   );

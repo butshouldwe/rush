@@ -769,17 +769,19 @@ test('rush-fallow-plugin: narrowed --project scan manifest reads, ProcessRunner 
         }
         fallowSpawns += 1;
         const cfgAt = args.indexOf('config');
-        if (cfgAt !== -1 && args[cfgAt + 1] === '--path') {
+        if (cfgAt !== -1 && args[cfgAt + 1] === 'show' && args[cfgAt + 2] === '--path') {
           return { status: 3, stdout: '', stderr: '' };
         }
-        if (args[1] === '--only') {
+        if (args[1] === '--only-analyses') {
           return {
             status: 0,
             stdout: JSON.stringify({
               kind: 'combined',
-              schema_version: 16,
-              version: '3.58.0',
-              check: { total_issues: 0 },
+              protocol_version: 1,
+              schema_version: 1,
+              version: '4.1.0',
+              dead_code: { schema_version: 1, total_findings: 0, findings: [] },
+              architecture: { schema_version: 1, total_findings: 0, findings: [] },
             }),
             stderr: '',
           };
@@ -788,9 +790,11 @@ test('rush-fallow-plugin: narrowed --project scan manifest reads, ProcessRunner 
           status: 0,
           stdout: JSON.stringify({
             kind: 'dead-code',
-            schema_version: 13,
-            version: '3.58.0',
-            total_issues: 0,
+            protocol_version: 1,
+            schema_version: 1,
+            version: '4.1.0',
+            total_findings: 0,
+            findings: [],
           }),
           stderr: '',
         };
@@ -805,20 +809,25 @@ test('rush-fallow-plugin: narrowed --project scan manifest reads, ProcessRunner 
 
       // Also verify 25,000-finding buildRollup peak RSS in this isolated process.
       const unusedExports = Array.from({ length: 25_000 }, (_, i) => ({
-        path: \`\${projects[i % projectCount].projectFolder}/src/mod-\${i}.ts\`,
-        export_name: \`sym_\${i}\`,
+        rule: 'unused-export',
+        details: {
+          path: \`\${projects[i % projectCount].projectFolder}/src/mod-\${i}.ts\`,
+          export_name: \`sym_\${i}\`,
+        },
       }));
       const fullRollup = buildRollup({
-        fallowVersion: '3.58.0',
+        fallowVersion: '4.1.0',
         gitSha: 'a'.repeat(40),
         changedSince: null,
         projectsFilter: null,
         projects,
         rootPass: {
           kind: 'combined',
-          schema_version: 16,
-          version: '3.58.0',
-          check: { total_issues: 25_000, unused_exports: unusedExports },
+          protocol_version: 1,
+          schema_version: 1,
+          version: '4.1.0',
+          dead_code: { schema_version: 1, total_findings: 25_000, findings: unusedExports },
+          architecture: { schema_version: 1, total_findings: 0, findings: [] },
         },
         projectPasses: new Map(),
       });

@@ -20,17 +20,27 @@ import {
   resolvedFramework,
   writeRootPassConfig,
 } from './rootPassConfig.js';
+import {
+  fallowAuditOutputSchema,
+  fallowCombinedOutputSchema,
+  fallowDeadCodeOutputSchema,
+  fallowErrorOutputSchema,
+  fallowProjectInfoFilesSchema,
+} from './schemas.js';
 import type {
   BaseComparison,
   BaseScope,
   FallowAuditOutput,
+  FallowCheckSection,
   FallowCombinedOutput,
   FallowDeadCodeOutput,
   FallowEnvelope,
   FallowErrorOutput,
+  FallowSkippedAnalysis,
   Rollup,
   RushProject,
   RushRepo,
+  WorkspaceDiagnosticEntry,
 } from './types.js';
 
 /** spawnSync stdout cap. fallow JSON is KBs on small repos, MBs on huge ones;
@@ -706,21 +716,28 @@ function isErrorDocument(
 }
 
 /**
- * The schema version of each report kind this build reads. `satisfies` ties
- * the numbers to fallow/types, so an engine bump that changes a version fails
- * to compile here, and a report from a different engine fails at run time.
+ * The schema version of each report kind and section this build reads.
+ * `satisfies` ties the numbers to fallow/types, so an engine bump that changes
+ * a version fails to compile here, and a report from a different engine fails
+ * at run time.
  */
-const SCHEMA_VERSIONS = {
-  combined: 16 satisfies Fallow.CombinedSchemaVersion,
-  'dead-code': 13 satisfies Fallow.CheckSchemaVersion,
-  audit: 15 satisfies Fallow.AuditSchemaVersion,
+export const SCHEMA_VERSIONS = {
+  combined: 1 satisfies Fallow.CombinedSchemaVersion,
+  'dead-code': 1 satisfies Fallow.CheckSchemaVersion,
+  architecture: 1 satisfies Fallow.ArchitectureSchemaVersion,
+  audit: 1 satisfies Fallow.AuditSchemaVersion,
 } as const;
 
-type ReportKind = keyof typeof SCHEMA_VERSIONS;
+type ReportKind = 'combined' | 'dead-code' | 'audit';
 
-/** Every fallow run ends with these: one JSON document on stdout, no
+/** Every fallow JSON call ends with these: one JSON document on stdout, no
  * progress output. */
 const JSON_ARGS = ['--format', 'json', '--quiet'];
+
+/** Analysis collection passes add `--report-only` so bare `fallow`, `dead-code`,
+ * and `audit` emit their full report and gate verdicts without exiting 1 on
+ * findings prematurely; invalid configs and unapplied comparisons still exit 2. */
+export const REPORT_ONLY_ARGS: readonly string[] = ['--report-only'];
 
 /** Run fallow through its Node launcher (the serial path), and interpret the
  * result with {@link interpretFallowResult}. */
@@ -739,12 +756,24 @@ function runFallowJson(
   return interpretFallowResult(result, args, cwd, kind);
 }
 
+function hasUnappliedRequest(document: Record<string, unknown>): boolean {
+  const outcomes = document.request_outcomes;
+  if (typeof outcomes !== 'object' || outcomes === null || Array.isArray(outcomes)) return false;
+  return Object.values(outcomes as Record<string, unknown>).some(
+    (outcome) =>
+      typeof outcome === 'object' &&
+      outcome !== null &&
+      (outcome as { status?: unknown }).status !== 'applied',
+  );
+}
+
 /**
  * Return fallow's JSON document, or throw. A result is accepted only when the
  * run finished in time, printed a JSON object that is not fallow's error
- * document, exited 0 or 1 (fallow's "no findings" and "findings"), and, when
- * `kind` is given, is that kind of report at the schema version this build
- * reads.
+ * document, exited 0 or 1 (or exited 2 with a structured unapplied-request /
+ * skipped-snapshot report that the caller turns into FALLOW_RUSH_REF_NOT_APPLIED),
+ * and, when `kind` is given, is that kind of report at the schema version this
+ * build reads.
  */
 function interpretFallowResult(
   result: ProcessResult,
@@ -789,15 +818,21 @@ function interpretFallowResult(
   }
   const document = parsed as Record<string, unknown>;
   if (isErrorDocument(document)) {
-    const code = typeof document.code === 'string' ? ` [${document.code}]` : '';
-    const help = typeof document.help === 'string' ? ` ${document.help}` : '';
+    const validated = fallowErrorOutputSchema.safeParse(document);
+    const errDoc = validated.success ? validated.data : document;
+    const code = typeof errDoc.code === 'string' ? ` [${errDoc.code}]` : '';
+    const help = typeof errDoc.help === 'string' ? ` ${errDoc.help}` : '';
     throw new FallowRushError(
       'FALLOW_RUSH_ENGINE_ERROR',
-      `${what} failed in ${cwd} (exit ${String(document.exit_code ?? result.status)})${code}: ` +
-        `${String(document.message)}${help}`,
+      `${what} failed in ${cwd} (exit ${String(errDoc.exit_code ?? result.status)})${code}: ` +
+        `${String(errDoc.message)}${help}`,
     );
   }
-  if (result.status !== 0 && result.status !== 1) {
+  const deferredRefFailure =
+    result.status === 2 &&
+    (hasUnappliedRequest(document) ||
+      (kind === 'audit' && document.kind === 'audit' && document.base_snapshot_skipped === true));
+  if (result.status !== 0 && result.status !== 1 && !deferredRefFailure) {
     const how =
       result.status === null
         ? `was killed${result.signal ? ` by ${result.signal}` : ''}`
@@ -827,8 +862,9 @@ function interpretFallowResult(
 /**
  * fallow reports in `request_outcomes` what it did with each request, and
  * keeps going when it cannot apply one: an unknown `--changed-since` ref (or
- * a shallow clone) makes it analyse everything. A report labelled with the
- * ref would then claim a scope it does not have, so refuse it.
+ * a shallow clone) makes it analyse everything (exiting 2 in fallow 4). A
+ * report labelled with the ref would then claim a scope it does not have, so
+ * refuse it.
  */
 function assertRequestsApplied(
   document: FallowEnvelope,
@@ -861,6 +897,46 @@ function assertRequestsApplied(
   }
 }
 
+function assertNotSkipped(
+  skipped: FallowSkippedAnalysis[] | undefined,
+  required: ReadonlyArray<'dead-code' | 'architecture'>,
+  where: string,
+): void {
+  if (!Array.isArray(skipped)) return;
+  for (const name of required) {
+    const found = skipped.find((entry) => entry?.analysis === name);
+    if (found) {
+      const via = found.config_key
+        ? ` (${found.reason}: ${found.config_key})`
+        : ` (${found.reason})`;
+      throw new FallowRushError(
+        'FALLOW_RUSH_ENGINE_ERROR',
+        `the ${where} skipped the ${name} analysis${via}, so it has nothing to attribute`,
+      );
+    }
+  }
+}
+
+function assertSectionSchema(
+  section: unknown,
+  sectionKind: 'dead-code' | 'architecture',
+  where: string,
+): asserts section is FallowCheckSection {
+  const expected = SCHEMA_VERSIONS[sectionKind];
+  const actual =
+    typeof section === 'object' && section !== null
+      ? (section as { schema_version?: unknown }).schema_version
+      : undefined;
+  if (typeof section !== 'object' || section === null || actual !== expected) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `the ${where} returned a ${sectionKind} section at schema_version ` +
+        `${JSON.stringify(actual ?? null)}; this build reads ${expected}. ` +
+        'Check that the installed fallow matches the version this plugin pins.',
+    );
+  }
+}
+
 /**
  * What every pass of one scan asks fallow for: a report (optionally scoped
  * with `--changed-since`), or for an introduced-only run, an audit of the
@@ -869,7 +945,7 @@ function assertRequestsApplied(
 interface PassPlan {
   changedSince: string | undefined;
   base: BaseComparison | undefined;
-  /** A run narrowed with `--project` (and not `--base`): the root pass runs the dead-code analysis only. */
+  /** A run narrowed with `--project` (and not `--base`): the root pass runs dead-code and architecture only. */
   deadCodeOnly: boolean;
 }
 
@@ -878,23 +954,33 @@ interface PassPlan {
  * passed even though it is fallow's default, because a repository config can
  * set `audit.gate: "all"`, and fallow then compares nothing against the base.
  */
-function auditArgs(mergeBase: string, only: string): string[] {
-  return ['audit', '--base', mergeBase, '--gate', 'new-only', '--only', only];
+function auditArgs(mergeBase: string, onlyAnalyses: string): string[] {
+  return [
+    'audit',
+    '--base',
+    mergeBase,
+    '--gate',
+    'new-only',
+    '--only-analyses',
+    onlyAnalyses,
+    ...REPORT_ONLY_ARGS,
+  ];
 }
 
 /**
  * What a narrowed root pass asks fallow for. Duplication and health are monorepo-wide and attributed to no
  * project, and health is most of a cold root pass's cost: its hotspots, targets and change coupling read the git
- * history. A narrowed run reports on its projects, so it leaves both out, as an introduced-only run does. The
- * dead-code section is the same either way.
+ * history. A narrowed run reports on its projects, so it leaves both out, as an introduced-only run does, while
+ * keeping both `dead-code` and `architecture` (cycles and boundaries) over the whole repo.
  */
-export const DEAD_CODE_ONLY_ARGS: readonly string[] = ['--only', 'dead-code'];
+export const DEAD_CODE_ONLY_ARGS: readonly string[] = ['--only-analyses', 'dead-code,architecture'];
 
 function rootPassArgs(plan: PassPlan): string[] {
   if (plan.base) return auditArgs(plan.base.mergeBase, 'dead-code,architecture');
   return [
     ...(plan.deadCodeOnly ? DEAD_CODE_ONLY_ARGS : []),
     ...(plan.changedSince ? ['--changed-since', plan.changedSince] : []),
+    ...REPORT_ONLY_ARGS,
   ];
 }
 
@@ -903,15 +989,17 @@ function rootPassKind(plan: PassPlan): ReportKind {
 }
 
 /**
- * Read an introduced-only pass's audit document and return its dead-code
- * section (empty when no file changed). It must have compared against the
- * merge base it was given, with the new-only gate and a base snapshot, and
- * fallow's own introduced and inherited counts must match its entries.
+ * Read an introduced-only pass's audit document and return its merged
+ * dead-code + architecture findings section (empty when no file changed). It
+ * must have compared against the merge base it was given, with the new-only
+ * gate and a base snapshot, and fallow's own introduced and inherited counts
+ * must match its entries.
  */
 function checkAuditPass(
   document: Record<string, unknown>,
   mergeBase: string,
   where: string,
+  requireArchitecture: boolean,
 ): FallowDeadCodeOutput {
   const audit = document as unknown as FallowAuditOutput;
   if (audit.base_ref !== mergeBase) {
@@ -942,25 +1030,69 @@ function checkAuditPass(
       `the ${where} skipped the dead-code analysis, so it has nothing to attribute`,
     );
   }
+  assertNotSkipped(
+    audit.skipped,
+    requireArchitecture ? ['dead-code', 'architecture'] : ['dead-code'],
+    where,
+  );
   const deadCode = audit.dead_code;
+  const architecture = audit.architecture;
   if (deadCode === undefined || deadCode === null) {
-    if (audit.changed_files_count === 0) return { total_issues: 0 };
+    if (audit.changed_files_count === 0) {
+      const validatedEmpty = fallowAuditOutputSchema.safeParse(document);
+      if (!validatedEmpty.success) {
+        throw new FallowRushError(
+          'FALLOW_RUSH_ENGINE_ERROR',
+          `the ${where} returned an invalid audit document: ${validatedEmpty.error.issues[0]?.message ?? 'invalid schema'}`,
+        );
+      }
+      return {
+        total_findings: 0,
+        findings: [],
+        ...(audit.workspace_diagnostics
+          ? { workspace_diagnostics: audit.workspace_diagnostics }
+          : {}),
+      };
+    }
     throw new FallowRushError(
       'FALLOW_RUSH_ENGINE_ERROR',
       `the ${where} returned no dead-code section for ${String(audit.changed_files_count)} changed ` +
         'file(s), so there is nothing to attribute',
     );
   }
-  if (typeof deadCode !== 'object' || deadCode.schema_version !== SCHEMA_VERSIONS['dead-code']) {
+  assertSectionSchema(deadCode, 'dead-code', where);
+  if (architecture === undefined || architecture === null) {
+    if (requireArchitecture) {
+      throw new FallowRushError(
+        'FALLOW_RUSH_ENGINE_ERROR',
+        `the ${where} returned no architecture section for ${String(audit.changed_files_count)} changed ` +
+          'file(s), so cycles and boundaries cannot be attributed',
+      );
+    }
+  } else {
+    assertSectionSchema(architecture, 'architecture', where);
+  }
+  const validated = fallowAuditOutputSchema.safeParse(document);
+  if (!validated.success) {
     throw new FallowRushError(
       'FALLOW_RUSH_ENGINE_ERROR',
-      `the ${where} returned a dead-code section at schema_version ` +
-        `${JSON.stringify((deadCode as { schema_version?: unknown }).schema_version ?? null)}; this ` +
-        `build reads ${SCHEMA_VERSIONS['dead-code']}. Check that the installed fallow matches the ` +
-        'version this plugin pins.',
+      `the ${where} returned an invalid audit document: ${validated.error.issues[0]?.message ?? 'invalid schema'}`,
     );
   }
-  const counted = introducedCounts(deadCode, `the ${where}`);
+  const diagnostics: WorkspaceDiagnosticEntry[] = [
+    ...(audit.workspace_diagnostics ?? []),
+    ...(deadCode.workspace_diagnostics ?? []),
+    ...(architecture?.workspace_diagnostics ?? []),
+  ];
+  const merged: FallowDeadCodeOutput = {
+    total_findings: deadCode.total_findings + (architecture?.total_findings ?? 0),
+    findings:
+      architecture && architecture.findings.length > 0
+        ? [...deadCode.findings, ...architecture.findings]
+        : deadCode.findings,
+    ...(diagnostics.length > 0 ? { workspace_diagnostics: diagnostics } : {}),
+  };
+  const counted = introducedCounts(merged, `the ${where}`);
   const attribution = audit.attribution;
   if (
     counted.introduced !== attribution.dead_code_introduced ||
@@ -974,30 +1106,47 @@ function checkAuditPass(
         'would be incomplete, so none was written.',
     );
   }
-  return deadCode;
+  return merged;
 }
 
 function checkRootPass(document: Record<string, unknown>, plan: PassPlan): FallowCombinedOutput {
   if (plan.base) {
-    // An introduced-only root pass reads only the audit's dead-code section;
-    // dupes and health are not computed in this mode.
+    // An introduced-only root pass reads only the audit's dead-code and
+    // architecture sections; duplication and health are not computed in this mode.
     return {
       kind: 'audit',
-      check: checkAuditPass(document, plan.base.mergeBase, 'root pass'),
-      dupes: null,
+      dead_code: checkAuditPass(document, plan.base.mergeBase, 'root pass', true),
+      architecture: null,
+      duplication: null,
       health: null,
     };
   }
   const combined = document as FallowCombinedOutput;
   assertRequestsApplied(combined, plan.changedSince, 'root pass');
-  if (combined.check === null || typeof combined.check !== 'object') {
+  assertNotSkipped(combined.skipped, ['dead-code', 'architecture'], 'root pass');
+  if (combined.dead_code === null || typeof combined.dead_code !== 'object') {
     throw new FallowRushError(
       'FALLOW_RUSH_ENGINE_ERROR',
-      'the root pass returned no dead-code section ("check"), so there is nothing to attribute',
+      'the root pass returned no dead-code section ("dead_code"), so there is nothing to attribute',
     );
   }
-  // A narrowed root pass asked for dead code only; it reports no duplication or health.
-  return plan.deadCodeOnly ? { ...combined, dupes: null, health: null } : combined;
+  assertSectionSchema(combined.dead_code, 'dead-code', 'root pass');
+  if (combined.architecture === null || typeof combined.architecture !== 'object') {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      'the root pass returned no architecture section ("architecture"), so cycles and boundaries cannot be attributed',
+    );
+  }
+  assertSectionSchema(combined.architecture, 'architecture', 'root pass');
+  const validated = fallowCombinedOutputSchema.safeParse(document);
+  if (!validated.success) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `the root pass returned an invalid combined document: ${validated.error.issues[0]?.message ?? 'invalid schema'}`,
+    );
+  }
+  // A narrowed root pass asked for dead-code and architecture only; it reports no duplication or health.
+  return plan.deadCodeOnly ? { ...combined, duplication: null, health: null } : combined;
 }
 
 /**
@@ -1026,13 +1175,14 @@ function runRootPass(exec: ProcessRunner, root: string, plan: PassPlan): FallowC
 }
 
 function projectPassArgs(plan: PassPlan): string[] {
-  // `fallow audit` takes no category filters; the categories the project
+  // `fallow audit` takes no `--only-rules` filters; the rules the project
   // pass does not own are excluded and counted in the rollup either way.
   if (plan.base) return auditArgs(plan.base.mergeBase, 'dead-code');
   return [
     'dead-code',
     ...PROJECT_PASS_FILTER_ARGS,
     ...(plan.changedSince ? ['--changed-since', plan.changedSince] : []),
+    ...REPORT_ONLY_ARGS,
   ];
 }
 
@@ -1046,9 +1196,16 @@ function checkProjectPass(
   packageName: string,
 ): FallowDeadCodeOutput {
   const where = `project pass for "${packageName}"`;
-  if (plan.base) return checkAuditPass(document, plan.base.mergeBase, where);
+  if (plan.base) return checkAuditPass(document, plan.base.mergeBase, where, false);
   const deadCode = document as FallowDeadCodeOutput;
   assertRequestsApplied(deadCode, plan.changedSince, where);
+  const validated = fallowDeadCodeOutputSchema.safeParse(document);
+  if (!validated.success) {
+    throw new FallowRushError(
+      'FALLOW_RUSH_ENGINE_ERROR',
+      `the ${where} returned an invalid dead-code document: ${validated.error.issues[0]?.message ?? 'invalid schema'}`,
+    );
+  }
   return deadCode;
 }
 
@@ -1259,23 +1416,23 @@ function passPlan(
   };
 }
 
-const LIST_FILES_ARGS = ['list', '--files'];
+const LIST_FILES_ARGS = ['project', 'info', '--files'];
 
 /** The files the root pass discovers, which honour the root config's
- * ignores (`fallow list --files`; this document has no `kind`). */
+ * ignores (`fallow project info --files`; kind "project-info"). */
 function listRootFiles(exec: ProcessRunner, root: string): Set<string> {
   return rootFileSet(runFallowJson(exec, LIST_FILES_ARGS, root, undefined));
 }
 
 function rootFileSet(document: Record<string, unknown>): Set<string> {
-  const files = document.files;
-  if (!Array.isArray(files) || !files.every((file) => typeof file === 'string')) {
+  const parsed = fallowProjectInfoFilesSchema.safeParse(document);
+  if (!parsed.success) {
     throw new FallowRushError(
       'FALLOW_RUSH_ENGINE_ERROR',
-      'fallow list --files returned no "files" array at the repository root',
+      'fallow project info --files returned no "files" array at the repository root',
     );
   }
-  return new Set(files.map((file) => file.replaceAll('\\', '/')));
+  return new Set(parsed.data.files.map((file) => file.replaceAll('\\', '/')));
 }
 
 function gitSha(exec: ProcessRunner, dir: string): string {

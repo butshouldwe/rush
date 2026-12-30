@@ -190,7 +190,7 @@ describe('writeRootPassConfig', () => {
   });
 });
 
-describe('repoConfigPath (fallow config --path)', () => {
+describe('repoConfigPath (fallow config show --path)', () => {
   const cwd = path.resolve('/repo');
 
   it('exit 3 means the repository has no fallow config', () => {
@@ -203,6 +203,28 @@ describe('repoConfigPath (fallow config --path)', () => {
     );
     const absolute = path.resolve('/elsewhere/fallow.toml');
     expect(repoConfigPath({ status: 0, stdout: `${absolute}\n`, stderr: '' }, cwd)).toBe(absolute);
+  });
+
+  it('surfaces exit 2 config errors clearly', () => {
+    let caught: unknown;
+    try {
+      repoConfigPath(
+        {
+          status: 2,
+          stdout: '',
+          stderr:
+            "Error: unknown rule 'test-only-exports' in rules of /repo/.fallowrc.json. Use 'test-only-export'.",
+        },
+        cwd,
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(FallowRushError);
+    expect((caught as FallowRushError).code).toBe('FALLOW_RUSH_ENGINE_ERROR');
+    expect((caught as FallowRushError).message).toContain(
+      `fallow config show --path failed in ${cwd} (exit 2): Error: unknown rule 'test-only-exports'`,
+    );
   });
 
   it.each([
@@ -219,7 +241,7 @@ describe('repoConfigPath (fallow config --path)', () => {
     }
     expect(caught).toBeInstanceOf(FallowRushError);
     expect((caught as FallowRushError).code).toBe('FALLOW_RUSH_ENGINE_ERROR');
-    expect((caught as FallowRushError).message).toContain('fallow config --path');
+    expect((caught as FallowRushError).message).toContain('fallow config show --path');
   });
 
   it('names the deadline when the lookup was killed', () => {
@@ -235,7 +257,7 @@ describe('repoConfigPath (fallow config --path)', () => {
   });
 });
 
-describe('resolvedFramework (fallow config)', () => {
+describe('resolvedFramework (fallow config show)', () => {
   it('reads the framework list', () => {
     expect(resolvedFramework({ framework: [{ name: 'jobs' }] }, '/repo')).toEqual([
       { name: 'jobs' },

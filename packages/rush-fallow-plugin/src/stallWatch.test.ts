@@ -335,15 +335,21 @@ function answer(args: string[]): ProcessResult {
   return args[0] === 'dead-code'
     ? {
         status: 0,
-        stdout: JSON.stringify({ kind: 'dead-code', schema_version: 13, total_issues: 0 }),
+        stdout: JSON.stringify({
+          kind: 'dead-code',
+          schema_version: 1,
+          total_findings: 0,
+          findings: [],
+        }),
         stderr: '',
       }
     : {
         status: 0,
         stdout: JSON.stringify({
           kind: 'combined',
-          schema_version: 16,
-          check: { total_issues: 0 },
+          schema_version: 1,
+          dead_code: { schema_version: 1, total_findings: 0, findings: [] },
+          architecture: { schema_version: 1, total_findings: 0, findings: [] },
         }),
         stderr: '',
       };

@@ -11,12 +11,19 @@ import {
   SYNTHETIC_SPINE_HOPS,
   buildSyntheticMonorepo,
 } from './testing/syntheticMonorepo.js';
-import type { FallowCombinedOutput, FallowDeadCodeOutput, RushProject, RushRepo } from './types.js';
+import type {
+  FallowCheckFinding,
+  FallowCombinedOutput,
+  FallowDeadCodeOutput,
+  RushProject,
+  RushRepo,
+} from './types.js';
 
 // Speed of rollup attribution, `--base` changed-file project scoping, GFM report rendering, and
 // pooled `RunWatch` process-table inspection at large-monorepo scale: 400 projects (including a
-// nested project directory), 25,000 root-pass dead-code findings, 400 per-project passes with
-// 1,500 dependency findings, 2,500 changed files, and a 2,000-PID `ps` snapshot across 32 workers.
+// nested project directory), 25,000 root-pass dead-code + architecture findings, 400 per-project
+// passes with 1,500 dependency findings, 2,500 changed files, and a 2,000-PID `ps` snapshot across
+// 32 workers.
 
 const ROOT_FINDING_COUNT = 25_000;
 const PROJECT_DEP_FINDING_COUNT = 1_500;
@@ -48,72 +55,103 @@ function targetPath(i: number): string {
   return `${project.projectFolder}/src/mod-${i % 12}/item-${i}.ts`;
 }
 
-// 25,000 root-pass dead-code entries distributed across all mapped reachability & architecture kinds:
-// 8,000 unused_files + 9,000 unused_exports + 4,000 unused_types + 1,500 unused_class_members +
-// 1,500 unresolved_imports + 400 duplicate_exports + 300 circular_dependencies + 300 boundary_violations.
-const unusedFiles = Array.from({ length: 8_000 }, (_, i) => ({ path: targetPath(i) }));
-const unusedExports = Array.from({ length: 9_000 }, (_, i) => ({
-  path: targetPath(8_000 + i),
-  export_name:
-    i % 15 === 0 ? `render|Pipe_${i}` : i % 19 === 0 ? `use\`Tick\`_${i}` : `helper_${i}`,
-  line: (i % 200) + 1,
-}));
-const unusedTypes = Array.from({ length: 4_000 }, (_, i) => ({
-  path: targetPath(17_000 + i),
-  export_name: `Props_${i}`,
-  line: (i % 120) + 1,
-}));
-const unusedClassMembers = Array.from({ length: 1_500 }, (_, i) => ({
-  path: targetPath(21_000 + i),
-  parent_name: `Service${i % 80}`,
-  member_name: `handle${i}`,
-  line: (i % 300) + 1,
-}));
-const unresolvedImports = Array.from({ length: 1_500 }, (_, i) => ({
-  path: targetPath(22_500 + i),
-  specifier: `@missing/pkg-${i % 60}/subpath`,
-  line: 4,
-}));
-const duplicateExports = Array.from({ length: 400 }, (_, i) => {
-  const first = projects[i % projects.length]!;
-  const second = projects[(i + 17) % projects.length]!;
-  return {
-    export_name: `SharedSymbol${i}`,
-    locations: [
-      { path: `${first.projectFolder}/src/a-${i}.ts`, line: 10 },
-      { path: `${second.projectFolder}/src/b-${i}.ts`, line: 14 },
-    ],
-  };
-});
-const circularDependencies = Array.from({ length: 300 }, (_, i) => {
-  const first = projects[i % projects.length]!;
-  const cross = i % 3 === 0;
-  const second = cross ? projects[(i + 9) % projects.length]! : first;
-  return {
-    files: [
-      `${first.projectFolder}/src/cycle-a-${i}.ts`,
-      `${second.projectFolder}/src/cycle-b-${i}.ts`,
-    ],
-    is_cross_package: cross,
-  };
-});
-const boundaryViolations = Array.from({ length: 300 }, (_, i) => {
-  const from = projects[i % projects.length]!;
-  const to = projects[(i + 31) % projects.length]!;
-  return {
-    from_path: `${from.projectFolder}/src/feature-${i}.ts`,
-    to_path: `${to.projectFolder}/src/internal-${i}.ts`,
-    from_zone: from.projectFolder.split('/')[0] ?? 'libs',
-    to_zone: to.projectFolder.split('/')[0] ?? 'apps',
-    import_specifier: `${to.packageName}/internal`,
-    line: 7,
-  };
-});
+// 25,000 root-pass findings distributed across all mapped reachability & architecture rules:
+// dead_code (24,400): 8,000 unused-file + 9,000 unused-export + 4,000 unused-type +
+//   1,500 unused-class-member + 1,500 unresolved-import + 400 duplicate-export.
+// architecture (600): 300 circular-dependency + 300 boundary-violation.
+const rootDeadCodeFindings: FallowCheckFinding[] = [
+  ...Array.from({ length: 8_000 }, (_, i) => ({
+    rule: 'unused-file',
+    details: { path: targetPath(i) },
+  })),
+  ...Array.from({ length: 9_000 }, (_, i) => ({
+    rule: 'unused-export',
+    details: {
+      path: targetPath(8_000 + i),
+      export_name:
+        i % 15 === 0 ? `render|Pipe_${i}` : i % 19 === 0 ? `use\`Tick\`_${i}` : `helper_${i}`,
+      line: (i % 200) + 1,
+    },
+  })),
+  ...Array.from({ length: 4_000 }, (_, i) => ({
+    rule: 'unused-type',
+    details: {
+      path: targetPath(17_000 + i),
+      export_name: `Props_${i}`,
+      line: (i % 120) + 1,
+    },
+  })),
+  ...Array.from({ length: 1_500 }, (_, i) => ({
+    rule: 'unused-class-member',
+    details: {
+      path: targetPath(21_000 + i),
+      parent_name: `Service${i % 80}`,
+      member_name: `handle${i}`,
+      line: (i % 300) + 1,
+    },
+  })),
+  ...Array.from({ length: 1_500 }, (_, i) => ({
+    rule: 'unresolved-import',
+    details: {
+      path: targetPath(22_500 + i),
+      specifier: `@missing/pkg-${i % 60}/subpath`,
+      line: 4,
+    },
+  })),
+  ...Array.from({ length: 400 }, (_, i) => {
+    const first = projects[i % projects.length]!;
+    const second = projects[(i + 17) % projects.length]!;
+    return {
+      rule: 'duplicate-export',
+      details: {
+        export_name: `SharedSymbol${i}`,
+        locations: [
+          { path: `${first.projectFolder}/src/a-${i}.ts`, line: 10 },
+          { path: `${second.projectFolder}/src/b-${i}.ts`, line: 14 },
+        ],
+      },
+    };
+  }),
+];
+
+const rootArchitectureFindings: FallowCheckFinding[] = [
+  ...Array.from({ length: 300 }, (_, i) => {
+    const first = projects[i % projects.length]!;
+    const cross = i % 3 === 0;
+    const second = cross ? projects[(i + 9) % projects.length]! : first;
+    return {
+      rule: 'circular-dependency',
+      details: {
+        files: [
+          `${first.projectFolder}/src/cycle-a-${i}.ts`,
+          `${second.projectFolder}/src/cycle-b-${i}.ts`,
+        ],
+        is_cross_package: cross,
+      },
+    };
+  }),
+  ...Array.from({ length: 300 }, (_, i) => {
+    const from = projects[i % projects.length]!;
+    const to = projects[(i + 31) % projects.length]!;
+    return {
+      rule: 'boundary-violation',
+      details: {
+        from_path: `${from.projectFolder}/src/feature-${i}.ts`,
+        to_path: `${to.projectFolder}/src/internal-${i}.ts`,
+        from_zone: from.projectFolder.split('/')[0] ?? 'libs',
+        to_zone: to.projectFolder.split('/')[0] ?? 'apps',
+        import_specifier: `${to.packageName}/internal`,
+        line: 7,
+      },
+    };
+  }),
+];
 
 const rootPass: FallowCombinedOutput = {
   kind: 'combined',
-  schema_version: 16,
-  version: '3.58.0',
+  protocol_version: 1,
+  schema_version: 1,
+  version: '4.1.0',
   workspace_diagnostics: [
     {
       path: 'node_modules',
@@ -122,18 +160,18 @@ const rootPass: FallowCombinedOutput = {
       degrades_analysis: true,
     },
   ],
-  check: {
-    total_issues: ROOT_FINDING_COUNT,
-    unused_files: unusedFiles,
-    unused_exports: unusedExports,
-    unused_types: unusedTypes,
-    unused_class_members: unusedClassMembers,
-    unresolved_imports: unresolvedImports,
-    duplicate_exports: duplicateExports,
-    circular_dependencies: circularDependencies,
-    boundary_violations: boundaryViolations,
+  dead_code: {
+    schema_version: 1,
+    total_findings: rootDeadCodeFindings.length,
+    findings: rootDeadCodeFindings,
   },
-  dupes: {
+  architecture: {
+    schema_version: 1,
+    total_findings: rootArchitectureFindings.length,
+    findings: rootArchitectureFindings,
+  },
+  duplication: {
+    schema_version: 1,
     stats: {
       clone_groups: 48,
       clone_instances: 112,
@@ -144,6 +182,7 @@ const rootPass: FallowCombinedOutput = {
     },
   },
   health: {
+    schema_version: 1,
     summary: {
       high_complexity_functions: 34,
       max_cyclomatic_threshold: 20,
@@ -162,10 +201,10 @@ for (const project of projects) {
 const projectPasses = new Map<string, FallowDeadCodeOutput>();
 let depFindingsPlaced = 0;
 for (const [idx, project] of projects.entries()) {
-  const unusedDeps: Array<{ package_name: string; path: string }> = [];
-  const unusedDevDeps: Array<{ package_name: string; path: string }> = [];
-  const unlistedDeps: Array<{ package_name: string; imported_from: Array<{ path: string }> }> = [];
-  const devInProd: Array<{ package_name: string; path: string }> = [];
+  const findings: FallowCheckFinding[] = [
+    // Each pass also emits 1 reachability finding (`unused-file`) excluded by `accountProjectPass`.
+    { rule: 'unused-file', details: { path: 'src/local-only.ts' } },
+  ];
 
   // Place 3 or 4 dependency findings per project so total across 400 projects is exact 1,500:
   // first 300 projects get 4 findings (1,200), remaining 100 projects get 3 findings (300).
@@ -173,30 +212,38 @@ for (const [idx, project] of projects.entries()) {
   for (let slot = 0; slot < quota; slot++) {
     depFindingsPlaced += 1;
     if (slot === 0) {
-      unusedDeps.push({ package_name: `@legacy/dep-${idx}`, path: 'package.json' });
+      findings.push({
+        rule: 'unused-dependency',
+        details: { package_name: `@legacy/dep-${idx}`, path: 'package.json' },
+      });
     } else if (slot === 1) {
-      unusedDevDeps.push({ package_name: `@legacy/dev-${idx}`, path: 'package.json' });
+      findings.push({
+        rule: 'unused-dev-dependency',
+        details: { package_name: `@legacy/dev-${idx}`, path: 'package.json' },
+      });
     } else if (slot === 2) {
-      unlistedDeps.push({
-        package_name: `@phantom/pkg-${idx}`,
-        imported_from: [{ path: 'src/index.ts' }],
+      findings.push({
+        rule: 'unlisted-dependency',
+        details: {
+          package_name: `@phantom/pkg-${idx}`,
+          imported_from: [{ path: 'src/index.ts' }],
+        },
       });
     } else {
-      devInProd.push({ package_name: `@testonly/mock-${idx}`, path: 'package.json' });
+      findings.push({
+        rule: 'dev-dependency-in-production',
+        details: { package_name: `@testonly/mock-${idx}`, path: 'package.json' },
+      });
     }
   }
 
-  // Each pass also emits 1 reachability finding (`unused_files`) excluded by `accountProjectPass`.
   projectPasses.set(project.packageName, {
     kind: 'dead-code',
-    schema_version: 13,
-    version: '3.58.0',
-    total_issues: quota + 1,
-    unused_files: ['src/local-only.ts'],
-    unused_dependencies: unusedDeps,
-    unused_dev_dependencies: unusedDevDeps,
-    unlisted_dependencies: unlistedDeps,
-    dev_dependencies_in_production: devInProd,
+    protocol_version: 1,
+    schema_version: 1,
+    version: '4.1.0',
+    total_findings: quota + 1,
+    findings,
   });
 }
 
@@ -230,7 +277,7 @@ while (psLines.length < PS_PROCESS_COUNT) {
 const psSnapshot = `${psLines.join('\n')}\n`;
 
 const sampleRollup = buildRollup({
-  fallowVersion: '3.58.0',
+  fallowVersion: '4.1.0',
   gitSha: 'a'.repeat(40),
   changedSince: null,
   projectsFilter: null,
@@ -270,7 +317,7 @@ if (!initialMonoMd.includes('# Fallow rollup: monorepo')) {
 describe('rollup', () => {
   bench(`buildRollup over ${projects.length} projects, ${ROOT_FINDING_COUNT} root findings + ${projects.length} project passes (${PROJECT_DEP_FINDING_COUNT} dep findings)`, () => {
     const rollup = buildRollup({
-      fallowVersion: '3.58.0',
+      fallowVersion: '4.1.0',
       gitSha: 'a'.repeat(40),
       changedSince: null,
       projectsFilter: null,

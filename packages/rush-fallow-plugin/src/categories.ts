@@ -2,42 +2,38 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 
-interface RegistryEntry {
+interface RegistryRule {
+  id?: unknown;
   command?: unknown;
-  result_key?: unknown;
-  counts_in_total?: unknown;
 }
 
 let universe: readonly string[] | undefined;
 
 /**
- * Every category fallow's dead-code section reports that counts toward its
- * `total_issues`, read from the pinned engine's own `issue-registry.json`
- * (the dead-code and architecture commands both report into that section).
- * The accounting invariant is checked against this list, so a category a
- * later fallow adds is counted as unsupported rather than lost.
+ * Every rule fallow's `dead-code` and `architecture` sections report in their
+ * `findings[]` array (which counts toward `total_findings`), read from the
+ * pinned engine's own `rule-registry.json`. The accounting invariant is
+ * checked against this list, so a rule a later fallow adds is caught or
+ * surfaced as unsupported rather than lost.
  */
 export function checkCategories(): readonly string[] {
   if (universe) return universe;
-  const registry = require('fallow/issue-registry.json') as { issue_types?: unknown };
-  if (!Array.isArray(registry.issue_types)) {
-    throw new Error(
-      'fallow/issue-registry.json has no issue_types array; cannot account for findings',
-    );
+  const registry = require('fallow/rule-registry.json') as { rules?: unknown };
+  if (!Array.isArray(registry.rules)) {
+    throw new Error('fallow/rule-registry.json has no rules array; cannot account for findings');
   }
   const keys = new Set<string>();
-  for (const entry of registry.issue_types as RegistryEntry[]) {
+  for (const entry of registry.rules as RegistryRule[]) {
     if (
       (entry.command === 'dead-code' || entry.command === 'architecture') &&
-      entry.counts_in_total === true &&
-      typeof entry.result_key === 'string'
+      typeof entry.id === 'string'
     ) {
-      keys.add(entry.result_key);
+      keys.add(entry.id);
     }
   }
   if (keys.size === 0) {
     throw new Error(
-      'fallow/issue-registry.json lists no dead-code categories; cannot account for findings',
+      'fallow/rule-registry.json lists no dead-code or architecture rules; cannot account for findings',
     );
   }
   universe = [...keys];
@@ -51,21 +47,21 @@ export function checkCategories(): readonly string[] {
  * root pass reports those for the whole monorepo.
  */
 export const PROJECT_PASS_FILTER_ARGS: readonly string[] = [
-  '--unused-deps',
-  '--unlisted-deps',
-  '--unlisted-binaries',
+  '--only-rules',
+  'unused-deps,misplaced-deps,unlisted-dependency,unlisted-binary',
 ];
 
-/** The categories {@link PROJECT_PASS_FILTER_ARGS} select (fallow 3.58.0
- * `dead-code --help`: `--unused-deps` covers unused, dev, optional,
- * type-only, test-only and dev-in-production dependencies). */
+/** The rule IDs {@link PROJECT_PASS_FILTER_ARGS} select (fallow 4.1.0
+ * `dead-code --help`: `unused-deps` covers unused, dev, and optional
+ * dependencies; `misplaced-deps` covers type-only, test-only, and
+ * dev-in-production dependencies). */
 export const PROJECT_PASS_CATEGORIES: ReadonlySet<string> = new Set([
-  'unused_dependencies',
-  'unused_dev_dependencies',
-  'unused_optional_dependencies',
-  'type_only_dependencies',
-  'test_only_dependencies',
-  'dev_dependencies_in_production',
-  'unlisted_dependencies',
-  'unlisted_binaries',
+  'unused-dependency',
+  'unused-dev-dependency',
+  'unused-optional-dependency',
+  'type-only-dependency',
+  'test-only-dependency',
+  'dev-dependency-in-production',
+  'unlisted-dependency',
+  'unlisted-binary',
 ]);

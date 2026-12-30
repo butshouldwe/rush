@@ -7,7 +7,7 @@ codebase intelligence across a Rush monorepo with **per-project attribution**.
 Adds the `rush fallow-report` and `rush fallow-mcp` custom commands.
 
 The plugin is integration, not analysis: Fallow is the engine (pinned as a
-dependency, currently 3.58.0 - its bins are resolved from the plugin's own
+dependency, currently 4.1.0 - its bins are resolved from the plugin's own
 node_modules, never PATH), Rush's `rush.json` is the source of truth for what
 a "project" is, and the plugin's job is making findings land on the right
 project.
@@ -137,10 +137,15 @@ as shown in [HERMES-WIRING.md](./HERMES-WIRING.md).
 The plugin's Fallow is resolved from the plugin's own `node_modules` in its
 autoinstaller, never from `PATH` or from a project. A repo
 whose projects pin `fallow@^2` keeps running 2.x in its own scripts, and
-`rush fallow-report` runs the plugin's 3.58.0. Nothing is shared and neither
+`rush fallow-report` runs the plugin's 4.1.0. Nothing is shared and neither
 install changes the other. The two engines do read the same repository
 config, and they don't read it the same way:
 
+- **Fallow 4.x config validation.** Fallow 4.0+ rejects unknown or legacy 3.x
+  rule and duplication-mode names in `.fallowrc.json` (for example plural
+  `test-only-exports` instead of `test-only-export`, or `duplication.mode: "strict"`)
+  with exit 2 instead of ignoring them; `rush fallow-report` surfaces that
+  failure with Fallow's migration hint (`fallow migrate v4 --write`).
 - **Counts aren't comparable.** Different engine versions report different
   totals on the same tree, so don't diff a 2.x baseline against a
   `fallow-report` rollup.
@@ -205,17 +210,18 @@ Semantics worth knowing:
   an audit that skipped its base snapshot, is the same code and exit (see
   [Introduced-only gate](#introduced-only-gate---base)). Both hold with or
   without `--fail-on-findings`.
-- **Accounting**: every finding Fallow counts in a pass's `total_issues` is
+- **Accounting**: every finding Fallow counts in a pass's `total_findings` is
   mapped to a finding, listed under `monorepo.unsupported`, or excluded with a
   count; with `--base`, a finding the merge base already had is counted as
   inherited. `monorepo.accounting` records the numbers per pass
   (`mapped + unsupported + excluded + inherited = total`; `inherited` is 0
   without `--base`), and a pass whose categories do not add up to Fallow's
   total fails with
-  `FALLOW_RUSH_ACCOUNTING_MISMATCH` (exit 1). The category list comes from the
-  pinned Fallow's own `issue-registry.json`, so a category a later Fallow adds
-  shows up as unsupported. Unused `devDependencies` and `optionalDependencies`
-  are mapped (`unused-dev-dependency`, `unused-optional-dependency`).
+  `FALLOW_RUSH_ACCOUNTING_MISMATCH` (exit 1). The rule list comes from the
+  pinned Fallow's own `rule-registry.json`, so an unmapped rule Fallow reports
+  shows up as unsupported (for example `package-cycle` or `low-signal-test`).
+  Unused `devDependencies` and `optionalDependencies` are mapped
+  (`unused-dev-dependency`, `unused-optional-dependency`).
 - **Degraded analysis**: when Fallow reports that a pass ran degraded (a
   `workspace_diagnostics` entry with `degrades_analysis: true`, such as a
   project with no `node_modules`, or a `package.json` or `tsconfig.json` it
@@ -355,8 +361,9 @@ Verified against a real Rush fixture:
   reachability - unused exports ("does *anything in the monorepo* import
   this?"), unused files, cross-package import cycles. Fallow discovers Rush
   workspaces natively.
-- **Per-project pass** (`fallow dead-code --unused-deps --unlisted-deps
-  --unlisted-binaries` in each project): package.json dependency hygiene
+- **Per-project pass** (`fallow dead-code --only-rules
+  unused-deps,misplaced-deps,unlisted-dependency,unlisted-binary --report-only`
+  in each project): package.json dependency hygiene
   (unused, unlisted, dev-in-prod dependencies), which a root run doesn't
   compute when the root has no `package.json` (the Rush layout). It is
   restricted to those categories because a lone project can't see its
@@ -383,16 +390,13 @@ plugin's unused-file findings fell from 1,700 to 664, and none of the 664
 matches those patterns. The project passes are unchanged: with and without
 the test entries they report the same findings in all 196 projects.
 
-Fallow run from a project folder still reads the root `.fallowrc.json`, but
-matches its root-relative globs against project-relative paths, so root
-`ignorePatterns` stop matching there. The plugin therefore keeps a
-project-pass finding only where the root pass would see it: declared in the
-project's own `package.json` (not a nested one, such as a test fixture's), or
-imported from a file the root pass discovers (`fallow list --files` at the
-root, run only when a project pass reports an import site). The rest is
-excluded and counted in `monorepo.accounting.projectPasses.excluded`. One gap
-remains: a dependency imported only from a root-ignored file still looks used
-to the project pass, so it is not reported as unused.
+Fallow 4.1.0 resolves root `.fallowrc.json` `ignorePatterns` relative to the
+config directory even when run from a project folder. The plugin additionally
+keeps a project-pass finding only where the root pass would see it: declared in
+the project's own `package.json` (not a nested one, such as a test fixture's),
+or imported from a file the root pass discovers (`fallow project info --files`
+at the root, run only when a project pass reports an import site). The rest is
+excluded and counted in `monorepo.accounting.projectPasses.excluded`.
 
 Recommended root config for a Rush repo (`.fallowrc.json`):
 
@@ -430,9 +434,9 @@ rush fallow-report --base origin/main --fail-on-findings
   `git merge-base <ref> HEAD` and compares with that commit, so a fix that
   lands on the base branch after this branch forked is not read as this
   change's regression. Every pass is then
-  `fallow audit --base <merge-base> --gate new-only`: the root pass for dead
-  code and architecture, each project pass for dead code, of which only the
-  dependency categories are kept, as without `--base`.
+  `fallow audit --base <merge-base> --gate new-only --only-analyses ... --report-only`:
+  the root pass for dead code and architecture, each project pass for dead
+  code, of which only the dependency rules are kept, as without `--base`.
 - **The change** is everything between the merge base and the working tree,
   uncommitted and untracked files included.
 - **Project passes run only where the change is.** A project pass reports

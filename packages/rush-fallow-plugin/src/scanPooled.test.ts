@@ -63,8 +63,9 @@ const STUB_ENGINE: NativeEngine = { command: 'fallow', prefixArgs: [], verificat
 function combined(): string {
   return JSON.stringify({
     kind: 'combined',
-    schema_version: 16,
-    check: { total_issues: 0 },
+    schema_version: 1,
+    dead_code: { schema_version: 1, total_findings: 0, findings: [] },
+    architecture: { schema_version: 1, total_findings: 0, findings: [] },
   });
 }
 
@@ -73,9 +74,14 @@ function deadCode(cwd: string): string {
   const name = path.basename(cwd);
   return JSON.stringify({
     kind: 'dead-code',
-    schema_version: 13,
-    total_issues: 1,
-    unused_dependencies: [{ package_name: `dep-${name}`, path: 'package.json', line: 1, col: 0 }],
+    schema_version: 1,
+    total_findings: 1,
+    findings: [
+      {
+        rule: 'unused-dependency',
+        details: { package_name: `dep-${name}`, path: 'package.json', line: 1 },
+      },
+    ],
   });
 }
 
@@ -157,16 +163,28 @@ describe('scanPooled', () => {
     );
     // The root pass asks fallow for the repository's config first, then
     // loads it through the config it adds (rootPassConfig.ts).
-    expect(calls[0]).toEqual({ command: 'fallow', args: ['config', '--path'], timeoutMs: 1234 });
+    expect(calls[0]).toEqual({
+      command: 'fallow',
+      args: ['config', 'show', '--path'],
+      timeoutMs: 1234,
+    });
     expect(calls[1]).toEqual({
       command: 'fallow',
-      args: ['--config', expect.stringMatching(ROOT_PASS_CONFIG), '--format', 'json', '--quiet'],
+      args: [
+        '--report-only',
+        '--config',
+        expect.stringMatching(ROOT_PASS_CONFIG),
+        '--format',
+        'json',
+        '--quiet',
+      ],
       timeoutMs: 1234,
     });
     for (const call of calls.slice(2)) {
       expect(call.args).toEqual([
         'dead-code',
         ...PROJECT_PASS_FILTER_ARGS,
+        '--report-only',
         '--threads',
         '1',
         '--no-cache',
@@ -197,8 +215,8 @@ describe('scanPooled', () => {
     const clock = (): number => (now += 5);
     let rootTries = 0;
     const exec: AsyncProcessRunner = async (_command, args, cwd) => {
-      // The root pass (`--config <file> …`) stalls once; the watch starts it again.
-      if (args[0] === '--config' && rootTries++ === 0) {
+      // The root pass (`--report-only --config <file> …`) stalls once; the watch starts it again.
+      if (args.includes('--config') && rootTries++ === 0) {
         return { status: null, stdout: '', stderr: '', stalledAfterMs: 120_000 };
       }
       return resultFor(args, cwd);

@@ -1,21 +1,22 @@
 # Recorded fallow output fixtures
 
-Real output of the pinned `fallow` binary (3.57.0; combined schema_version 16,
-dead-code schema_version 13), recorded 2026-12-11 from a throwaway
-single-package project planted with: two ~44-line identical functions (clone detection), `src/orphan.js` (unused file), two
-dead re-exports plus one dead local export in `src/index.js`, and an unused
-`ms` dependency. Absolute paths were not present in the raw output (fallow
-already emits repo-relative paths for the sections this plugin reads), so no
-path-scrubbing step was needed for this recording; if a future version leaks
-an absolute path, scrub it to `<fixture-project>` before committing.
+Real output of the pinned `fallow` binary (4.1.0; `protocol_version` 1,
+combined/dead-code/architecture/duplication/health `schema_version` 1),
+recorded 2026-12-30 from a throwaway single-package project planted with:
+two ~44-line identical functions (clone detection), `src/orphan.js` (unused
+file), two dead re-exports plus one dead local export in `src/index.js`, and
+an unused `ms` dependency. Absolute paths were not present in the raw output
+(fallow already emits repo-relative paths for the sections this plugin reads),
+so no path-scrubbing step was needed for this recording; if a future version
+leaks an absolute path, scrub it to `<fixture-project>` before committing.
 
-- `fallow-3.57.0-combined.json` — `fallow --format json --quiet --pretty`
-  (nested `check`, `dupes` with `clone_groups`/`clone_families`/`stats`,
-  `health.summary` with numeric metrics plus the string `coverage_model`).
-  `--pretty` is required from fallow 3.6.0 onward (compact JSON is the new
-  default; omit it on fallow < 3.6.0).
-- `fallow-3.57.0-dead-code.json` — `fallow dead-code --format json --quiet --pretty`
-  (check-section fields at the TOP level; no `check` key).
+- `fallow-4.1.0-combined.json` — `fallow --report-only --format json --quiet --pretty`
+  (unified v4 `dead_code` and `architecture` sections with `findings[]` and
+  `summary.by_rule`, `duplication` with `clone_families`/`stats`/`findings`,
+  `health.summary` with numeric metrics plus `by_rule` and string `coverage_model`).
+  `--report-only` keeps exit 0 when findings exist so collection never fails on gates.
+- `fallow-4.1.0-dead-code.json` — `fallow dead-code --report-only --format json --quiet --pretty`
+  (standalone `dead-code` envelope with top-level `total_findings`, `summary`, and `findings[]`).
 
 ## Exact project layout (reproduce this precisely — see "why" below)
 
@@ -49,17 +50,9 @@ the intended shape: `index.js`'s two re-exports and its local `deadOne` are
 flagged as unused, while `alpha.js`/`beta.js` stay clean (their exports are
 genuinely consumed, just not through `index.js`).
 
-The 3.55.0 recording was made from a rebuild of this layout, with the 44-line
-loop taken from the clone fragment of the previous recording. Run with 3.54.0,
-the rebuild gave that recording back exactly, apart from the run ids and the
-clock. The 3.55.0 output then differs from it only in `version` and in the
-dead-code `schema_version` (11 to 12).
-
-The 3.57.0 recording was made from a copy of the project the 3.55.0 recording
-came from. Run with 3.55.0 (each run with a fresh `.fallow` cache), the copy gave
-the 3.55.0 recording back exactly, apart from the run ids and `elapsed_ms`. The
-3.57.0 output differs from it only in `version` and in three schema versions:
-dead-code and `check` 12 to 13, `health` 13 to 14.
+The 4.1.0 recording was made from a rebuild of the exact 3.58.0 project layout
+(verified byte-for-byte identical against `fallow-3.58.0-combined.json` under
+fallow 3.58.0 apart from `elapsed_ms` and `analysis_run_id`).
 
 Regenerate after a fallow upgrade: rebuild this exact project layout, run
 both commands with the new pinned binary from the project root, scrub any

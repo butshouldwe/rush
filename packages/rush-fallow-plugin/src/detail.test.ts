@@ -8,46 +8,83 @@ const projects = [{ packageName: 'web', projectFolder: 'apps/web' }];
 /** One entry of every category findingsFromCheck maps, each value from `value`. */
 function everyCategory(value: (slot: string) => string): Finding[] {
   const check: FallowCheckSection = {
-    total_issues: 0,
-    unused_files: [{ path: 'apps/web/src/a.ts' }],
-    unused_exports: [{ path: 'apps/web/src/a.ts', export_name: value('export') }],
-    unused_types: [{ path: 'apps/web/src/a.ts', export_name: value('type') }],
-    unused_class_members: [
-      { path: 'apps/web/src/a.ts', parent_name: value('parent'), member_name: value('member') },
-    ],
-    unresolved_imports: [{ path: 'apps/web/src/a.ts', specifier: value('specifier') }],
-    duplicate_exports: [
+    total_findings: 15,
+    findings: [
+      { rule: 'unused-file', details: { path: 'apps/web/src/a.ts' } },
       {
-        export_name: value('duplicate'),
-        locations: [{ path: `apps/web/src/${value('file')}` }, { path: 'apps/web/src/b.ts' }],
+        rule: 'unused-export',
+        details: { path: 'apps/web/src/a.ts', export_name: value('export') },
       },
-    ],
-    unused_dependencies: [{ path: 'apps/web/package.json', package_name: value('dependency') }],
-    unused_dev_dependencies: [{ path: 'apps/web/package.json', package_name: value('dev') }],
-    unused_optional_dependencies: [
-      { path: 'apps/web/package.json', package_name: value('optional') },
-    ],
-    unlisted_dependencies: [
-      { package_name: value('unlisted'), imported_from: [{ path: 'apps/web/src/a.ts' }] },
+      { rule: 'unused-type', details: { path: 'apps/web/src/a.ts', export_name: value('type') } },
       {
-        package_name: value('unlisted-many'),
-        imported_from: [{ path: 'apps/web/src/a.ts' }, { path: 'apps/web/src/b.ts' }],
+        rule: 'unused-class-member',
+        details: {
+          path: 'apps/web/src/a.ts',
+          parent_name: value('parent'),
+          member_name: value('member'),
+        },
       },
-    ],
-    dev_dependencies_in_production: [
-      { path: 'apps/web/package.json', package_name: value('production') },
-    ],
-    circular_dependencies: [
-      { files: [`apps/web/src/${value('cycle')}`, 'apps/web/src/b.ts'] },
-      { files: ['apps/web/src/a.ts', `apps/web/src/${value('cross')}`], is_cross_package: true },
-    ],
-    boundary_violations: [
       {
-        from_path: 'apps/web/src/a.ts',
-        to_path: `apps/web/src/${value('to-path')}`,
-        from_zone: value('from-zone'),
-        to_zone: value('to-zone'),
-        import_specifier: value('boundary-specifier'),
+        rule: 'unresolved-import',
+        details: { path: 'apps/web/src/a.ts', specifier: value('specifier') },
+      },
+      {
+        rule: 'duplicate-export',
+        details: {
+          export_name: value('duplicate'),
+          locations: [{ path: `apps/web/src/${value('file')}` }, { path: 'apps/web/src/b.ts' }],
+        },
+      },
+      {
+        rule: 'unused-dependency',
+        details: { path: 'apps/web/package.json', package_name: value('dependency') },
+      },
+      {
+        rule: 'unused-dev-dependency',
+        details: { path: 'apps/web/package.json', package_name: value('dev') },
+      },
+      {
+        rule: 'unused-optional-dependency',
+        details: { path: 'apps/web/package.json', package_name: value('optional') },
+      },
+      {
+        rule: 'unlisted-dependency',
+        details: {
+          package_name: value('unlisted'),
+          imported_from: [{ path: 'apps/web/src/a.ts' }],
+        },
+      },
+      {
+        rule: 'unlisted-dependency',
+        details: {
+          package_name: value('unlisted-many'),
+          imported_from: [{ path: 'apps/web/src/a.ts' }, { path: 'apps/web/src/b.ts' }],
+        },
+      },
+      {
+        rule: 'dev-dependency-in-production',
+        details: { path: 'apps/web/package.json', package_name: value('production') },
+      },
+      {
+        rule: 'circular-dependency',
+        details: { files: [`apps/web/src/${value('cycle')}`, 'apps/web/src/b.ts'] },
+      },
+      {
+        rule: 'circular-dependency',
+        details: {
+          files: ['apps/web/src/a.ts', `apps/web/src/${value('cross')}`],
+          is_cross_package: true,
+        },
+      },
+      {
+        rule: 'boundary-violation',
+        details: {
+          from_path: 'apps/web/src/a.ts',
+          to_path: `apps/web/src/${value('to-path')}`,
+          from_zone: value('from-zone'),
+          to_zone: value('to-zone'),
+          import_specifier: value('boundary-specifier'),
+        },
       },
     ],
   };
