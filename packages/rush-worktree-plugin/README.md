@@ -771,6 +771,10 @@ remote-tracking branch, as any fetch does.
 
 Exit codes: 0 ok · 1 a stage failed · 2 usage error, from the standalone bin
 and through `rush` alike. `--json` emits the stage report as JSON on stdout.
+If the command fails before it has a report, stdout instead contains
+`{ "error": "<message>" }`. This includes command-line errors handled by
+worktree-rush. The diagnostic still goes to stderr. Exit codes stay the
+same: 1 for a runtime failure, 2 for a usage error.
 Rush prints no banner of its own when `--json` is on its command line, so
 `rush worktree-create --json` stdout is the report alone. The installed bin
 gives the same report:

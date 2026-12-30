@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Print a JSON error on stdout when --json is set and no worktree report is available.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-worktree-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-worktree-plugin"
+}
