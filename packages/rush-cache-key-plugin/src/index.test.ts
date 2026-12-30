@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import RushCacheKeyPlugin, {
   type BuildCacheConfigurationLike,
@@ -214,6 +214,78 @@ describe('RushCacheKeyPlugin', () => {
       },
     });
     expect(warnings).toEqual([]);
+  });
+
+  it.each([
+    { name: 'clean', reason: undefined, eligibility: { cacheable: true, cacheDisabled: false } },
+    {
+      name: 'hotlinked',
+      reason:
+        'Caching has been disabled for this project because it is in a subspace with hotlinked dependencies.',
+      eligibility: { cacheable: false, cacheDisabled: true },
+    },
+  ])(
+    'reads the active Rush host helper for $name outputless operations with an empty map',
+    async ({ reason, eligibility }) => {
+      const op = {
+        ...operation('a', 'lint'),
+        settings: { operationName: '_phase:lint', outputFolderNames: [] },
+      };
+      const getCacheDisabledReasonForProject = vi.fn(() => reason);
+      vi.stubGlobal('___rush___rushLibModule', {
+        RushProjectConfiguration: { getCacheDisabledReasonForProject },
+      });
+      try {
+        const { configure, log, warnings } = await startCommand(
+          { supportedRushVersions: ['5.183.0'] },
+          { rushVersion: '5.183.0', projectConfigurations: new Map() },
+        );
+        configure(new Map([[op, hashed('aaa')]]));
+        const data = entry('a (lint)');
+        log(data);
+        expect(getCacheDisabledReasonForProject).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            projectConfiguration: undefined,
+            project: op.associatedProject,
+            phaseName: '_phase:lint',
+            operationSettings: op.settings,
+          }),
+        );
+        expect(data.operationResults['a (lint)']).toEqual({
+          result: 'Success',
+          stateHash: 'aaa',
+          cacheEntryId: 'a-_phase:lint-aaa',
+          ...eligibility,
+        });
+        expect(warnings).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it('omits unknown outputless eligibility when the host helper and project configs are unavailable', async () => {
+    vi.stubGlobal('___rush___rushLibModule', undefined);
+    try {
+      const { configure, log } = await startCommand(
+        { supportedRushVersions: ['5.183.0'] },
+        { rushVersion: '5.183.0', projectConfigurations: new Map() },
+      );
+      const op = {
+        ...operation('a', 'lint'),
+        settings: { operationName: '_phase:lint', outputFolderNames: [] },
+      };
+      configure(new Map([[op, hashed('aaa')]]));
+      const data = entry('a (lint)');
+      log(data);
+      expect(data.operationResults['a (lint)']).toEqual({
+        result: 'Success',
+        stateHash: 'aaa',
+        cacheEntryId: 'a-_phase:lint-aaa',
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('adds only the state hash when the command runs without the build cache', async () => {

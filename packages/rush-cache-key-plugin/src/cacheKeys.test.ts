@@ -219,10 +219,9 @@ describe('collectCacheKeys', () => {
       projectConfigurations: new Map(),
       allowOutputlessWithoutProjectConfig: true,
     });
-    expect(fallbackKeys.get('outputless-pkg (lint)')).toMatchObject({
-      cacheable: true,
-      cacheDisabled: false,
-    });
+    expect(fallbackKeys.get('outputless-pkg (lint)')).not.toHaveProperty('cacheable');
+    expect(fallbackKeys.get('outputless-pkg (lint)')).not.toHaveProperty('cacheDisabled');
+    expect(fallbackKeys.get('outputless-pkg (lint)')).toHaveProperty('stateHash');
     expect(fallbackKeys.get('disabled-outputless-pkg (lint)')).toMatchObject({
       cacheable: false,
       cacheDisabled: true,
@@ -248,6 +247,16 @@ describe('collectCacheKeys', () => {
         return undefined;
       }
     }
+    const hostKeys = new Map<string, CacheKey>();
+    collectCacheKeys(ops, cache, hostKeys, {
+      projectConfigurations: new Map(),
+      allowOutputlessWithoutProjectConfig: true,
+      getCacheDisabledReasonForProject: FakeRushProjectConfig.getCacheDisabledReasonForProject,
+    });
+    expect(hostKeys.get('outputless-pkg (lint)')).toMatchObject({
+      cacheable: false,
+      cacheDisabled: true,
+    });
     const projConfigured: ProjectLike = { packageName: 'configured-pkg' };
     const ctorKeys = new Map<string, CacheKey>();
     collectCacheKeys(ops, cache, ctorKeys, {
