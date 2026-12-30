@@ -13,8 +13,8 @@ same work. With it, those are queries:
 
 - **A restored operation and an executed one with the same key** prove the cache works for that
   project and phase.
-- **The same key executed twice** on the same branch means the first run's cache write never
-  landed.
+- **The same key executed twice** on the same branch warrants checking cache eligibility,
+  reads, writes, and availability; it does not by itself prove that a cache write failed.
 - **Different keys for the same commit** mean the inputs are not what you think (an environment
   variable, a tool version, a generated file).
 
@@ -56,7 +56,11 @@ cacheability posture:
 `cacheEntryId`, `cacheable`, and `cacheDisabled` are left out when the command runs without the
 build cache (the repo has none configured, or `buildCacheEnabled` is false). With `cacheable` and
 `cacheDisabled`, telemetry queries can tell a real cache miss (`cacheable: true`) apart from an
-operation whose configuration turned caching off (`cacheDisabled: true`).
+operation whose configuration turned caching off (`cacheDisabled: true`). A cache entry ID is not
+proof of eligibility or of a cache write. When the active Rush host's eligibility helper is
+unavailable and an outputless operation has no project configuration, the plugin can still record
+its state hash and cache entry ID, but omits both posture fields unless the operation explicitly
+opts out of caching. An omitted posture means unknown, not cacheable or disabled.
 
 Every operation in the entry is covered, including operations Rush blocked because a dependency
 failed: those never reach `afterExecuteOperationAsync`, which is why the plugin does not read the
@@ -165,7 +169,8 @@ fact removed, to show that it can fail:
 9. the build cache is used only when `buildCacheEnabled` is set;
 10. per-operation cacheability follows `runner.cacheable` and
     `RushProjectConfiguration.getCacheDisabledReason` (plus `getCacheDisabledReasonForProject` on
-    Rush 5.183.0+) over `inputsSnapshot` tracked files;
+    Rush 5.183.0+) over `inputsSnapshot` tracked files; the plugin uses the active host's helper
+    via the handoff Rush initializes for its SDK, so this works even when no projects have configuration;
 11. a phased command calls `runAnyPhasedCommand` before creating operations with `phaseSelection`.
 
 Verified against Rush 5.181.0, 5.182.1 and 5.183.0. Earlier releases have not been checked. To verify a new

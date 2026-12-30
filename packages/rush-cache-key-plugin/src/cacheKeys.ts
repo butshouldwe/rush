@@ -16,7 +16,8 @@ export interface CacheKey {
   readonly cacheEntryId?: string;
   /**
    * Whether Rush allows this operation to use the build cache (`runner.cacheable` is true and Rush
-   * reports no `cacheDisabledReason`). Unset when the build cache is off for the command.
+   * reports no `cacheDisabledReason`). Unset when the build cache is off for the command or
+   * eligibility cannot be determined.
    */
   readonly cacheable?: boolean;
   /**
@@ -25,7 +26,7 @@ export interface CacheKey {
    * unconfigured phase, `disableBuildCacheForProject`, `disableBuildCacheForOperation`, hotlinked
    * subspace, or tracked files inside an output folder). `false` for non-cacheable no-op runners,
    * which have no output to cache rather than disabled configuration. Unset when the build cache is
-   * off for the command.
+   * off for the command or eligibility cannot be determined.
    */
   readonly cacheDisabled?: boolean;
 }
@@ -91,6 +92,8 @@ export interface CollectOptions {
    * with no env/node/additional-file dependencies) do not require a `rush-project.json` file.
    */
   readonly allowOutputlessWithoutProjectConfig?: boolean | undefined;
+  /** Authoritative helper from the actual Rush host, even with no configured projects. */
+  readonly getCacheDisabledReasonForProject?: RushProjectConfigurationConstructorLike['getCacheDisabledReasonForProject'];
   /** Populated with non-silent operation names skipped because their phase is not in `phases`. */
   readonly skippedByPhase?: Set<string> | undefined;
 }
@@ -112,7 +115,7 @@ export interface CollectResult {
 export const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-interface RushProjectConfigurationConstructorLike {
+export interface RushProjectConfigurationConstructorLike {
   getCacheDisabledReasonForProject?: (options: {
     readonly projectConfiguration: ProjectConfigurationLike | undefined;
     readonly trackedFileNames: Iterable<string>;
@@ -183,8 +186,11 @@ function resolveCachePosture(
       }
       if (!projectConfiguration) {
         if (options.allowOutputlessWithoutProjectConfig && isOutputlessPluginOperation(operation)) {
-          const cacheDisabled = operation.settings?.disableBuildCacheForOperation === true;
-          return { cacheable: !cacheDisabled, cacheDisabled };
+          // Without the host helper we cannot verify subspace hotlinks. Explicit opt-out
+          // is still definitive, otherwise report unknown rather than a false positive.
+          return operation.settings?.disableBuildCacheForOperation === true
+            ? { cacheable: false, cacheDisabled: true }
+            : {};
         }
         return { cacheable: false, cacheDisabled: true };
       }
@@ -232,7 +238,8 @@ export function collectCacheKeys(
   const cacheOn = buildCache?.buildCacheEnabled === true;
   const getReasonForProject =
     cacheOn && options.projectConfigurations
-      ? findGetCacheDisabledReasonForProject(options.projectConfigurations)
+      ? (options.getCacheDisabledReasonForProject ??
+        findGetCacheDisabledReasonForProject(options.projectConfigurations))
       : undefined;
 
   for (const [operation, record] of records) {

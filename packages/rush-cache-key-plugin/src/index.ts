@@ -9,6 +9,7 @@ import {
   type OperationLike,
   type ProjectConfigurationLike,
   type ProjectLike,
+  type RushProjectConfigurationConstructorLike,
   type TelemetryDataLike,
 } from './cacheKeys.js';
 import { readOptions, type CacheKeyOptions } from './options.js';
@@ -40,6 +41,22 @@ const STAGE = 1000;
 const FIRST_SUPPORTED_RUSH = '5.181.0';
 const OUTPUTLESS_WITHOUT_PROJECT_CONFIG_RUSH = '5.183.0';
 const UNKNOWN_VERSION = '(unknown)';
+
+// Rush initializes this handoff before loading a plugin; the rush-sdk shim uses
+// it to obtain the active host. Treat it as optional, not as a new dependency.
+function getHostCacheDisabledReason(): RushProjectConfigurationConstructorLike['getCacheDisabledReasonForProject'] {
+  const ctor = (
+    globalThis as {
+      ___rush___rushLibModule?: {
+        RushProjectConfiguration?: RushProjectConfigurationConstructorLike;
+      };
+    }
+    // eslint-disable-next-line no-underscore-dangle -- The Rush SDK host handoff has this exact name.
+  ).___rush___rushLibModule?.RushProjectConfiguration;
+  return typeof ctor?.getCacheDisabledReasonForProject === 'function'
+    ? ctor.getCacheDisabledReasonForProject.bind(ctor)
+    : undefined;
+}
 
 function versionAtLeast(version: string, floor: string): boolean {
   const mA = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
@@ -258,6 +275,9 @@ export default class RushCacheKeyPlugin {
               rushVersion,
               OUTPUTLESS_WITHOUT_PROJECT_CONFIG_RUSH,
             );
+            const getCacheDisabledReasonForProject = allowOutputlessWithoutProjectConfig
+              ? getHostCacheDisabledReason()
+              : undefined;
             let keys = new Map<string, CacheKey>();
             let skippedByPhase = new Set<string>();
 
@@ -277,6 +297,7 @@ export default class RushCacheKeyPlugin {
                     projectConfigurations,
                     inputsSnapshot: options?.inputsSnapshot,
                     allowOutputlessWithoutProjectConfig,
+                    getCacheDisabledReasonForProject,
                     skippedByPhase,
                   });
                   if (
