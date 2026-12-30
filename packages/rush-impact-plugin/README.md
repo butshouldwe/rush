@@ -53,7 +53,7 @@ rush impact --base origin/main --committed-only --json-file common/temp/impact.j
 | Flag | Description |
 |---|---|
 | `--staged` | Diff staged index changes (`git diff --cached`). Mutually exclusive with `--base`, `--fetch`, and `--committed-only`. |
-| `--base <REF>` | Base ref for `git merge-base HEAD <REF>`. Falls back to `baseRef` in plugin options, Rush's `repositoryDefaultFullyQualifiedRemoteBranch`, then `origin/HEAD`. |
+| `--base <REF>` | Base ref for `git merge-base HEAD <REF>`. Falls back to `baseRef` in plugin options, the branch `origin/HEAD` points to, then Rush's `repositoryDefaultFullyQualifiedRemoteBranch` if it resolves locally. |
 | `--fetch` | Fetch the remote-tracking `--base` ref before computing `merge-base` (warns and falls back to the local ref when offline). |
 | `--committed-only` | Compare `HEAD` against `merge-base` (`git diff <merge-base> HEAD`) without working-tree or untracked files. |
 | `--closure <MODE>` | `direct`, `dependents` (default), `dependencies`, or `both`. |

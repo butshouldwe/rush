@@ -82,7 +82,7 @@ Add the plugin **and oxfmt** to an autoinstaller, then register the plugin:
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@butshouldwe/rush-oxfmt-plugin": "^0.1.0",
+    "@butshouldwe/rush-oxfmt-plugin": "^0.4.2",
     "oxfmt": "0.82.0"
   }
 }

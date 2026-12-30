@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Correct the --base fallback order in command help and the README.",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-impact-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-impact-plugin"
+}

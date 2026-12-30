@@ -20,7 +20,7 @@
       "parameterKind": "string",
       "longName": "--base",
       "argumentName": "REF",
-      "description": "Base ref to compare against (via merge-base with HEAD). Defaults to \"baseRef\" in common/config/rush-plugins/rush-impact-plugin.json, then Rush's repositoryDefaultFullyQualifiedRemoteBranch, then origin/HEAD. Without --fetch the plugin never touches the network.",
+      "description": "Base ref to compare against (via merge-base with HEAD). Defaults to \"baseRef\" in common/config/rush-plugins/rush-impact-plugin.json, then the branch origin/HEAD points to, then Rush's repositoryDefaultFullyQualifiedRemoteBranch if it resolves locally. Without --fetch the plugin never touches the network.",
       "associatedCommands": ["impact"]
     },
     {

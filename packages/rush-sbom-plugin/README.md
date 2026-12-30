@@ -30,7 +30,7 @@ examples use `rush-plugins`:
   "name": "rush-plugins",
   "version": "0.0.0",
   "private": true,
-  "dependencies": { "@butshouldwe/rush-sbom-plugin": "^0.2.0" }
+  "dependencies": { "@butshouldwe/rush-sbom-plugin": "^0.4.1" }
 }
 ```
 
