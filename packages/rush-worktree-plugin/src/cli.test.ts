@@ -51,6 +51,35 @@ function initRepo(repo: string): void {
 }
 
 describe('cli contract (in-process, no build required)', () => {
+  it.each([false, true])('prints a thrown error with --json (file: %s)', (withFile) => {
+    const tmp = realTmpDir('cli-json-');
+    try {
+      const file = path.join(tmp, 'result.json');
+      const result = runCliInProcess(
+        ['list', '--json', '--from', 'missing', ...(withFile ? ['--json-file', file] : [])],
+        tmp,
+      );
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('is not inside a git repository');
+      const data = JSON.parse(result.stdout);
+      expect(data).toEqual({ error: expect.stringContaining('is not inside a git repository') });
+      expect(result.stderr).toBe(`worktree-rush: ${data.error}\n`);
+      if (withFile) expect(JSON.parse(fs.readFileSync(file, 'utf8')).data).toEqual(data);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.each([['--unknown'], ['--base', 'main', '--base', 'other'], ['--layout', 'nested'], []])(
+    'prints a usage error with --json: %j',
+    (...args) => {
+      const result = runCliInProcess(['create', ...args, '--json']);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('Usage');
+      expect(JSON.parse(result.stdout)).toEqual({ error: result.stderr.split('\n\n')[0] });
+    },
+  );
+
   it('--help exits 0 and documents every flag', () => {
     const { status, stdout } = runCliInProcess(['--help']);
     expect(status).toBe(0);

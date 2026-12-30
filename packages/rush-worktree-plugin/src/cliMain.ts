@@ -253,6 +253,20 @@ function cliMainCore(
     'json-file'?: string;
     help?: boolean;
   };
+  // A parse error can precede --json, so detect the flag before parsing.
+  const end = rest.indexOf('--');
+  const json = rest.slice(0, end === -1 ? rest.length : end).includes('--json');
+  const reportError = (message: string, showHelp = false): { error: string } => {
+    stderr.write(showHelp ? `${message}\n\n${HELP}` : `worktree-rush: ${message}\n`);
+    const data = { error: message };
+    if (json) stdout.write(`${JSON.stringify(data, null, 2)}\n`);
+    return data;
+  };
+  const usage = (message: string): number => {
+    reportError(message, true);
+    return 2;
+  };
+
   for (const flag of [
     '--start-point',
     '--base',
@@ -263,8 +277,7 @@ function cliMainCore(
   ]) {
     const occurrences = rest.filter((arg) => arg === flag || arg.startsWith(`${flag}=`)).length;
     if (occurrences > 1) {
-      stderr.write(`${flag} may be specified only once\n\n${HELP}`);
-      return 2;
+      return usage(`${flag} may be specified only once`);
     }
   }
   try {
@@ -297,14 +310,12 @@ function cliMainCore(
       },
     }));
   } catch (err) {
-    stderr.write(`${err instanceof Error ? err.message : String(err)}\n\n${HELP}`);
-    return 2;
+    return usage(err instanceof Error ? err.message : String(err));
   }
 
   const toError = toSelectorError(values.to);
   if (toError) {
-    stderr.write(`${toError}\n\n${HELP}`);
-    return 2;
+    return usage(toError);
   }
 
   if (values.help) {
@@ -313,56 +324,44 @@ function cliMainCore(
   }
 
   if (values['start-point'] === '') {
-    stderr.write(`--start-point requires one non-empty value\n\n${HELP}`);
-    return 2;
+    return usage(`--start-point requires one non-empty value`);
   }
   if (verb === 'remove' && values['start-point'] !== undefined) {
-    stderr.write(`--start-point is valid only for create\n\n${HELP}`);
-    return 2;
+    return usage(`--start-point is valid only for create`);
   }
   if (values.base === '') {
-    stderr.write(`--base requires one non-empty value\n\n${HELP}`);
-    return 2;
+    return usage(`--base requires one non-empty value`);
   }
   if (verb === 'remove' && values.base !== undefined) {
-    stderr.write(`--base is valid only for create\n\n${HELP}`);
-    return 2;
+    return usage(`--base is valid only for create`);
   }
   if (values.base !== undefined && values['start-point'] !== undefined) {
-    stderr.write(`--base and --start-point are mutually exclusive\n\n${HELP}`);
-    return 2;
+    return usage(`--base and --start-point are mutually exclusive`);
   }
   if (values['merged-into'] === '') {
-    stderr.write(`--merged-into requires one non-empty value\n\n${HELP}`);
-    return 2;
+    return usage(`--merged-into requires one non-empty value`);
   }
   if (verb === 'create' && values['merged-into'] !== undefined) {
-    stderr.write(`--merged-into is valid only for remove\n\n${HELP}`);
-    return 2;
+    return usage(`--merged-into is valid only for remove`);
   }
   if (values['merged-into'] !== undefined && values.force) {
-    stderr.write(`--merged-into and --force are mutually exclusive\n\n${HELP}`);
-    return 2;
+    return usage(`--merged-into and --force are mutually exclusive`);
   }
   for (const flag of ['detach', 'name'] as const) {
     if (values[flag] === '') {
-      stderr.write(`--${flag} requires one non-empty value\n\n${HELP}`);
-      return 2;
+      return usage(`--${flag} requires one non-empty value`);
     }
   }
   if (verb === 'remove' && values.detach !== undefined) {
-    stderr.write(`--detach is valid only for create\n\n${HELP}`);
-    return 2;
+    return usage(`--detach is valid only for create`);
   }
   for (const flag of ['start-point', 'base'] as const) {
     if (values.detach !== undefined && values[flag] !== undefined) {
-      stderr.write(`--detach and --${flag} are mutually exclusive\n\n${HELP}`);
-      return 2;
+      return usage(`--detach and --${flag} are mutually exclusive`);
     }
   }
   if (values.name !== undefined && values['merged-into'] !== undefined) {
-    stderr.write(`--name and --merged-into are mutually exclusive\n\n${HELP}`);
-    return 2;
+    return usage(`--name and --merged-into are mutually exclusive`);
   }
 
   // The template verb takes none of create's or remove's flags, and they
@@ -375,30 +374,25 @@ function cliMainCore(
     if (value === undefined) continue;
     if (verb === 'list') {
       if (listFlags.has(flag)) continue;
-      stderr.write(`--${flag} is not valid for list\n\n${HELP}`);
-      return 2;
+      return usage(`--${flag} is not valid for list`);
     }
     const forTemplate = templateFlags.has(flag);
     if (verb === 'template' ? !forTemplate && !shared.has(flag) : forTemplate) {
-      stderr.write(
-        `--${flag} is valid only for ${forTemplate ? 'template' : flag === 'layout' ? 'create, remove and list' : 'create and remove'}\n\n${HELP}`,
+      return usage(
+        `--${flag} is valid only for ${forTemplate ? 'template' : flag === 'layout' ? 'create, remove and list' : 'create and remove'}`,
       );
-      return 2;
     }
   }
   const createOnlyFlags = ['hydrate', 'no-hydrate', 'no-pre-create', 'no-post-create'] as const;
   const createOnly = createOnlyFlags.find((flag) => values[flag]);
   if (verb === 'remove' && createOnly !== undefined) {
-    stderr.write(`--${createOnly} is valid only for create\n\n${HELP}`);
-    return 2;
+    return usage(`--${createOnly} is valid only for create`);
   }
   if (values.hydrate && values['no-hydrate']) {
-    stderr.write(`--hydrate and --no-hydrate are mutually exclusive\n\n${HELP}`);
-    return 2;
+    return usage(`--hydrate and --no-hydrate are mutually exclusive`);
   }
   if (values.refresh && values.remove) {
-    stderr.write(`--refresh and --remove are mutually exclusive\n\n${HELP}`);
-    return 2;
+    return usage(`--refresh and --remove are mutually exclusive`);
   }
 
   let layout: Layout | undefined;
@@ -406,8 +400,7 @@ function cliMainCore(
     try {
       layout = parseLayout(values.layout, '--layout');
     } catch (err) {
-      stderr.write(`${err instanceof Error ? err.message : String(err)}\n\n${HELP}`);
-      return 2;
+      return usage(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -422,13 +415,12 @@ function cliMainCore(
   let jsonFile: string | undefined;
   if (values['json-file'] !== undefined) {
     if (values['json-file'] === '') {
-      stderr.write(`--json-file requires one non-empty value\n\n${HELP}`);
-      return 2;
+      return usage(`--json-file requires one non-empty value`);
     }
     jsonFile = path.resolve(context.invokedFolder, values['json-file']);
     const refusal = jsonFileRefusal(jsonFile);
     if (refusal !== undefined) {
-      stderr.write(`worktree-rush: ${refusal}\n`);
+      reportError(refusal);
       return 2;
     }
   }
@@ -442,16 +434,10 @@ function cliMainCore(
   /** A run that threw: usage errors are 2, anything else 1. */
   const fail = (err: unknown): number => {
     const message = err instanceof Error ? err.message : String(err);
-    stderr.write(`worktree-rush: ${message}\n`);
+    const data = reportError(message);
     const exitCode = err instanceof UsageError ? 2 : 1;
     if (jsonFile === undefined) return exitCode;
-    return writeResultFile(
-      jsonFile,
-      exitCode,
-      { error: message },
-      values.json ? undefined : stdout,
-      stderr,
-    );
+    return writeResultFile(jsonFile, exitCode, data, values.json ? undefined : stdout, stderr);
   };
   if (verb === 'list') {
     if (asyncList) {
@@ -505,23 +491,19 @@ function cliMainCore(
   // A detached worktree is named by --name, and has no branch.
   for (const flag of ['detach', 'name'] as const) {
     if (values[flag] !== undefined && branch !== undefined) {
-      stderr.write(`--${flag} and --branch are mutually exclusive\n\n${HELP}`);
-      return 2;
+      return usage(`--${flag} and --branch are mutually exclusive`);
     }
   }
   if (verb === 'create' && values.name !== undefined && values.detach === undefined) {
-    stderr.write(`--name is valid only with --detach\n\n${HELP}`);
-    return 2;
+    return usage(`--name is valid only with --detach`);
   }
   if (verb === 'create' && values.detach !== undefined && values.name === undefined) {
-    stderr.write(`--detach needs --name <name> for the worktree directory\n\n${HELP}`);
-    return 2;
+    return usage(`--detach needs --name <name> for the worktree directory`);
   }
   if (!branch && values.name === undefined) {
-    stderr.write(
-      `a branch name is required (--branch <name>, or \`worktree-rush ${verb} <branch>\`; a detached worktree takes --name <name>)\n\n${HELP}`,
+    return usage(
+      `a branch name is required (--branch <name>, or \`worktree-rush ${verb} <branch>\`; a detached worktree takes --name <name>)`,
     );
-    return 2;
   }
 
   try {
