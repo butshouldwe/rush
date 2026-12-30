@@ -303,16 +303,12 @@ export class DefaultSiblingPluginDispatcher implements SiblingPluginDispatcher {
       const entry = manifest.plugins.find((item) => item.pluginName === registration.pluginName);
       if (!entry?.entryPoint || !entry.associatedCommands?.includes(commandName)) continue;
 
-      const declaredParams = new Map<string, CommandLineParameterSpec['parameterKind']>();
+      let parameters: readonly CommandLineParameterSpec[] = [];
       if (entry.commandLineJsonFilePath) {
         const cliPath = path.join(packageFolder, entry.commandLineJsonFilePath);
         if (fs.existsSync(cliPath)) {
           const cliSpec = parseJsonc<CommandLineSpecJson>(fs.readFileSync(cliPath, 'utf8'));
-          for (const param of cliSpec.parameters ?? []) {
-            if (!param.associatedCommands || param.associatedCommands.includes(commandName)) {
-              declaredParams.set(param.longName, param.parameterKind);
-            }
-          }
+          parameters = cliSpec.parameters ?? [];
         }
       }
 
@@ -368,6 +364,12 @@ export class DefaultSiblingPluginDispatcher implements SiblingPluginDispatcher {
 
       instance.apply(sessionFacade, this.rushConfiguration);
       for (const [cmdName, tap] of tapped.entries()) {
+        const declaredParams = new Map<string, CommandLineParameterSpec['parameterKind']>();
+        for (const param of parameters) {
+          if (!param.associatedCommands || param.associatedCommands.includes(cmdName)) {
+            declaredParams.set(param.longName, param.parameterKind);
+          }
+        }
         this.handlersByCommand.set(cmdName, {
           pluginName: registration.pluginName,
           tap,

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ALREADY_REPORTED_ERROR_UUID } from './alreadyReportedError.js';
 import { defaultExec } from './git.js';
 import { runHookPipeline } from './run.js';
+import { DefaultSiblingPluginDispatcher } from './siblingPlugin.js';
 import { realTmpDir } from './testing/realTmpDir.js';
 import {
   ExitCode,
@@ -192,6 +193,22 @@ describe('runHookPipeline end-to-end orchestration', () => {
   const dirs: string[] = [];
   afterEach(() => {
     for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('uses each sibling command parameter set regardless of dispatch order', async () => {
+    const repo = TestRepo.init();
+    dirs.push(repo.root);
+    installSyntheticSiblingPlugin(repo);
+    const check = { commandName: 'sample-check', parameters: { '--target': ['ui'] } };
+    const fail = { commandName: 'sample-fail', parameters: { '--staged': true } };
+    for (const first of [check, fail]) {
+      const dispatcher = new DefaultSiblingPluginDispatcher({ rushJsonFolder: repo.root });
+      await dispatcher.dispatch(first);
+      await expect(dispatcher.dispatch(check)).resolves.toMatchObject({ exitCode: 0 });
+      await expect(dispatcher.dispatch({ ...fail, parameters: check.parameters })).rejects.toThrow(
+        'does not declare parameter "--target"',
+      );
+    }
   });
 
   it('queries git staged files once across steps and executes globalPlugin, module, and command steps in one process', async () => {
