@@ -18,6 +18,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +67,29 @@ const packages = [
 const published = packages.filter(
   (pkg) => JSON.parse(read(`${pkg}/package.json`)).private !== true,
 );
+
+test('README install ranges include the published plugin version', () => {
+  // Use the semver installed by Rush's pinned node-core-library dependency.
+  const require = createRequire(path.join(root, 'packages/rush-worktree-plugin/package.json'));
+  const semver = createRequire(require.resolve('@rushstack/node-core-library'))('semver');
+  const stale = [];
+  let checked = 0;
+  for (const pkg of published) {
+    const { name, version } = JSON.parse(read(`${pkg}/package.json`));
+    const dependencies = read(`${pkg}/README.md`).matchAll(
+      /"(@butshouldwe\/[^"\s]+)"\s*:\s*"([^"]*)"/g,
+    );
+    for (const [, dependency, range] of dependencies) {
+      if (dependency !== name) continue;
+      checked++;
+      if (!range.trim() || !semver.satisfies(version, range)) {
+        stale.push(`${pkg}/README.md: ${range} does not include ${version}`);
+      }
+    }
+  }
+  assert.ok(checked > 0, 'expected install examples in plugin READMEs');
+  assert.deepEqual(stale, []);
+});
 
 /** Source a package ships: TypeScript under src/, minus tests and test support. */
 const isShippedSource = (file) =>

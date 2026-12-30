@@ -37,7 +37,7 @@ autoinstaller name works; this example uses `rush-plugins`:
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@butshouldwe/rush-worktree-plugin": "^0.4.0"
+    "@butshouldwe/rush-worktree-plugin": "^0.11.0"
   }
 }
 ```
