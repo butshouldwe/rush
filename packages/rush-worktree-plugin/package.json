@@ -54,13 +54,13 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
     "@codspeed/vitest-plugin": "6.1.1",
-    "@rushstack/node-core-library": "5.25.4",
-    "@rushstack/rush-sdk": "5.182.1",
+    "@rushstack/node-core-library": "5.26.1",
+    "@rushstack/rush-sdk": "5.183.0",
     "@types/node": "22.20.1",
-    "oxlint": "1.74.0",
+    "oxlint": "1.100.0",
     "publint": "0.3.22",
-    "tsdown": "0.22.9",
-    "typescript": "7.0.2",
+    "tsdown": "0.23.13",
+    "typescript": "7.1.2",
     "vitest": "4.1.12"
   },
   "engines": {

@@ -363,11 +363,10 @@ export function normalizeBom(bom: Record<string, unknown>): Record<string, unkno
           'utf8',
         ),
       ) as { name: string; version: string };
-      tools.components = (tools.components as Array<{ name?: string; version?: string }>).map(
-        (c) =>
-          c.name === sbomPlugin.name && c.version === sbomPlugin.version
-            ? { ...c, version: sbomToolVersionPlaceholder }
-            : c,
+      tools.components = (tools.components as Array<{ name?: string; version?: string }>).map((c) =>
+        c.name === sbomPlugin.name && c.version === sbomPlugin.version
+          ? { ...c, version: sbomToolVersionPlaceholder }
+          : c,
       );
     }
   }

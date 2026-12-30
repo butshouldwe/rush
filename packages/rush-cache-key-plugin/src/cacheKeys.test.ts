@@ -167,6 +167,99 @@ describe('collectCacheKeys', () => {
     });
   });
 
+  it('supports Rush 5.183.0 explicitly outputless plugin operations without rush-project.json', () => {
+    const cache = buildCache();
+    const projOutputless: ProjectLike = { packageName: 'outputless-pkg' };
+    const projDisabledOutputless: ProjectLike = { packageName: 'disabled-outputless-pkg' };
+    const projEnvDep: ProjectLike = { packageName: 'env-dep-pkg' };
+
+    const ops = new Map<OperationLike, ExecutionRecordLike>([
+      [
+        operation('outputless-pkg', 'lint', {
+          associatedProject: projOutputless,
+          settings: { operationName: '_phase:lint', outputFolderNames: [] },
+        }),
+        hashed('h-out'),
+      ],
+      [
+        operation('disabled-outputless-pkg', 'lint', {
+          associatedProject: projDisabledOutputless,
+          settings: {
+            operationName: '_phase:lint',
+            outputFolderNames: [],
+            disableBuildCacheForOperation: true,
+          },
+        }),
+        hashed('h-dis'),
+      ],
+      [
+        operation('env-dep-pkg', 'lint', {
+          associatedProject: projEnvDep,
+          settings: {
+            operationName: '_phase:lint',
+            outputFolderNames: [],
+            dependsOnEnvVars: ['CI'],
+          },
+        }),
+        hashed('h-env'),
+      ],
+    ]);
+
+    // Pre-5.183.0 (`allowOutputlessWithoutProjectConfig` unset/false): missing rush-project.json disables all three.
+    const pre5183Keys = new Map<string, CacheKey>();
+    collectCacheKeys(ops, cache, pre5183Keys, { projectConfigurations: new Map() });
+    expect(pre5183Keys.get('outputless-pkg (lint)')).toMatchObject({
+      cacheable: false,
+      cacheDisabled: true,
+    });
+
+    // Rush 5.183.0+ with empty projectConfigurations map (`allowOutputlessWithoutProjectConfig: true`).
+    const fallbackKeys = new Map<string, CacheKey>();
+    collectCacheKeys(ops, cache, fallbackKeys, {
+      projectConfigurations: new Map(),
+      allowOutputlessWithoutProjectConfig: true,
+    });
+    expect(fallbackKeys.get('outputless-pkg (lint)')).toMatchObject({
+      cacheable: true,
+      cacheDisabled: false,
+    });
+    expect(fallbackKeys.get('disabled-outputless-pkg (lint)')).toMatchObject({
+      cacheable: false,
+      cacheDisabled: true,
+    });
+    expect(fallbackKeys.get('env-dep-pkg (lint)')).toMatchObject({
+      cacheable: false,
+      cacheDisabled: true,
+    });
+
+    // Rush 5.183.0+ with a real RushProjectConfiguration static `getCacheDisabledReasonForProject` method
+    // (for example, reporting a hotlinked subspace reason).
+    class FakeRushProjectConfig implements ProjectConfigurationLike {
+      static getCacheDisabledReasonForProject(opts: {
+        readonly projectConfiguration: ProjectConfigurationLike | undefined;
+        readonly project?: ProjectLike;
+      }): string | undefined {
+        if (opts.project === projOutputless) {
+          return 'Caching has been disabled for this project because it is in a subspace with hotlinked dependencies.';
+        }
+        return opts.projectConfiguration ? undefined : 'missing config';
+      }
+      getCacheDisabledReason(): string | undefined {
+        return undefined;
+      }
+    }
+    const projConfigured: ProjectLike = { packageName: 'configured-pkg' };
+    const ctorKeys = new Map<string, CacheKey>();
+    collectCacheKeys(ops, cache, ctorKeys, {
+      projectConfigurations: new Map([[projConfigured, new FakeRushProjectConfig()]]),
+      allowOutputlessWithoutProjectConfig: true,
+    });
+    expect(ctorKeys.get('outputless-pkg (lint)')).toMatchObject({
+      cacheable: false,
+      cacheDisabled: true,
+    });
+  });
+
   it('falls back to operation.settings.disableBuildCacheForOperation when projectConfigurations is absent', () => {
     const keys = new Map<string, CacheKey>();
     collectCacheKeys(

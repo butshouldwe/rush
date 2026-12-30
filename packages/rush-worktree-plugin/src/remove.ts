@@ -80,12 +80,10 @@ function inspectWorktreeHead(worktreePath: string, exec: ProcessRunner): Worktre
   const symbolic = exec('git', ['symbolic-ref', '-q', 'HEAD'], worktreePath);
   if (symbolic.error) return { detail: symbolic.error.message, ok: false };
   const branch = symbolic.stdout.trim();
-  if (
-    !(
-      (symbolic.status === 0 && /^refs\/heads\/[^\r\n]+$/.test(branch)) ||
-      (symbolic.status === 1 && branch.length === 0)
-    )
-  ) {
+  if (!(
+    (symbolic.status === 0 && /^refs\/heads\/[^\r\n]+$/.test(branch)) ||
+    (symbolic.status === 1 && branch.length === 0)
+  )) {
     return {
       detail: (symbolic.stderr || symbolic.stdout).trim() || 'could not inspect worktree HEAD',
       ok: false,

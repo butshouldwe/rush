@@ -51,7 +51,7 @@ cacheability posture:
 | `stateHash`     | `getStateHash()`: Rush's hash of every input to the operation (tracked files, dependencies' hashes, parameters, declared environment variables and files). It does not change with the cache configuration.                                                                                                     |
 | `cacheEntryId`  | The build cache entry ID: your `cacheEntryNamePattern` around a hash of the state hash salted with Rush's build cache version and your `cacheHashSalt` (with no pattern, that hash alone). It is the key Rush reads and writes. It changes when a Rush upgrade bumps the build cache version, or when you change the salt, and `stateHash` does not. |
 | `cacheable`     | `true` when Rush allows this operation to use the build cache (`runner.cacheable` is `true` and Rush reports no `cacheDisabledReason`).                                                                                                                                                                         |
-| `cacheDisabled` | `true` when project or phase configuration disabled caching (`disableBuildCacheForOperation`, `disableBuildCacheForProject`, missing `rush-project.json`, unconfigured phase, hotlinked subspace, or tracked files inside an output folder). `false` for non-cacheable no-op runners, which have no output to cache. |
+| `cacheDisabled` | `true` when project or phase configuration disabled caching (`disableBuildCacheForOperation`, `disableBuildCacheForProject`, missing `rush-project.json` unless Rush 5.183.0+ allows an explicitly outputless plugin operation, unconfigured phase, hotlinked subspace, or tracked files inside an output folder). `false` for non-cacheable no-op runners, which have no output to cache. |
 
 `cacheEntryId`, `cacheable`, and `cacheDisabled` are left out when the command runs without the
 build cache (the repo has none configured, or `buildCacheEnabled` is false). With `cacheable` and
@@ -125,7 +125,7 @@ Then `rush update-autoinstaller --name rush-plugins` and one `rush update`. The 
 
 ```json
 {
-  "supportedRushVersions": ["5.182.1"]
+  "supportedRushVersions": ["5.182.1", "5.183.0"]
 }
 ```
 
@@ -164,10 +164,11 @@ fact removed, to show that it can fail:
 8. the build cache derives its entry ID with the same `getCacheEntryId` call the plugin makes;
 9. the build cache is used only when `buildCacheEnabled` is set;
 10. per-operation cacheability follows `runner.cacheable` and
-    `RushProjectConfiguration.getCacheDisabledReason` over `inputsSnapshot` tracked files;
+    `RushProjectConfiguration.getCacheDisabledReason` (plus `getCacheDisabledReasonForProject` on
+    Rush 5.183.0+) over `inputsSnapshot` tracked files;
 11. a phased command calls `runAnyPhasedCommand` before creating operations with `phaseSelection`.
 
-Verified against Rush 5.181.0 and 5.182.1. Earlier releases have not been checked. To verify a new
+Verified against Rush 5.181.0, 5.182.1 and 5.183.0. Earlier releases have not been checked. To verify a new
 release, set `rushVersion` in this repository's `rush.json` to it, run
 `node common/scripts/install-run-rush.js install` and the package's tests, and add the version to
 `supportedRushVersions` in your repo once they pass.

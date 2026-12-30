@@ -24,7 +24,7 @@ import {
 
 const RUSH_VERSION = fixtureRushVersion();
 const OPTIONS_FILE = 'common/config/rush-plugins/rush-oxfmt-plugin.json';
-const OXFMT_VERSION = '0.82.0';
+const OXFMT_VERSION = '0.85.0';
 const MESSY = 'export const   x="a"\n';
 const TIDY = "export const x = 'a'\n";
 

@@ -21,10 +21,11 @@ export interface CacheKey {
   readonly cacheable?: boolean;
   /**
    * Whether project or phase configuration disabled caching for this operation (missing
-   * `rush-project.json`, unconfigured phase, `disableBuildCacheForProject`,
-   * `disableBuildCacheForOperation`, hotlinked subspace, or tracked files inside an output folder).
-   * `false` for non-cacheable no-op runners, which have no output to cache rather than disabled
-   * configuration. Unset when the build cache is off for the command.
+   * `rush-project.json` unless Rush 5.183.0+ allows an explicitly outputless plugin operation,
+   * unconfigured phase, `disableBuildCacheForProject`, `disableBuildCacheForOperation`, hotlinked
+   * subspace, or tracked files inside an output folder). `false` for non-cacheable no-op runners,
+   * which have no output to cache rather than disabled configuration. Unset when the build cache is
+   * off for the command.
    */
   readonly cacheDisabled?: boolean;
 }
@@ -34,6 +35,14 @@ export interface CacheKey {
 export interface ProjectLike {
   readonly packageName: string;
 }
+export interface OperationSettingsLike {
+  readonly operationName?: string;
+  readonly outputFolderNames?: readonly string[];
+  readonly dependsOnEnvVars?: readonly string[];
+  readonly dependsOnNodeVersion?: boolean;
+  readonly dependsOnAdditionalFiles?: readonly string[];
+  readonly disableBuildCacheForOperation?: boolean;
+}
 export interface OperationLike {
   /** `"<packageName> (<phase without its _phase: prefix>)"`, the key of `operationResults`. */
   readonly name: string;
@@ -41,7 +50,7 @@ export interface OperationLike {
   readonly associatedPhase: { readonly name: string };
   readonly isNoOp?: boolean;
   readonly runner?: { readonly cacheable?: boolean; readonly isNoOp?: boolean } | undefined;
-  readonly settings?: { readonly disableBuildCacheForOperation?: boolean } | undefined;
+  readonly settings?: OperationSettingsLike | undefined;
 }
 export interface ExecutionRecordLike {
   /** Architectural operations. Rush leaves them out of telemetry, so the plugin does too. */
@@ -77,6 +86,11 @@ export interface CollectOptions {
   readonly projectConfigurations?: ReadonlyMap<ProjectLike, ProjectConfigurationLike> | undefined;
   /** Iteration inputs snapshot (`iterationOptions.inputsSnapshot`). */
   readonly inputsSnapshot?: InputsSnapshotLike | undefined;
+  /**
+   * True on Rush 5.183.0 and later, where explicitly outputless plugin operations (`outputFolderNames: []`
+   * with no env/node/additional-file dependencies) do not require a `rush-project.json` file.
+   */
+  readonly allowOutputlessWithoutProjectConfig?: boolean | undefined;
   /** Populated with non-silent operation names skipped because their phase is not in `phases`. */
   readonly skippedByPhase?: Set<string> | undefined;
 }
@@ -98,9 +112,45 @@ export interface CollectResult {
 export const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+interface RushProjectConfigurationConstructorLike {
+  getCacheDisabledReasonForProject?: (options: {
+    readonly projectConfiguration: ProjectConfigurationLike | undefined;
+    readonly trackedFileNames: Iterable<string>;
+    readonly phaseName: string;
+    readonly isNoOp: boolean;
+    readonly project?: ProjectLike;
+    readonly operationSettings?: OperationSettingsLike;
+  }) => string | undefined;
+}
+
+function findGetCacheDisabledReasonForProject(
+  projectConfigurations: ReadonlyMap<ProjectLike, ProjectConfigurationLike>,
+): RushProjectConfigurationConstructorLike['getCacheDisabledReasonForProject'] {
+  for (const config of projectConfigurations.values()) {
+    const ctor = (config as { constructor?: RushProjectConfigurationConstructorLike }).constructor;
+    if (typeof ctor?.getCacheDisabledReasonForProject === 'function') {
+      return ctor.getCacheDisabledReasonForProject.bind(ctor);
+    }
+    break;
+  }
+  return undefined;
+}
+
+function isOutputlessPluginOperation(operation: OperationLike): boolean {
+  const settings = operation.settings;
+  return (
+    settings?.operationName === operation.associatedPhase.name &&
+    settings.outputFolderNames?.length === 0 &&
+    !settings.dependsOnEnvVars?.length &&
+    !settings.dependsOnNodeVersion &&
+    !settings.dependsOnAdditionalFiles?.length
+  );
+}
+
 function resolveCachePosture(
   operation: OperationLike,
   options: CollectOptions,
+  getReasonForProject: RushProjectConfigurationConstructorLike['getCacheDisabledReasonForProject'],
   onError: (error: unknown) => void,
 ): { cacheable?: boolean; cacheDisabled?: boolean } {
   const isNoOp = operation.isNoOp === true || operation.runner?.isNoOp === true;
@@ -110,9 +160,6 @@ function resolveCachePosture(
   }
   if (options.projectConfigurations !== undefined) {
     const projectConfiguration = options.projectConfigurations.get(operation.associatedProject);
-    if (!projectConfiguration) {
-      return { cacheable: false, cacheDisabled: true };
-    }
     try {
       const trackedFiles = options.inputsSnapshot
         ? options.inputsSnapshot
@@ -122,6 +169,25 @@ function resolveCachePosture(
             )
             .keys()
         : [];
+      if (getReasonForProject) {
+        const disabledReason = getReasonForProject({
+          projectConfiguration,
+          trackedFileNames: trackedFiles,
+          phaseName: operation.associatedPhase.name,
+          isNoOp,
+          project: operation.associatedProject,
+          operationSettings: operation.settings,
+        });
+        const cacheDisabled = Boolean(disabledReason);
+        return { cacheable: !cacheDisabled, cacheDisabled };
+      }
+      if (!projectConfiguration) {
+        if (options.allowOutputlessWithoutProjectConfig && isOutputlessPluginOperation(operation)) {
+          const cacheDisabled = operation.settings?.disableBuildCacheForOperation === true;
+          return { cacheable: !cacheDisabled, cacheDisabled };
+        }
+        return { cacheable: false, cacheDisabled: true };
+      }
       const disabledReason = projectConfiguration.getCacheDisabledReason(
         trackedFiles,
         operation.associatedPhase.name,
@@ -164,6 +230,10 @@ export function collectCacheKeys(
     firstError ??= messageOf(error);
   };
   const cacheOn = buildCache?.buildCacheEnabled === true;
+  const getReasonForProject =
+    cacheOn && options.projectConfigurations
+      ? findGetCacheDisabledReasonForProject(options.projectConfigurations)
+      : undefined;
 
   for (const [operation, record] of records) {
     if (record.silent) continue;
@@ -197,7 +267,7 @@ export function collectCacheKeys(
         idFailures++;
         fail(error);
       }
-      posture = resolveCachePosture(operation, options, (error) => {
+      posture = resolveCachePosture(operation, options, getReasonForProject, (error) => {
         statusFailures++;
         fail(error);
       });

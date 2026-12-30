@@ -340,12 +340,10 @@ async function removalVerdictAsync(
     const symbolic = await execAsync('git', ['symbolic-ref', '-q', 'HEAD'], worktreePath);
     if (symbolic.error) return { removable: false, detail: symbolic.error.message };
     const sym = symbolic.stdout.trim();
-    if (
-      !(
-        (symbolic.status === 0 && /^refs\/heads\/[^\r\n]+$/.test(sym)) ||
-        (symbolic.status === 1 && sym.length === 0)
-      )
-    ) {
+    if (!(
+      (symbolic.status === 0 && /^refs\/heads\/[^\r\n]+$/.test(sym)) ||
+      (symbolic.status === 1 && sym.length === 0)
+    )) {
       return {
         removable: false,
         detail: (symbolic.stderr || symbolic.stdout).trim() || 'could not inspect worktree HEAD',

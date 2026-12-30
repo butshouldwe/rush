@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "",
+      "type": "none",
+      "packageName": "@butshouldwe/rush-hook-runner-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-hook-runner-plugin"
+}

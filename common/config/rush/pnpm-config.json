@@ -42,10 +42,15 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "brace-expansion@5": "^5.0.8",
     "fast-uri": "^3.1.4",
-    "js-yaml": "^5.2.2",
+    "js-yaml": "^5.6.2",
     "tar": "^7.5.21"
   },
   "globalAllowBuilds": {
     "msgpackr-extract": true
-  }
+  },
+  // pnpm 12 enforces a 24-hour default minimumReleaseAge; narrow exact-version
+  // exclusion for @rushstack/node-core-library@5.26.1 (published 2026-12-30T01:18Z).
+  "minimumReleaseAgeExclude": [
+    "@rushstack/node-core-library@5.26.1"
+  ]
 }

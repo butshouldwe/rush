@@ -255,32 +255,49 @@ const FACTS: readonly Fact[] = [
   },
   {
     id: 10,
-    fact: 'per-operation cacheability follows runner.cacheable, projectConfigurations, inputsSnapshot and getCacheDisabledReason',
-    holds: ({ dts, bundle }) =>
-      has(bodyOf(dts, /interface IOperationRunner\b/), /\bcacheable: boolean;/) &&
-      has(bodyOf(dts, /class Operation\b/), /\brunner: IOperationRunner \| undefined;/) &&
-      has(
-        bodyOf(dts, /interface ICreateOperationsContext\b/),
-        /readonly projectConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration>;/,
-      ) &&
-      has(
-        bodyOf(dts, /class RushProjectConfiguration\b/),
-        /getCacheDisabledReason\(trackedFileNames: Iterable<string>, phaseName: string, isNoOp: boolean\): string \| undefined;/,
-      ) &&
-      has(
-        bodyOf(dts, /interface IOperationGraphIterationOptions\b/),
-        /inputsSnapshot\?: IInputsSnapshot;/,
-      ) &&
-      has(
-        bodyOf(dts, /interface IInputsSnapshot\b/),
-        /getTrackedFileHashesForOperation\(project: IRushConfigurationProjectForSnapshot, operationName\?: string\): ReadonlyMap<string, string>;/,
-      ) &&
-      /!record\.operation\.runner\?\.cacheable \|\|\s*buildCacheContext\.cacheDisabledReason/.test(
-        bundle,
-      ) &&
-      /projectConfiguration\.getCacheDisabledReason\(fileHashes\.keys\(\), phaseName, isNoOp\)/.test(
-        bundle,
-      ),
+    fact: 'per-operation cacheability follows runner.cacheable, projectConfigurations, inputsSnapshot and getCacheDisabledReason / getCacheDisabledReasonForProject',
+    holds: ({ dts, bundle }) => {
+      const rushProjectCfg = bodyOf(dts, /class RushProjectConfiguration\b/);
+      const legacyDirectCall =
+        /projectConfiguration\.getCacheDisabledReason\(fileHashes\.keys\(\), phaseName, isNoOp\)/.test(
+          bundle,
+        );
+      const v5183StaticCall =
+        has(rushProjectCfg, /static getCacheDisabledReasonForProject\(options: \{/) &&
+        /getCacheDisabledReasonForProject\(\{\s*projectConfiguration,\s*trackedFileNames: fileHashes\.keys\(\),\s*phaseName,\s*isNoOp: operation\.isNoOp,\s*project: operation\.associatedProject,\s*operationSettings: operation\.settings\s*\}\)/.test(
+          bundle,
+        ) &&
+        /projectConfiguration\.getCacheDisabledReason\(trackedFileNames, phaseName, false\)/.test(
+          bundle,
+        ) &&
+        /operationSettings\?\.operationName === phaseName[\s\S]{0,200}?operationSettings\.outputFolderNames\?\.length === 0/.test(
+          bundle,
+        );
+      return (
+        has(bodyOf(dts, /interface IOperationRunner\b/), /\bcacheable: boolean;/) &&
+        has(bodyOf(dts, /class Operation\b/), /\brunner: IOperationRunner \| undefined;/) &&
+        has(
+          bodyOf(dts, /interface ICreateOperationsContext\b/),
+          /readonly projectConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration>;/,
+        ) &&
+        has(
+          rushProjectCfg,
+          /getCacheDisabledReason\(trackedFileNames: Iterable<string>, phaseName: string, isNoOp: boolean\): string \| undefined;/,
+        ) &&
+        has(
+          bodyOf(dts, /interface IOperationGraphIterationOptions\b/),
+          /inputsSnapshot\?: IInputsSnapshot;/,
+        ) &&
+        has(
+          bodyOf(dts, /interface IInputsSnapshot\b/),
+          /getTrackedFileHashesForOperation\(project: IRushConfigurationProjectForSnapshot, operationName\?: string\): ReadonlyMap<string, string>;/,
+        ) &&
+        /!record\.operation\.runner\?\.cacheable \|\|\s*buildCacheContext\.cacheDisabledReason/.test(
+          bundle,
+        ) &&
+        (legacyDirectCall || v5183StaticCall)
+      );
+    },
     remove: dtsOnly((dts) =>
       dts.replaceAll(
         'getCacheDisabledReason(trackedFileNames: Iterable<string>, phaseName: string, isNoOp: boolean): string | undefined;',

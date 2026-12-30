@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Bump runtime dependencies (ajv 8.21.0, js-yaml 5.6.2).",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-sbom-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-sbom-plugin"
+}

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Bump runtime dependencies (@rushstack/rush-sdk 5.183.0, @rushstack/rig-package 0.7.4, ajv 8.21.0).",
+      "type": "patch",
+      "packageName": "@butshouldwe/rush-config-plugin"
+    }
+  ],
+  "packageName": "@butshouldwe/rush-config-plugin"
+}

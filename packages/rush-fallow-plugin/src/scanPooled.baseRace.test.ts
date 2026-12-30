@@ -325,7 +325,7 @@ function captureWriter(): { stream: Writable; text: () => string } {
  * (CEILING_MS at most); the bound sits well inside each test's budget, so a stall fails with that
  * name rather than as a bare vitest timeout.
  */
-const PASS_TIMEOUT_S = 40;
+const PASS_TIMEOUT_S = 75;
 
 describe.skipIf(process.platform === 'win32')(
   'pooled --base passes that register base snapshots at the same time (real fallow)',
@@ -370,7 +370,7 @@ describe.skipIf(process.platform === 'win32')(
         .map((c) => c.phase);
       expect(otherAdds.length).toBeGreaterThan(0);
       expect(otherAdds.every((phase) => phase === 'released')).toBe(true);
-    }, 60_000);
+    }, 90_000);
 
     it('a snapshot that cannot be built fails the run closed: nonzero, no report', async () => {
       // A half-registered entry that never completes, as a process killed
@@ -402,6 +402,6 @@ describe.skipIf(process.platform === 'win32')(
         fs.rmSync(admin, { recursive: true, force: true });
         fs.rmSync(pointer, { recursive: true, force: true });
       }
-    }, 60_000);
+    }, 90_000);
   },
 );

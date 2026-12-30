@@ -23,8 +23,8 @@
     "@types/node": "22.20.1",
     "fallow": "3.58.0",
     "knip": "6.27.0",
-    "oxlint": "1.74.0",
-    "typescript": "7.0.2",
+    "oxlint": "1.100.0",
+    "typescript": "7.1.2",
     "vitest": "4.1.12"
   },
   "comment-devDependencies": "The plugin entries exist for pnpm -r ORDERING only: the harness packs their tarballs, so their builds must finish before this package's tests start (pnpm runs unrelated workspace packages concurrently). The zero-import contract stands: harness code never imports them."
