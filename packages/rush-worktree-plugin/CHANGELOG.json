@@ -2,6 +2,18 @@
   "name": "@butshouldwe/rush-worktree-plugin",
   "entries": [
     {
+      "version": "0.11.1",
+      "tag": "@butshouldwe/rush-worktree-plugin_v0.11.1",
+      "date": "Wed, 30 Dec 2026 22:51:35 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Print a JSON error on stdout when --json is set and no worktree report is available."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.11.0",
       "tag": "@butshouldwe/rush-worktree-plugin_v0.11.0",
       "date": "Tue, 22 Dec 2026 02:57:34 GMT",

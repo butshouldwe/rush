@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-impact-plugin
 
-This log was last generated on Tue, 22 Dec 2026 12:11:06 GMT and should not be manually modified.
+This log was last generated on Wed, 30 Dec 2026 22:51:35 GMT and should not be manually modified.
+
+## 0.1.1
+Wed, 30 Dec 2026 22:51:35 GMT
+
+### Patches
+
+- Correct the --base fallback order in command help and the README.
 
 ## 0.1.0
 Tue, 22 Dec 2026 12:11:06 GMT

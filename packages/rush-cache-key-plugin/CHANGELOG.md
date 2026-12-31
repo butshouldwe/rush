@@ -1,6 +1,13 @@
 # Change Log - @butshouldwe/rush-cache-key-plugin
 
-This log was last generated on Tue, 22 Dec 2026 02:57:34 GMT and should not be manually modified.
+This log was last generated on Wed, 30 Dec 2026 22:51:35 GMT and should not be manually modified.
+
+## 0.1.2
+Wed, 30 Dec 2026 22:51:35 GMT
+
+### Patches
+
+- Support Rush 5.183.0 outputless plugin operations without rush-project.json in cacheable and cacheDisabled telemetry metadata.
 
 ## 0.1.1
 Tue, 22 Dec 2026 02:57:34 GMT

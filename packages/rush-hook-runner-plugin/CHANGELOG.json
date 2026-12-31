@@ -2,6 +2,18 @@
   "name": "@butshouldwe/rush-hook-runner-plugin",
   "entries": [
     {
+      "version": "0.1.1",
+      "tag": "@butshouldwe/rush-hook-runner-plugin_v0.1.1",
+      "date": "Wed, 30 Dec 2026 22:51:35 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Use the parameters declared for each sibling command when dispatching multiple commands from one plugin."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.0",
       "tag": "@butshouldwe/rush-hook-runner-plugin_v0.1.0",
       "date": "Tue, 22 Dec 2026 12:11:06 GMT",
